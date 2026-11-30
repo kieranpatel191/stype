@@ -486,6 +486,24 @@ where
     }
 }
 
+pub(super) fn flush_recorded_llm_usage() -> Option<u32> {
+    let samples = crate::polish::drain_recorded_llm_usage_samples();
+    let mut latest_cached: Option<u32> = None;
+    for sample in samples {
+        if sample.cached_prompt_tokens > 0 {
+            latest_cached = Some(sample.cached_prompt_tokens.min(u32::MAX as u64) as u32);
+        }
+        if let Err(err) = crate::persistence::record_llm_usage_with_cache(
+            sample.prompt_tokens,
+            sample.completion_tokens,
+            sample.cached_prompt_tokens,
+        ) {
+            log::warn!("[usage] record polish llm usage failed: {err:#}");
+        }
+    }
+    latest_cached
+}
+
 pub(super) async fn polish_or_passthrough(
     raw: &RawTranscript,
     mode: PolishMode,
@@ -515,7 +533,10 @@ pub(super) async fn polish_or_passthrough(
     )
     .await
     {
-        Ok(s) => (s, None),
+        Ok(s) => {
+            let _ = flush_recorded_llm_usage();
+            (s, None)
+        }
         Err(e) => {
             let reason = e.to_string();
             log::error!("[coord] polish failed, falling back to raw: {reason}");
@@ -597,7 +618,10 @@ pub(super) async fn translate_or_passthrough(
     )
     .await
     {
-        Ok(s) => (s, None),
+        Ok(s) => {
+            let _ = flush_recorded_llm_usage();
+            (s, None)
+        }
         Err(e) => {
             let reason = e.to_string();
             log::error!("[coord] translate failed, falling back to raw: {reason}");

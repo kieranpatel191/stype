@@ -729,6 +729,8 @@ export interface AssistantConfirmPayload {
 
 export interface UsageSummary {
   llmPromptTokens: number;
+  llmCachedPromptTokens?: number;
+  llmCacheHitRatio?: number;
   llmCompletionTokens: number;
   llmTotalTokens: number;
   asrSeconds: number;
@@ -891,6 +893,7 @@ export interface EndpointRouteRace {
   proxyMs: number | null;
   proxyError: string | null;
   detourSlowdownRatio: number | null;
+  physicalNicMs?: number | null;
 }
 
 export interface LlmStreamingProbeResult {

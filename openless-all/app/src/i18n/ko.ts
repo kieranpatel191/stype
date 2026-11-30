@@ -1714,6 +1714,9 @@ export const ko: typeof zhCN = {
     probeFailed: '시간 초과',
     llmStreamMeta: '연결 {{connect}}ms · 첫 토큰 {{ttft}}ms · 합계 {{total}}ms',
     llmReasoningBadge: '추론 {{tokens}} tok',
+    llmCachedBadge: '프리픽스 캐시 {{tokens}} tok',
+    physicalNicLabel: '물리 랜카드 직결',
+    prefixCacheRatio: '프리픽스 캐시 적중 {{pct}}%',
   },
   styleLearn: {
     sourceStyleMemory: '표현 습관',

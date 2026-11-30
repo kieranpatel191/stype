@@ -1955,6 +1955,9 @@ export const zhTW: typeof zhCN = {
     probeFailed: '逾時或不可達',
     llmStreamMeta: '握手 {{connect}}ms · 首字 {{ttft}}ms · 總計 {{total}}ms',
     llmReasoningBadge: '思考 {{tokens}} tok',
+    llmCachedBadge: '前綴快取 {{tokens}} tok',
+    physicalNicLabel: '實體網卡直連',
+    prefixCacheRatio: '前綴快取命中 {{pct}}%',
   },
   styleLearn: {
     sourceStyleMemory: '表達習慣',

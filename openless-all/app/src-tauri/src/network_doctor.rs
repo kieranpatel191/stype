@@ -308,6 +308,7 @@ async fn probe_endpoint_race(
             proxy_ms: None,
             proxy_error: None,
             detour_slowdown_ratio: None,
+            physical_nic_ms: Some(0),
         };
     }
 
@@ -323,6 +324,7 @@ async fn probe_endpoint_race(
             proxy_ms: None,
             proxy_error: None,
             detour_slowdown_ratio: None,
+            physical_nic_ms: None,
         };
     };
 
@@ -339,6 +341,7 @@ async fn probe_endpoint_race(
             proxy_ms: None,
             proxy_error: None,
             detour_slowdown_ratio: None,
+            physical_nic_ms: None,
         };
     }
 
@@ -375,7 +378,19 @@ async fn probe_endpoint_race(
         }
     };
 
-    let (direct_res, proxy_res) = tokio::join!(direct_fut, proxy_fut);
+    let phys_host = host.clone();
+    let phys_origin = origin.clone();
+    let phys_fut = async move {
+        if is_loopback_host(&phys_host) {
+            return None;
+        }
+        tokio::task::spawn_blocking(move || probe_physical_nic_tcp_rtt(&phys_origin, &phys_host))
+            .await
+            .ok()
+            .flatten()
+    };
+
+    let (direct_res, proxy_res, physical_nic_ms) = tokio::join!(direct_fut, proxy_fut, phys_fut);
     let (direct_ms, direct_error) = match direct_res {
         Ok(ms) => (Some(ms), None),
         Err(err) => (None, Some(err)),
@@ -402,7 +417,165 @@ async fn probe_endpoint_race(
         proxy_ms,
         proxy_error,
         detour_slowdown_ratio,
+        physical_nic_ms,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn probe_physical_nic_tcp_rtt(origin: &str, host: &str) -> Option<u64> {
+    use std::ffi::CString;
+    use std::net::ToSocketAddrs;
+
+    const IP_BOUND_IF: libc::c_int = 25;
+
+    let port = reqwest::Url::parse(origin)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+        .unwrap_or(443);
+    let if_name = detect_macos_active_physical_interface()?;
+    let c_if = CString::new(if_name).ok()?;
+    let if_index = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+    if if_index == 0 {
+        return None;
+    }
+
+    let addr = (host, port)
+        .to_socket_addrs()
+        .ok()?
+        .find(|sa| sa.is_ipv4() && !is_fake_ip_addr(sa.ip()))?;
+    let std::net::SocketAddr::V4(v4) = addr else {
+        return None;
+    };
+
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return None;
+        }
+        struct FdGuard(libc::c_int);
+        impl Drop for FdGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::close(self.0);
+                }
+            }
+        }
+        let _guard = FdGuard(fd);
+
+        let idx_val = if_index as libc::c_int;
+        if libc::setsockopt(
+            fd,
+            libc::IPPROTO_IP,
+            IP_BOUND_IF,
+            &idx_val as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        ) != 0
+        {
+            return None;
+        }
+
+        let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) != 0 {
+            return None;
+        }
+
+        let sin = libc::sockaddr_in {
+            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: v4.port().to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from_ne_bytes(v4.ip().octets()),
+            },
+            sin_zero: [0; 8],
+        };
+
+        let started = Instant::now();
+        let rc = libc::connect(
+            fd,
+            &sin as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        );
+        if rc == 0 {
+            return Some(started.elapsed().as_millis().max(1) as u64);
+        }
+        let errno = *libc::__error();
+        if errno != libc::EINPROGRESS {
+            return None;
+        }
+
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let poll_rc = libc::poll(&mut pfd, 1, 1_200);
+        if poll_rc <= 0 || (pfd.revents & libc::POLLOUT) == 0 {
+            return None;
+        }
+
+        let mut so_error: libc::c_int = 0;
+        let mut opt_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        if libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            &mut so_error as *const _ as *mut libc::c_void,
+            &mut opt_len,
+        ) != 0
+            || so_error != 0
+        {
+            return None;
+        }
+
+        Some(started.elapsed().as_millis().max(1) as u64)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_active_physical_interface() -> Option<String> {
+    let out = std::process::Command::new("ifconfig").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut current: Option<String> = None;
+    let mut has_ipv4 = false;
+    let mut active = false;
+
+    let is_candidate_phys = |name: &str| {
+        name.starts_with("en")
+            && !name.starts_with("utun")
+            && !name.starts_with("awdl")
+            && !name.starts_with("llw")
+    };
+
+    for line in text.lines() {
+        if !line.starts_with('\t') && !line.starts_with(' ') {
+            if let Some(prev) = current.take() {
+                if is_candidate_phys(&prev) && has_ipv4 && active {
+                    return Some(prev);
+                }
+            }
+            current = line.split(':').next().map(|s| s.trim().to_string());
+            has_ipv4 = false;
+            active = false;
+        } else {
+            let trimmed = line.trim();
+            if trimmed.starts_with("inet ") && !trimmed.starts_with("inet 127.") {
+                has_ipv4 = true;
+            } else if trimmed == "status: active" {
+                active = true;
+            }
+        }
+    }
+    if let Some(prev) = current {
+        if is_candidate_phys(&prev) && has_ipv4 && active {
+            return Some(prev);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_physical_nic_tcp_rtt(_origin: &str, _host: &str) -> Option<u64> {
+    None
 }
 
 /// 向当前激活的 OpenAI-compatible LLM 发送极短流式探测请求，真实测量：
@@ -796,19 +969,35 @@ pub fn evaluate_speed_verdict(
         );
     }
 
-    // 2. Clash / Surge TUN Fake-IP 流量层劫持国内接口
+    // 2. Clash / Surge TUN 流量层劫持国内接口（覆盖 Fake-IP 与 redir-host 物理网卡比对双模态）
     let domestic_direct_slow = [asr_race, llm_race]
         .iter()
         .filter(|r| r.is_domestic && !r.is_local)
         .filter_map(|r| r.direct_ms)
         .max()
         .unwrap_or(0);
-    if proxy_env.fake_ip_hijacked && domestic_direct_slow >= 320 {
+    let tun_phys_detour_savings = if proxy_env.tun_interface_detected {
+        [asr_race, llm_race]
+            .iter()
+            .filter(|r| r.is_domestic && !r.is_local)
+            .filter_map(|r| match (r.direct_ms, r.physical_nic_ms) {
+                (Some(d), Some(p)) if d >= p.saturating_add(220) && d >= p * 2 => {
+                    Some(d.saturating_sub(p))
+                }
+                _ => None,
+            })
+            .max()
+    } else {
+        None
+    };
+    if (proxy_env.fake_ip_hijacked && domestic_direct_slow >= 320)
+        || tun_phys_detour_savings.is_some()
+    {
         remedies.push(SpeedRemedyAction {
             kind: SpeedRemedyActionKind::CopyClashDirectRules,
             payload: Some(CLASH_DIRECT_RULES_SNIPPET.to_string()),
         });
-        let savings = domestic_direct_slow.saturating_sub(55);
+        let savings = tun_phys_detour_savings.unwrap_or_else(|| domestic_direct_slow.saturating_sub(55));
         return (
             if domestic_direct_slow >= 900 {
                 SpeedHealthGrade::Bottleneck
@@ -1133,6 +1322,7 @@ utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 9000
             proxy_ms: Some(1520),
             proxy_error: None,
             detour_slowdown_ratio: Some(36.2),
+            physical_nic_ms: Some(28),
         };
         let thinking_probe = LlmStreamingProbeResult {
             probed: true,
@@ -1196,5 +1386,74 @@ utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 9000
         assert!(res.ttft_ms.unwrap_or(0) >= 1);
         assert_eq!(res.reasoning_tokens, Some(29));
         assert_eq!(res.cached_prompt_tokens, Some(384));
+    }
+
+    #[test]
+    fn verdict_detects_redir_host_tun_detour_via_physical_nic_delta() {
+        let input = SpeedDoctorInput {
+            active_asr_provider: "volcengine".into(),
+            asr_configured: true,
+            asr_probe_url: Some("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel".into()),
+            asr_is_local: false,
+            asr_bypasses_system_proxy: true,
+            active_llm_provider: "ark".into(),
+            llm_configured: true,
+            llm_base_url: Some("https://ark.cn-beijing.volces.com/api/v3".into()),
+            llm_upstream_probe_url: None,
+            llm_api_key: None,
+            llm_model: "doubao-seed-2-0-mini".into(),
+            llm_thinking_enabled: false,
+            llm_bypasses_system_proxy: true,
+            short_utterance_bypass_enabled: true,
+            include_live_network_probe: true,
+            recent_sessions: Vec::new(),
+        };
+        let proxy_env = ProxyEnvironmentProbe {
+            env_proxy_configured: false,
+            system_http_proxy_enabled: false,
+            system_socks_proxy_enabled: false,
+            tun_interface_detected: true,
+            tun_interface_names: vec!["utun1024".into()],
+            fake_ip_hijacked: false,
+            resolved_ips: vec!["101.126.30.8".into()],
+            loopback_accelerator_active: false,
+        };
+        let hijacked_race = EndpointRouteRace {
+            target_label: "ark".into(),
+            host: "ark.cn-beijing.volces.com".into(),
+            is_domestic: true,
+            is_local: false,
+            stype_bypasses_system_proxy: true,
+            direct_ms: Some(980),
+            direct_error: None,
+            proxy_ms: None,
+            proxy_error: None,
+            detour_slowdown_ratio: None,
+            physical_nic_ms: Some(36),
+        };
+        let probe = LlmStreamingProbeResult {
+            probed: false,
+            provider_id: "ark".into(),
+            model: "doubao-seed-2-0-mini".into(),
+            connect_and_headers_ms: None,
+            ttft_ms: None,
+            total_ms: None,
+            reasoning_tokens: None,
+            cached_prompt_tokens: None,
+            suspected_thinking_stall_ms: None,
+            error: None,
+        };
+        let (grade, kind, _, savings, remedies) = evaluate_speed_verdict(
+            &input,
+            &proxy_env,
+            &hijacked_race,
+            &hijacked_race,
+            &probe,
+            &DictationWaterfallSummary::default(),
+        );
+        assert_eq!(grade, SpeedHealthGrade::Bottleneck);
+        assert_eq!(kind, SpeedBottleneckKind::TunFakeIpHijack);
+        assert_eq!(savings, Some(944));
+        assert_eq!(remedies[0].kind, SpeedRemedyActionKind::CopyClashDirectRules);
     }
 }

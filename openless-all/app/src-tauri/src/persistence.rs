@@ -221,6 +221,7 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
 #[serde(default)]
 pub struct UsageTotals {
     pub llm_prompt_tokens: u64,
+    pub llm_cached_prompt_tokens: u64,
     pub llm_completion_tokens: u64,
     pub asr_seconds: f64,
     pub updated_at: String,
@@ -230,6 +231,7 @@ impl Default for UsageTotals {
     fn default() -> Self {
         Self {
             llm_prompt_tokens: 0,
+            llm_cached_prompt_tokens: 0,
             llm_completion_tokens: 0,
             asr_seconds: 0.0,
             updated_at: String::new(),
@@ -241,6 +243,8 @@ impl Default for UsageTotals {
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
     pub llm_prompt_tokens: u64,
+    pub llm_cached_prompt_tokens: u64,
+    pub llm_cache_hit_ratio: f64,
     pub llm_completion_tokens: u64,
     pub llm_total_tokens: u64,
     pub asr_seconds: f64,
@@ -257,6 +261,7 @@ pub struct UsageSummary {
 /// 这里不做特惠判断：历史累计缺少每轮上下文窗口和输出长度档位，统一高估更透明。
 /// 图片已由 Ark 计入 prompt_tokens，不单列图片费用，避免重复计费。
 const LLM_PROMPT_CNY_PER_MILLION_TOKENS: f64 = 0.8;
+const LLM_CACHED_PROMPT_CNY_PER_MILLION_TOKENS: f64 = 0.2;
 const LLM_COMPLETION_CNY_PER_MILLION_TOKENS: f64 = 8.0;
 /// 火山 ASR 估算价按本需求给定的 1 元/小时；TTS 当前本地播放，费用为 0。
 const ASR_CNY_PER_HOUR: f64 = 1.0;
@@ -278,9 +283,22 @@ pub fn reset_usage() -> Result<UsageSummary> {
 }
 
 pub fn record_llm_usage(prompt_tokens: u64, completion_tokens: u64) -> Result<UsageSummary> {
+    record_llm_usage_with_cache(prompt_tokens, completion_tokens, 0)
+}
+
+pub fn record_llm_usage_with_cache(
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_prompt_tokens: u64,
+) -> Result<UsageSummary> {
     let _guard = usage_lock().lock();
     let mut totals = read_usage_totals_locked()?;
-    add_llm_usage(&mut totals, prompt_tokens, completion_tokens);
+    add_llm_usage_with_cache(
+        &mut totals,
+        prompt_tokens,
+        completion_tokens,
+        cached_prompt_tokens,
+    );
     write_usage_totals_locked(&totals)?;
     usage_summary_from_totals(&totals)
 }
@@ -293,8 +311,22 @@ pub fn record_asr_duration_ms(duration_ms: u64) -> Result<UsageSummary> {
     usage_summary_from_totals(&totals)
 }
 
+#[cfg(test)]
 fn add_llm_usage(totals: &mut UsageTotals, prompt_tokens: u64, completion_tokens: u64) {
+    add_llm_usage_with_cache(totals, prompt_tokens, completion_tokens, 0);
+}
+
+fn add_llm_usage_with_cache(
+    totals: &mut UsageTotals,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_prompt_tokens: u64,
+) {
+    let clamped_cached = cached_prompt_tokens.min(prompt_tokens);
     totals.llm_prompt_tokens = totals.llm_prompt_tokens.saturating_add(prompt_tokens);
+    totals.llm_cached_prompt_tokens = totals
+        .llm_cached_prompt_tokens
+        .saturating_add(clamped_cached);
     totals.llm_completion_tokens = totals
         .llm_completion_tokens
         .saturating_add(completion_tokens);
@@ -327,10 +359,22 @@ fn usage_summary_from_totals(totals: &UsageTotals) -> Result<UsageSummary> {
     let llm_total_tokens = totals
         .llm_prompt_tokens
         .saturating_add(totals.llm_completion_tokens);
-    let llm_cost_cny = llm_cost_cny(totals.llm_prompt_tokens, totals.llm_completion_tokens);
+    let clamped_cached = totals.llm_cached_prompt_tokens.min(totals.llm_prompt_tokens);
+    let llm_cache_hit_ratio = if totals.llm_prompt_tokens == 0 {
+        0.0
+    } else {
+        ((clamped_cached as f64 / totals.llm_prompt_tokens as f64) * 1000.0).round() / 1000.0
+    };
+    let llm_cost_cny = llm_cost_cny(
+        totals.llm_prompt_tokens,
+        clamped_cached,
+        totals.llm_completion_tokens,
+    );
     let asr_cost_cny = asr_cost_cny(totals.asr_seconds);
     Ok(UsageSummary {
         llm_prompt_tokens: totals.llm_prompt_tokens,
+        llm_cached_prompt_tokens: clamped_cached,
+        llm_cache_hit_ratio,
         llm_completion_tokens: totals.llm_completion_tokens,
         llm_total_tokens,
         asr_seconds: totals.asr_seconds,
@@ -342,8 +386,10 @@ fn usage_summary_from_totals(totals: &UsageTotals) -> Result<UsageSummary> {
     })
 }
 
-fn llm_cost_cny(prompt_tokens: u64, completion_tokens: u64) -> f64 {
-    (prompt_tokens as f64 / 1_000_000.0) * LLM_PROMPT_CNY_PER_MILLION_TOKENS
+fn llm_cost_cny(prompt_tokens: u64, cached_prompt_tokens: u64, completion_tokens: u64) -> f64 {
+    let uncached = prompt_tokens.saturating_sub(cached_prompt_tokens);
+    (uncached as f64 / 1_000_000.0) * LLM_PROMPT_CNY_PER_MILLION_TOKENS
+        + (cached_prompt_tokens as f64 / 1_000_000.0) * LLM_CACHED_PROMPT_CNY_PER_MILLION_TOKENS
         + (completion_tokens as f64 / 1_000_000.0) * LLM_COMPLETION_CNY_PER_MILLION_TOKENS
 }
 
@@ -4328,6 +4374,7 @@ mod tests {
     fn usage_totals_accumulate_llm_tokens_without_losing_existing_values() {
         let mut totals = UsageTotals {
             llm_prompt_tokens: 10,
+            llm_cached_prompt_tokens: 0,
             llm_completion_tokens: 20,
             asr_seconds: 3.5,
             updated_at: "old".to_string(),
@@ -4346,6 +4393,7 @@ mod tests {
     fn usage_cost_uses_conservative_doubao_rates() {
         let summary = usage_summary_from_totals(&UsageTotals {
             llm_prompt_tokens: 1_000_000,
+            llm_cached_prompt_tokens: 0,
             llm_completion_tokens: 1_000_000,
             asr_seconds: 3600.0,
             updated_at: "now".to_string(),
@@ -4356,6 +4404,17 @@ mod tests {
         assert!((summary.llm_cost_cny - 8.8).abs() < 1e-9);
         assert!((summary.asr_cost_cny - 1.0).abs() < 1e-9);
         assert!((summary.total_cost_cny - 9.8).abs() < 1e-9);
+
+        let cached_summary = usage_summary_from_totals(&UsageTotals {
+            llm_prompt_tokens: 1_000_000,
+            llm_cached_prompt_tokens: 800_000,
+            llm_completion_tokens: 1_000_000,
+            asr_seconds: 0.0,
+            updated_at: "now".to_string(),
+        })
+        .expect("cached summary");
+        assert!((cached_summary.llm_cache_hit_ratio - 0.8).abs() < 1e-6);
+        assert!(cached_summary.llm_cost_cny < summary.llm_cost_cny);
     }
 
     #[test]

@@ -533,7 +533,7 @@ function RouteRaceCard({
   llmProbe?: SpeedDoctorReport['llmProbe'];
 }) {
   const { t } = useTranslation();
-  const maxMs = Math.max(1, race.directMs ?? 0, race.proxyMs ?? 0, 200);
+  const maxMs = Math.max(1, race.directMs ?? 0, race.proxyMs ?? 0, race.physicalNicMs ?? 0, 200);
 
   const tagText = race.isLocal
     ? t('speedDoctor.tagLocalOffline')
@@ -596,6 +596,16 @@ function RouteRaceCard({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          {race.physicalNicMs != null && (
+            <CompareBarRow
+              label={t('speedDoctor.physicalNicLabel')}
+              ms={race.physicalNicMs}
+              maxMs={maxMs}
+              error={null}
+              accentColor="var(--ol-ok)"
+              failedText={t('speedDoctor.probeFailed')}
+            />
+          )}
           <CompareBarRow
             label={t('speedDoctor.directLabel')}
             ms={race.directMs}
@@ -640,6 +650,11 @@ function RouteRaceCard({
           {llmProbe.reasoningTokens != null && llmProbe.reasoningTokens > 0 && (
             <Pill size="sm" tone="blue">
               {t('speedDoctor.llmReasoningBadge', { tokens: llmProbe.reasoningTokens })}
+            </Pill>
+          )}
+          {llmProbe.cachedPromptTokens != null && llmProbe.cachedPromptTokens > 0 && (
+            <Pill size="sm" tone="ok">
+              {t('speedDoctor.llmCachedBadge', { tokens: llmProbe.cachedPromptTokens })}
             </Pill>
           )}
         </div>

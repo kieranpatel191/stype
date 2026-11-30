@@ -1714,6 +1714,9 @@ export const ja: typeof zhCN = {
     probeFailed: 'タイムアウト',
     llmStreamMeta: '接続 {{connect}}ms · 初回 {{ttft}}ms · 合計 {{total}}ms',
     llmReasoningBadge: '思考 {{tokens}} tok',
+    llmCachedBadge: 'キャッシュ {{tokens}} tok',
+    physicalNicLabel: '物理NIC直結',
+    prefixCacheRatio: 'キャッシュ率 {{pct}}%',
   },
   styleLearn: {
     sourceStyleMemory: '表現習慣',

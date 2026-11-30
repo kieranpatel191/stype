@@ -3715,6 +3715,8 @@ pub struct EndpointRouteRace {
     pub proxy_ms: Option<u64>,
     pub proxy_error: Option<String>,
     pub detour_slowdown_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_nic_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

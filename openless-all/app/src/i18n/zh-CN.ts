@@ -1953,6 +1953,9 @@ export const zhCN = {
     probeFailed: '超时或不可达',
     llmStreamMeta: '握手 {{connect}}ms · 首字 {{ttft}}ms · 总计 {{total}}ms',
     llmReasoningBadge: '思考 {{tokens}} tok',
+    llmCachedBadge: '前缀缓存 {{tokens}} tok',
+    physicalNicLabel: '物理网卡直连',
+    prefixCacheRatio: '前缀缓存命中 {{pct}}%',
   },
   styleLearn: {
     sourceStyleMemory: '表达习惯',

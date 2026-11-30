@@ -1836,7 +1836,11 @@ function UsageBody() {
         <UsageMetric
           label={t('assistantPage.usage.llmTitle')}
           value={t('assistantPage.usage.tokenValue', { input: formatInteger(summary.llmPromptTokens), output: formatInteger(summary.llmCompletionTokens), total: formatInteger(totalTokens) })}
-          cost={formatCny(summary.llmCostCny)}
+          cost={
+            (summary.llmCacheHitRatio ?? 0) > 0
+              ? `${formatCny(summary.llmCostCny)} · ${t('speedDoctor.prefixCacheRatio', { pct: Math.round((summary.llmCacheHitRatio ?? 0) * 100) })}`
+              : formatCny(summary.llmCostCny)
+          }
         />
         <UsageMetric
           label={t('assistantPage.usage.asrTitle')}

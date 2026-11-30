@@ -21,6 +21,62 @@ pub const CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 pub const CODEX_DEFAULT_MODEL: &str = "gpt-5.3-codex-spark";
 const CODEX_MIN_TOKEN_TTL_SECS: u64 = 60;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LlmTokenUsageSample {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_prompt_tokens: u64,
+}
+
+fn recorded_llm_usages() -> &'static parking_lot::Mutex<Vec<LlmTokenUsageSample>> {
+    static STORE: std::sync::OnceLock<parking_lot::Mutex<Vec<LlmTokenUsageSample>>> =
+        std::sync::OnceLock::new();
+    STORE.get_or_init(|| parking_lot::Mutex::new(Vec::new()))
+}
+
+fn push_llm_usage_from_json(json: &Value) {
+    let Some(usage) = json.get("usage") else {
+        return;
+    };
+    let prompt_tokens = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let completion_tokens = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cached_prompt_tokens = usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+        .unwrap_or(0);
+    if prompt_tokens == 0 && completion_tokens == 0 && cached_prompt_tokens == 0 {
+        return;
+    }
+    let mut guard = recorded_llm_usages().lock();
+    if guard.len() >= 32 {
+        guard.remove(0);
+    }
+    guard.push(LlmTokenUsageSample {
+        prompt_tokens,
+        completion_tokens,
+        cached_prompt_tokens,
+    });
+}
+
+pub fn drain_recorded_llm_usage_samples() -> Vec<LlmTokenUsageSample> {
+    std::mem::take(&mut *recorded_llm_usages().lock())
+}
+
+fn supports_stream_include_usage(config: &OpenAICompatibleConfig) -> bool {
+    let p = config.provider_id.trim().to_ascii_lowercase();
+    matches!(
+        p.as_str(),
+        "ark" | "openai" | "deepseek" | "bailian" | "dashscope" | "groq" | "moonshot" | "siliconflow"
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct OpenAICompatibleConfig {
     pub provider_id: String,
@@ -479,6 +535,9 @@ impl OpenAICompatibleLLMProvider {
             "temperature": self.config.temperature,
             "messages": messages,
         });
+        if stream && supports_stream_include_usage(&self.config) {
+            body["stream_options"] = json!({ "include_usage": true });
+        }
         apply_openai_compatible_thinking_control(&mut body, &self.config);
         body
     }
@@ -670,6 +729,7 @@ impl OpenAICompatibleLLMProvider {
                             on_delta(delta);
                         }
                     }
+                    push_llm_usage_from_json(&v);
                 }
             }
         }
@@ -799,6 +859,7 @@ impl OpenAICompatibleLLMProvider {
                             on_delta(delta);
                         }
                     }
+                    push_llm_usage_from_json(&v);
                 }
             }
         }
@@ -2026,6 +2087,7 @@ fn compose_hotword_block_preview(hotwords: &[String]) -> String {
 fn extract_assistant_content(body: &str) -> Result<String, LLMError> {
     let json: Value = serde_json::from_str(body)
         .map_err(|e| LLMError::ParseError(format!("not valid JSON: {}", e)))?;
+    push_llm_usage_from_json(&json);
     let choices = json
         .get("choices")
         .and_then(|v| v.as_array())

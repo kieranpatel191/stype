@@ -1955,6 +1955,9 @@ export const en: typeof zhCN = {
     probeFailed: 'Timeout / Unreachable',
     llmStreamMeta: 'Connect {{connect}}ms · TTFT {{ttft}}ms · Total {{total}}ms',
     llmReasoningBadge: 'Thinking {{tokens}} tok',
+    llmCachedBadge: 'KV cached {{tokens}} tok',
+    physicalNicLabel: 'Physical NIC Direct',
+    prefixCacheRatio: 'Prefix cache {{pct}}%',
   },
   styleLearn: {
     sourceStyleMemory: 'Style Memory',

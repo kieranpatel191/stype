@@ -1934,7 +1934,10 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             // Whisper 也添加类似的超时保护
             let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
             match tokio::time::timeout(timeout_duration, w.transcribe()).await {
-                Ok(Ok(r)) => r,
+                Ok(Ok(r)) => {
+                    record_asr_usage = true;
+                    r
+                }
                 Ok(Err(e)) => {
                     log::error!("[coord] whisper transcribe failed: {e}");
                     emit_failed_result_card(
@@ -1991,7 +1994,10 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             }
             let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
             match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
-                Ok(Ok(r)) => r,
+                Ok(Ok(r)) => {
+                    record_asr_usage = true;
+                    r
+                }
                 Ok(Err(e)) => {
                     log::error!("[coord] Bailian await final failed: {e}");
                     emit_failed_result_card(
@@ -2887,6 +2893,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     }
     if !fast_short_bypass {
         latency.llm_done_ms = Some(elapsed_since(processing_started_at));
+        if let Some(cached_tok) = super::providers::flush_recorded_llm_usage() {
+            latency.cached_prompt_tokens = Some(cached_tok);
+        }
     }
 
     let mut polished = polished;

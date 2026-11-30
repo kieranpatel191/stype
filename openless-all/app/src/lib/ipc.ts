@@ -1034,6 +1034,8 @@ export function getSettings(): Promise<UserPreferences> {
 
 const mockUsageSummary: UsageSummary = {
   llmPromptTokens: 15234,
+  llmCachedPromptTokens: 11840,
+  llmCacheHitRatio: 0.777,
   llmCompletionTokens: 1848,
   llmTotalTokens: 17082,
   asrSeconds: 426,
@@ -1052,6 +1054,8 @@ export function resetUsage(): Promise<UsageSummary> {
   return invokeOrMock('reset_usage', undefined, () => ({
     ...mockUsageSummary,
     llmPromptTokens: 0,
+    llmCachedPromptTokens: 0,
+    llmCacheHitRatio: 0,
     llmCompletionTokens: 0,
     llmTotalTokens: 0,
     asrSeconds: 0,
