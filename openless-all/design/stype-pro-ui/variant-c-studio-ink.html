@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Stype · Variant C — Studio Ink</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@1,6..72,300;1,6..72,400;1,6..72,500&family=Archivo:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+:root{
+  --bg:        #161412;
+  --bg-deep:   #100e0c;
+  --panel:     #201c17;
+  --panel-hi:  #262119;
+  --panel-lo:  #1a1713;
+  --line:      #332d25;
+  --line-soft: #2a2520;
+  --ink:       #ece4d6;
+  --ink-2:     #a89c8a;
+  --ink-3:     #6e6558;
+  --amber:     #e8863a;
+  --amber-hi:  #f2a05c;
+  --amber-ink: #1d1207;
+  --sage:      #8fae76;
+  --red:#ff5f57; --yel:#febc2e; --grn:#28c840;
+}
+*{margin:0;padding:0;box-sizing:border-box;}
+html{background:var(--bg-deep);}
+body{
+  font-family:'Archivo','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+  background:var(--bg);
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+  width:1600px;margin:0 auto;
+}
+.mono{font-family:'JetBrains Mono','PingFang SC',monospace;}
+.serif{font-family:'Newsreader','PingFang SC',serif;font-style:italic;}
+
+/* ============ 波形:签名视觉元素 ============ */
+.wave{display:block;}
+.wave .w-dim{stroke:var(--ink-3);opacity:.55;}
+.wave .w-hot{stroke:var(--amber);}
+
+/* ============ kbd 徽章:灵魂元素 ============ */
+.kbd{
+  display:inline-flex;align-items:center;justify-content:center;
+  font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:500;
+  letter-spacing:.3px;line-height:1;white-space:nowrap;
+  color:#d9cfbe;
+  background:linear-gradient(180deg,#2e2923 0%,#242019 100%);
+  border:1px solid #3e372d;
+  border-bottom:2px solid #14110d;
+  border-radius:5px;
+  padding:4px 7px 5px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), 0 1px 2px rgba(0,0,0,.35);
+}
+.kbd + .kbd{margin-left:3px;}
+.kbd--lg{font-size:12.5px;padding:6px 10px 7px;border-radius:6px;}
+.kbd--accent{
+  color:var(--amber-ink);
+  background:linear-gradient(180deg,var(--amber-hi) 0%,var(--amber) 100%);
+  border-color:#b5651f;border-bottom-color:#7e4310;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35), 0 1px 3px rgba(0,0,0,.4);
+}
+.kbd-combo{display:inline-flex;align-items:center;}
+
+/* ============ 板头 ============ */
+.board-head{
+  padding:72px 80px 56px;
+  border-bottom:1px solid var(--line-soft);
+  position:relative;overflow:hidden;
+}
+.bh-eyebrow{
+  display:flex;align-items:center;gap:14px;
+  font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:2.5px;
+  color:var(--ink-3);margin-bottom:26px;
+}
+.bh-eyebrow .tick{width:34px;height:1px;background:var(--amber);}
+.bh-eyebrow em{color:var(--amber);font-style:normal;}
+.bh-title{
+  font-size:96px;line-height:1.02;letter-spacing:-1.5px;font-weight:600;
+  margin-bottom:8px;
+}
+.bh-title .it{
+  font-family:'Newsreader',serif;font-style:italic;font-weight:400;
+  letter-spacing:0;color:var(--amber);
+}
+.bh-sub{
+  font-size:15px;color:var(--ink-2);line-height:1.75;max-width:640px;
+  margin-top:22px;
+}
+.bh-sub strong{color:var(--ink);font-weight:600;}
+.bh-wave{position:absolute;right:64px;top:88px;opacity:.9;}
+.bh-note{
+  margin-top:14px;font-size:12px;color:var(--ink-3);max-width:640px;line-height:1.7;
+}
+.bh-note b{color:var(--amber);font-weight:500;}
+
+.bh-specs{display:flex;gap:64px;margin-top:44px;align-items:flex-start;}
+.spec-label{
+  font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:2px;
+  color:var(--ink-3);margin-bottom:14px;
+}
+.swatches{display:flex;}
+.sw{width:88px;}
+.sw-chip{height:56px;border:1px solid var(--line);}
+.sw:first-child .sw-chip{border-radius:6px 0 0 6px;}
+.sw:last-child .sw-chip{border-radius:0 6px 6px 0;}
+.sw + .sw .sw-chip{border-left:none;}
+.sw-name{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--ink-3);margin-top:8px;letter-spacing:.5px;}
+.sw-cn{font-size:10px;color:var(--ink-3);margin-top:2px;}
+.type-samples{display:flex;flex-direction:column;gap:12px;}
+.ts-row{display:flex;align-items:baseline;gap:16px;}
+.ts-demo{font-size:22px;color:var(--ink);width:300px;}
+.ts-meta{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--ink-3);letter-spacing:1px;}
+
+/* ============ 分区框架 ============ */
+.sec{padding:64px 80px 80px;border-bottom:1px solid var(--line-soft);}
+.sec-head{display:flex;align-items:baseline;gap:20px;margin-bottom:10px;}
+.sec-idx{
+  font-family:'Newsreader',serif;font-style:italic;font-weight:300;
+  font-size:44px;color:var(--amber);line-height:1;
+}
+.sec-title{font-size:20px;font-weight:600;letter-spacing:.5px;}
+.sec-desc{font-size:12.5px;color:var(--ink-2);margin-bottom:36px;margin-left:64px;max-width:760px;line-height:1.7;}
+
+/* ============ 场景舞台 ============ */
+.stage{
+  position:relative;border:1px solid var(--line);border-radius:14px;
+  background:
+    radial-gradient(1200px 500px at 30% -10%, #262019 0%, transparent 60%),
+    linear-gradient(160deg,#1d1a15 0%, #14110e 100%);
+  overflow:hidden;
+}
+
+/* macOS 菜单栏 */
+.menubar{
+  height:34px;display:flex;align-items:center;
+  padding:0 16px;gap:22px;
+  background:rgba(28,24,20,.92);
+  border-bottom:1px solid rgba(0,0,0,.4);
+  font-size:12.5px;color:var(--ink-2);
+  box-shadow:0 1px 0 rgba(255,255,255,.04) inset;
+}
+.menubar .apple{font-size:14px;color:var(--ink);}
+.menubar .app-name{font-weight:600;color:var(--ink);}
+.menubar .right{margin-left:auto;display:flex;align-items:center;gap:18px;}
+.tray-icon{
+  display:flex;align-items:center;gap:0;
+  padding:3px 8px;border-radius:5px;
+  background:rgba(232,134,58,.16);
+  outline:1px solid rgba(232,134,58,.28);
+}
+
+/* ============ 01 托盘面板 ============ */
+.stage-tray{min-height:760px;}
+.tray-layout{display:flex;padding:26px 56px 56px;gap:64px;}
+.tray-panel{
+  width:340px;flex:none;margin-left:auto;margin-right:120px;
+  background:linear-gradient(180deg,#242019 0%,#1e1a15 100%);
+  border:1px solid #3a332a;border-radius:12px;
+  box-shadow:0 22px 60px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.05);
+  padding:6px 0 4px;position:relative;
+}
+.tray-panel::before{ /* 菜单栏箭头 */
+  content:'';position:absolute;top:-7px;right:34px;width:14px;height:14px;
+  background:#242019;border-left:1px solid #3a332a;border-top:1px solid #3a332a;
+  transform:rotate(45deg);border-radius:2px 0 0 0;
+}
+.tp-block{padding:12px 16px;}
+.tp-sep{height:1px;background:var(--line-soft);margin:2px 12px;}
+.tp-label{
+  font-size:10.5px;letter-spacing:1.5px;color:var(--ink-3);
+  margin-bottom:9px;display:flex;align-items:center;justify-content:space-between;
+}
+/* 状态区 */
+.tp-status{padding:14px 16px 12px;}
+.tp-status-row{display:flex;align-items:center;gap:9px;margin-bottom:4px;}
+.dot-live{
+  width:8px;height:8px;border-radius:50%;background:var(--amber);flex:none;
+  box-shadow:0 0 0 3px rgba(232,134,58,.18), 0 0 10px rgba(232,134,58,.5);
+}
+.tp-status-main{font-size:13.5px;font-weight:600;}
+.tp-status-sub{font-size:11.5px;color:var(--ink-2);margin-left:17px;display:flex;align-items:center;gap:6px;}
+.tp-wave{margin:12px 0 2px;}
+/* 单选组 */
+.radio-row{
+  display:flex;align-items:center;gap:10px;
+  padding:7px 8px;margin:0 -8px;border-radius:7px;
+  font-size:13px;color:var(--ink-2);
+}
+.radio-row.on{background:rgba(232,134,58,.10);color:var(--ink);}
+.rdot{
+  width:14px;height:14px;border-radius:50%;flex:none;
+  border:1.5px solid #4a4237;position:relative;
+}
+.radio-row.on .rdot{border-color:var(--amber);}
+.radio-row.on .rdot::after{
+  content:'';position:absolute;inset:3px;border-radius:50%;background:var(--amber);
+}
+.radio-row .hint{margin-left:auto;font-size:10.5px;color:var(--ink-3);}
+.radio-row.on .hint{color:var(--amber);}
+/* 专家包列表 */
+.pack-row{
+  display:flex;align-items:center;gap:10px;
+  padding:7px 8px;margin:0 -8px;border-radius:7px;
+  font-size:13px;color:var(--ink-2);
+}
+.pack-row svg{flex:none;color:var(--ink-3);}
+.pack-row.on{background:rgba(232,134,58,.10);color:var(--ink);}
+.pack-row.on svg{color:var(--amber);}
+.pack-row .hint{margin-left:auto;}
+/* 分段控件 */
+.seg{
+  display:flex;background:var(--bg-deep);border:1px solid var(--line);
+  border-radius:7px;padding:2px;gap:2px;
+}
+.seg span{
+  flex:1;text-align:center;font-size:12px;color:var(--ink-2);
+  padding:5px 0;border-radius:5px;
+}
+.seg span.on{
+  background:linear-gradient(180deg,#2f2921,#282219);
+  color:var(--amber-hi);font-weight:600;
+  box-shadow:0 1px 3px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.06);
+}
+/* 麦克风行 */
+.mic-row{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--ink-2);}
+.mic-row svg{color:var(--ink-3);}
+.mic-row b{color:var(--ink);font-weight:500;}
+/* 底部行 */
+.tp-foot{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:11px 16px 12px;font-size:12.5px;color:var(--ink-2);
+}
+.tp-foot a{color:var(--ink-2);text-decoration:none;display:flex;align-items:center;gap:6px;}
+.tp-foot a.pri{color:var(--ink);font-weight:500;}
+.tp-foot .kbd{font-size:10px;padding:3px 5px 4px;}
+
+/* 场景内注释 */
+.callouts{width:360px;padding-top:36px;}
+.co{margin-bottom:26px;padding-left:18px;border-left:1px solid var(--line);}
+.co-t{font-size:12.5px;font-weight:600;color:var(--amber-hi);margin-bottom:5px;letter-spacing:.5px;}
+.co-d{font-size:12px;color:var(--ink-2);line-height:1.75;}
+.co-d .kbd{font-size:9.5px;padding:2px 5px 3px;margin:0 2px;}
+
+/* ============ 02 设置面板 ============ */
+.stage-settings{
+  min-height:780px;display:flex;align-items:center;justify-content:center;
+  background:
+    radial-gradient(900px 400px at 70% 0%, #241f18 0%, transparent 55%),
+    linear-gradient(160deg,#191612 0%, #121009 100%);
+}
+.stage-settings::before{
+  content:'';position:absolute;inset:0;background:rgba(8,6,4,.55);
+}
+.settings-win{
+  position:relative;width:860px;height:600px;
+  background:#211d17;
+  border:1px solid #3c352b;border-radius:12px;
+  box-shadow:0 40px 100px rgba(0,0,0,.65), 0 4px 16px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.05);
+  display:flex;overflow:hidden;
+}
+.tl{display:flex;gap:8px;}
+.tl i{width:12px;height:12px;border-radius:50%;display:block;}
+.tl .r{background:var(--red);} .tl .y{background:var(--yel);} .tl .g{background:var(--grn);}
+.set-nav{
+  width:216px;flex:none;background:#1b1712;border-right:1px solid var(--line-soft);
+  padding:16px 10px 14px;display:flex;flex-direction:column;
+}
+.set-nav .tl{padding:2px 8px 16px;}
+.sn-item{
+  display:flex;align-items:center;gap:10px;
+  font-size:13px;color:var(--ink-2);
+  padding:7px 10px;border-radius:7px;margin-bottom:1px;
+}
+.sn-item svg{flex:none;color:var(--ink-3);}
+.sn-item.on{
+  background:rgba(232,134,58,.13);color:var(--ink);font-weight:600;
+  outline:1px solid rgba(232,134,58,.22);
+}
+.sn-item.on svg{color:var(--amber);}
+.sn-sep{height:1px;background:var(--line-soft);margin:10px 8px;}
+.set-body{flex:1;padding:26px 32px 22px;display:flex;flex-direction:column;overflow:hidden;}
+.sb-head{margin-bottom:6px;}
+.sb-title{font-size:18px;font-weight:600;letter-spacing:.3px;display:flex;align-items:baseline;gap:12px;}
+.sb-title .serif{font-size:15px;color:var(--amber);font-weight:400;}
+.sb-sub{font-size:12px;color:var(--ink-2);margin-top:5px;line-height:1.6;}
+.hk-list{margin-top:20px;flex:1;}
+.hk-row{
+  display:flex;align-items:center;gap:16px;
+  padding:17px 4px;border-bottom:1px solid var(--line-soft);
+}
+.hk-row:first-child{border-top:1px solid var(--line-soft);}
+.hk-info{flex:1;min-width:0;}
+.hk-name{font-size:13.5px;font-weight:600;color:var(--ink);}
+.hk-name .tag{
+  font-size:9.5px;font-weight:500;color:var(--amber);border:1px solid rgba(232,134,58,.4);
+  border-radius:4px;padding:1px 5px 2px;margin-left:8px;vertical-align:1px;letter-spacing:1px;
+}
+.hk-desc{font-size:11.5px;color:var(--ink-2);margin-top:3px;line-height:1.5;}
+.hk-rec{
+  flex:none;display:flex;align-items:center;gap:10px;
+  border:1px dashed #443c30;border-radius:8px;
+  padding:6px 10px;min-width:150px;justify-content:center;
+  background:rgba(0,0,0,.16);
+}
+.hk-rec .re-hint{font-size:10px;color:var(--ink-3);}
+.hk-rec.hot{border-color:rgba(232,134,58,.45);}
+.set-foot{
+  display:flex;align-items:center;justify-content:space-between;
+  padding-top:14px;border-top:1px solid var(--line-soft);
+  font-size:11px;color:var(--ink-3);
+}
+.set-foot .kbd{font-size:9.5px;padding:2px 5px 3px;}
+
+/* ============ 03 主窗口 ============ */
+.stage-main{
+  min-height:920px;display:flex;align-items:center;justify-content:center;
+  padding:56px 0;
+}
+.main-win{
+  width:1240px;height:800px;
+  background:#1d1a15;
+  border:1px solid #3a332a;border-radius:12px;
+  box-shadow:0 40px 110px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.05);
+  display:flex;overflow:hidden;
+}
+.mw-side{
+  width:224px;flex:none;background:#171410;border-right:1px solid var(--line-soft);
+  padding:18px 12px 16px;display:flex;flex-direction:column;
+}
+.mw-side .tl{padding:0 6px 20px;}
+.mw-brand{
+  display:flex;align-items:center;gap:10px;padding:0 8px 18px;
+}
+.mw-brand .bname{font-family:'Newsreader',serif;font-style:italic;font-size:21px;color:var(--ink);letter-spacing:.5px;}
+.mw-brand .bver{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--ink-3);letter-spacing:1px;margin-top:4px;}
+.nav-item{
+  display:flex;align-items:center;gap:11px;
+  font-size:13px;color:var(--ink-2);
+  padding:8px 10px;border-radius:7px;margin-bottom:2px;
+}
+.nav-item svg{flex:none;color:var(--ink-3);}
+.nav-item.on{
+  background:rgba(232,134,58,.13);color:var(--ink);font-weight:600;
+  outline:1px solid rgba(232,134,58,.22);
+}
+.nav-item.on svg{color:var(--amber);}
+.mw-side-foot{margin-top:auto;padding:12px 10px 0;border-top:1px solid var(--line-soft);}
+.msf-row{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--ink-3);}
+.mw-body{flex:1;display:flex;flex-direction:column;overflow:hidden;}
+.mw-content{flex:1;padding:34px 40px 28px;overflow:hidden;display:flex;flex-direction:column;}
+/* 首页 hero */
+.ov-hero{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:26px;}
+.ov-slogan{
+  font-family:'Newsreader',serif;font-style:italic;font-weight:400;
+  font-size:46px;line-height:1.05;letter-spacing:-.3px;color:var(--ink);
+}
+.ov-slogan em{color:var(--amber);font-style:italic;}
+.ov-sub{font-size:12.5px;color:var(--ink-2);margin-top:10px;font-family:'Archivo','PingFang SC',sans-serif;font-style:normal;display:flex;align-items:center;gap:7px;}
+/* 状态 */
+.stat-pills{display:flex;gap:10px;margin-bottom:22px;}
+.pill{
+  display:flex;align-items:center;gap:8px;
+  font-size:12px;color:var(--ink-2);
+  border:1px solid var(--line);border-radius:8px;
+  background:rgba(255,255,255,.015);
+  padding:8px 13px;
+}
+.pill b{color:var(--ink);font-weight:600;}
+.pill .mono{font-size:11px;color:var(--ink);}
+.pdot{width:6px;height:6px;border-radius:50%;background:var(--sage);flex:none;box-shadow:0 0 6px rgba(143,174,118,.5);}
+.pill .ok{color:var(--sage);font-size:11px;}
+/* 统计 + 最近 */
+.ov-grid{display:flex;gap:22px;flex:1;min-height:0;}
+.ov-stats{
+  width:320px;flex:none;border:1px solid var(--line);border-radius:10px;
+  background:linear-gradient(180deg,#221e18 0%,#1c1813 100%);
+  padding:22px 22px 20px;
+  display:flex;flex-direction:column;
+}
+.ovs-tail{margin-top:auto;}
+.ovs-label{font-size:11px;letter-spacing:1.5px;color:var(--ink-3);margin-bottom:14px;}
+.ovs-num{font-family:'JetBrains Mono',monospace;font-size:44px;font-weight:600;color:var(--ink);line-height:1;letter-spacing:-1px;}
+.ovs-num small{font-family:'Archivo','PingFang SC',sans-serif;font-size:12px;font-weight:400;color:var(--ink-2);margin-left:6px;letter-spacing:0;}
+.ovs-row{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:24px;}
+.ovs-cap{font-size:12px;color:var(--ink-2);}
+.ovs-wave{margin-top:10px;}
+.ov-recent{flex:1;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.012);padding:22px 22px 14px;display:flex;flex-direction:column;}
+.rec-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;}
+.rec-label{font-size:11px;letter-spacing:1.5px;color:var(--ink-3);}
+.rec-more{font-size:11px;color:var(--amber);}
+.rec-row{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line-soft);flex:1;}
+.rec-row:last-child{border-bottom:none;}
+.rec-wave{flex:none;opacity:.85;}
+.rec-txt{flex:1;min-width:0;}
+.rec-q{font-size:14px;color:var(--ink);line-height:1.5;}
+.rec-meta{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11px;color:var(--ink-3);}
+.badge{
+  font-size:10px;border-radius:4px;padding:2px 6px 3px;letter-spacing:.5px;
+  border:1px solid transparent;
+}
+.badge.ok{color:var(--sage);border-color:rgba(143,174,118,.35);background:rgba(143,174,118,.08);}
+.badge.fb{color:var(--yel);border-color:rgba(254,188,46,.3);background:rgba(254,188,46,.07);}
+.badge.pk{color:var(--amber-hi);border-color:rgba(232,134,58,.35);background:rgba(232,134,58,.09);}
+.rec-app{color:var(--ink-2);}
+.rec-sep{color:var(--ink-3);}
+/* 快捷键速查条 */
+.cheat{
+  flex:none;display:flex;align-items:center;gap:26px;
+  border-top:1px solid var(--line-soft);
+  background:#16130f;
+  padding:12px 40px;
+}
+.cheat-item{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--ink-2);}
+.cheat-item .kbd{font-size:10px;padding:3px 6px 4px;}
+.cheat .lead{
+  font-family:'Newsreader',serif;font-style:italic;font-size:13px;color:var(--amber);
+  margin-right:2px;
+}
+
+/* ============ 尾注 ============ */
+.board-foot{
+  padding:36px 80px 56px;display:flex;justify-content:space-between;align-items:baseline;
+  font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:1.5px;color:var(--ink-3);
+}
+.board-foot .serif{font-size:15px;color:var(--ink-2);letter-spacing:0;}
+</style>
+</head>
+<body>
+
+<!-- ================= 板头 ================= -->
+<header class="board-head">
+  <div class="bh-eyebrow">
+    <span class="tick"></span>
+    <span>STYPE · DESIGN DIRECTION <em>VARIANT C</em> — STUDIO INK</span>
+  </div>
+  <h1 class="bh-title">Speak.<br><span class="it">It types.</span></h1>
+
+  <svg class="bh-wave wave" width="520" height="110" viewBox="0 0 520 110" fill="none" stroke-linecap="round">
+    <g stroke-width="2.5">
+      <line class="w-dim" x1="6"  y1="47" x2="6"  y2="63"/><line class="w-dim" x1="20" y1="42" x2="20" y2="68"/>
+      <line class="w-dim" x1="34" y1="50" x2="34" y2="60"/><line class="w-dim" x1="48" y1="38" x2="48" y2="72"/>
+      <line class="w-dim" x1="62" y1="45" x2="62" y2="65"/><line class="w-dim" x1="76" y1="52" x2="76" y2="58"/>
+      <line class="w-dim" x1="90" y1="40" x2="90" y2="70"/><line class="w-dim" x1="104" y1="48" x2="104" y2="62"/>
+      <line class="w-hot" x1="118" y1="30" x2="118" y2="80"/><line class="w-hot" x1="132" y1="14" x2="132" y2="96"/>
+      <line class="w-hot" x1="146" y1="24" x2="146" y2="86"/><line class="w-hot" x1="160" y1="4"  x2="160" y2="106"/>
+      <line class="w-hot" x1="174" y1="20" x2="174" y2="90"/><line class="w-hot" x1="188" y1="34" x2="188" y2="76"/>
+      <line class="w-hot" x1="202" y1="10" x2="202" y2="100"/><line class="w-hot" x1="216" y1="28" x2="216" y2="82"/>
+      <line class="w-hot" x1="230" y1="40" x2="230" y2="70"/><line class="w-hot" x1="244" y1="18" x2="244" y2="92"/>
+      <line class="w-hot" x1="258" y1="32" x2="258" y2="78"/>
+      <line class="w-dim" x1="272" y1="44" x2="272" y2="66"/><line class="w-dim" x1="286" y1="50" x2="286" y2="60"/>
+      <line class="w-dim" x1="300" y1="41" x2="300" y2="69"/><line class="w-dim" x1="314" y1="47" x2="314" y2="63"/>
+      <line class="w-dim" x1="328" y1="52" x2="328" y2="58"/><line class="w-dim" x1="342" y1="44" x2="342" y2="66"/>
+      <line class="w-dim" x1="356" y1="49" x2="356" y2="61"/><line class="w-dim" x1="370" y1="53" x2="370" y2="57"/>
+      <line class="w-dim" x1="384" y1="46" x2="384" y2="64"/><line class="w-dim" x1="398" y1="51" x2="398" y2="59"/>
+      <line class="w-dim" x1="412" y1="54" x2="412" y2="56"/><line class="w-dim" x1="426" y1="49" x2="426" y2="61"/>
+      <line class="w-dim" x1="440" y1="53" x2="440" y2="57"/><line class="w-dim" x1="454" y1="51" x2="454" y2="59"/>
+      <line class="w-dim" x1="468" y1="54" x2="468" y2="56"/><line class="w-dim" x1="482" y1="52" x2="482" y2="58"/>
+      <line class="w-dim" x1="496" y1="54" x2="496" y2="56"/><line class="w-dim" x1="510" y1="53" x2="510" y2="57"/>
+    </g>
+  </svg>
+
+  <p class="bh-sub">
+    设计理念:<strong>专业工具 × 编辑感的混血</strong>。暖石墨底像一间深夜录音棚,
+    Newsreader italic 只在签名处出现一次——因为你说的话最终会变成"文字排印"本身;
+    琥珀色波形是唯一的功能图形,贯穿三个界面:它就是"正在听"的证据。
+  </p>
+  <p class="bh-note">
+    Accent 取舍:放弃现版电光蓝 #2563eb。蓝黑组合已被效率工具用滥,且蓝在暖底上会"发脏";
+    <b>琥珀 #e8863a</b> 在暖石墨上是同温区对比——像调音台上的 VU 表指针,更符合"录音·精密仪器"的隐喻。
+  </p>
+
+  <div class="bh-specs">
+    <div>
+      <div class="spec-label">PALETTE / 色板</div>
+      <div class="swatches">
+        <div class="sw"><div class="sw-chip" style="background:#161412"></div><div class="sw-name">#161412</div><div class="sw-cn">暖石墨底</div></div>
+        <div class="sw"><div class="sw-chip" style="background:#201c17"></div><div class="sw-name">#201C17</div><div class="sw-cn">面板</div></div>
+        <div class="sw"><div class="sw-chip" style="background:#ece4d6"></div><div class="sw-name">#ECE4D6</div><div class="sw-cn">主墨色</div></div>
+        <div class="sw"><div class="sw-chip" style="background:#a89c8a"></div><div class="sw-name">#A89C8A</div><div class="sw-cn">次级文字</div></div>
+        <div class="sw"><div class="sw-chip" style="background:#e8863a"></div><div class="sw-name">#E8863A</div><div class="sw-cn">琥珀 accent</div></div>
+        <div class="sw"><div class="sw-chip" style="background:#8fae76"></div><div class="sw-name">#8FAE76</div><div class="sw-cn">状态·就绪</div></div>
+      </div>
+    </div>
+    <div>
+      <div class="spec-label">TYPE / 字体</div>
+      <div class="type-samples">
+        <div class="ts-row"><span class="ts-demo serif">Voice, set in type.</span><span class="ts-meta">NEWSREADER ITALIC · DISPLAY 签名</span></div>
+        <div class="ts-row"><span class="ts-demo" style="font-weight:600">Archivo 界面正文</span><span class="ts-meta">ARCHIVO + PINGFANG SC · UI</span></div>
+        <div class="ts-row"><span class="ts-demo mono" style="font-size:18px">⌘⇧0 RightOption 3,206</span><span class="ts-meta">JETBRAINS MONO · 快捷键/数字</span></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ================= 01 托盘面板 ================= -->
+<section class="sec">
+  <div class="sec-head"><span class="sec-idx">01</span><span class="sec-title">托盘自绘面板</span><span class="ts-meta" style="margin-left:auto">340PX · NSPOPOVER STYLE</span></div>
+  <p class="sec-desc">点击菜单栏波形图标呼出。高频决策(输出风格/专家包/场景识别)全部一层可达,不进设置;每个可被键盘触达的动作都挂 kbd 徽章。</p>
+
+  <div class="stage stage-tray">
+    <div class="menubar">
+      <span class="apple">&#63743;</span>
+      <span class="app-name">Cursor</span>
+      <span>文件</span><span>编辑</span><span>选择</span><span>视图</span><span>前往</span><span>窗口</span><span>帮助</span>
+      <div class="right">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 9.5C4.7 6.7 8.2 5 12 5s7.3 1.7 10 4.5M5 13c1.9-1.9 4.3-3 7-3s5.1 1.1 7 3M8.5 16.5c1-1 2.2-1.5 3.5-1.5s2.5.5 3.5 1.5M12 20h.01"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="16" height="10" rx="2"/><path d="M20 10v4M5 10v4" stroke-linecap="round"/></svg>
+        <span class="tray-icon">
+          <svg class="wave" width="20" height="14" viewBox="0 0 20 14" stroke-linecap="round">
+            <g stroke-width="1.8">
+              <line class="w-hot" x1="2" y1="5" x2="2" y2="9"/><line class="w-hot" x1="6" y1="2" x2="6" y2="12"/>
+              <line class="w-hot" x1="10" y1="4" x2="10" y2="10"/><line class="w-hot" x1="14" y1="1" x2="14" y2="13"/>
+              <line class="w-hot" x1="18" y1="5" x2="18" y2="9"/>
+            </g>
+          </svg>
+        </span>
+        <span>7月5日 周日 14:32</span>
+      </div>
+    </div>
+
+    <div class="tray-layout">
+      <div class="callouts">
+        <div class="co">
+          <div class="co-t">状态即首屏</div>
+          <div class="co-d">面板顶部永远回答一个问题:"现在按下 <span class="kbd">RightOption</span> 会发生什么"。波形在此处是待机态(低幅、哑色),录音时点亮为琥珀。</div>
+        </div>
+        <div class="co">
+          <div class="co-t">输出风格 = 单选,不是菜单</div>
+          <div class="co-d">四档风格直接平铺,当前档常驻可见。「原文」是默认档——工具先保证忠实,再谈润色。</div>
+        </div>
+        <div class="co">
+          <div class="co-t">专家包与场景识别相邻</div>
+          <div class="co-d">场景识别设为「建议」时,专家包命中会以 <span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↩</span> 一键采纳;「全自动」则直接改写。三态分段控件让权力边界一眼可读。</div>
+        </div>
+        <div class="co">
+          <div class="co-t">kbd 徽章体系</div>
+          <div class="co-d">双层描边模拟键帽:上亮下深、底边 2px 加厚。琥珀实心帽只留给主听写键——整套 UI 只有一个"红色录音钮"。</div>
+        </div>
+      </div>
+
+      <div class="tray-panel">
+        <div class="tp-status">
+          <div class="tp-status-row">
+            <span class="dot-live"></span>
+            <span class="tp-status-main">麦克风就绪</span>
+            <span style="margin-left:auto"><span class="kbd kbd--accent kbd--lg">RightOption</span></span>
+          </div>
+          <div class="tp-status-sub">按住说话 · 松开即插入光标处</div>
+          <svg class="tp-wave wave" width="308" height="26" viewBox="0 0 308 26" stroke-linecap="round">
+            <g stroke-width="2">
+              <line class="w-dim" x1="4" y1="11" x2="4" y2="15"/><line class="w-dim" x1="12" y1="9" x2="12" y2="17"/>
+              <line class="w-dim" x1="20" y1="12" x2="20" y2="14"/><line class="w-dim" x1="28" y1="8" x2="28" y2="18"/>
+              <line class="w-dim" x1="36" y1="10" x2="36" y2="16"/><line class="w-dim" x1="44" y1="12" x2="44" y2="14"/>
+              <line class="w-dim" x1="52" y1="9" x2="52" y2="17"/><line class="w-dim" x1="60" y1="11" x2="60" y2="15"/>
+              <line class="w-dim" x1="68" y1="7" x2="68" y2="19"/><line class="w-dim" x1="76" y1="10" x2="76" y2="16"/>
+              <line class="w-dim" x1="84" y1="12" x2="84" y2="14"/><line class="w-dim" x1="92" y1="9" x2="92" y2="17"/>
+              <line class="w-dim" x1="100" y1="11" x2="100" y2="15"/><line class="w-dim" x1="108" y1="8" x2="108" y2="18"/>
+              <line class="w-dim" x1="116" y1="10" x2="116" y2="16"/><line class="w-dim" x1="124" y1="12" x2="124" y2="14"/>
+              <line class="w-dim" x1="132" y1="9" x2="132" y2="17"/><line class="w-dim" x1="140" y1="11" x2="140" y2="15"/>
+              <line class="w-dim" x1="148" y1="10" x2="148" y2="16"/><line class="w-dim" x1="156" y1="12" x2="156" y2="14"/>
+              <line class="w-dim" x1="164" y1="8" x2="164" y2="18"/><line class="w-dim" x1="172" y1="11" x2="172" y2="15"/>
+              <line class="w-dim" x1="180" y1="9" x2="180" y2="17"/><line class="w-dim" x1="188" y1="12" x2="188" y2="14"/>
+              <line class="w-dim" x1="196" y1="10" x2="196" y2="16"/><line class="w-dim" x1="204" y1="11" x2="204" y2="15"/>
+              <line class="w-dim" x1="212" y1="9" x2="212" y2="17"/><line class="w-dim" x1="220" y1="12" x2="220" y2="14"/>
+              <line class="w-dim" x1="228" y1="10" x2="228" y2="16"/><line class="w-dim" x1="236" y1="11" x2="236" y2="15"/>
+              <line class="w-dim" x1="244" y1="12" x2="244" y2="14"/><line class="w-dim" x1="252" y1="9" x2="252" y2="17"/>
+              <line class="w-dim" x1="260" y1="11" x2="260" y2="15"/><line class="w-dim" x1="268" y1="10" x2="268" y2="16"/>
+              <line class="w-dim" x1="276" y1="12" x2="276" y2="14"/><line class="w-dim" x1="284" y1="11" x2="284" y2="15"/>
+              <line class="w-dim" x1="292" y1="12" x2="292" y2="14"/><line class="w-dim" x1="300" y1="11" x2="300" y2="15"/>
+            </g>
+          </svg>
+        </div>
+        <div class="tp-sep"></div>
+
+        <div class="tp-block">
+          <div class="tp-label"><span>输出风格</span><span class="mono" style="font-size:9.5px">⌘⇧1–7 调长度</span></div>
+          <div class="radio-row on"><span class="rdot"></span>原文<span class="hint">忠实转写 · 当前</span></div>
+          <div class="radio-row"><span class="rdot"></span>轻度润色</div>
+          <div class="radio-row"><span class="rdot"></span>清晰结构</div>
+          <div class="radio-row"><span class="rdot"></span>正式表达</div>
+        </div>
+        <div class="tp-sep"></div>
+
+        <div class="tp-block">
+          <div class="tp-label"><span>专家包</span><span class="mono" style="font-size:9.5px">⌘⇧↩ 采纳</span></div>
+          <div class="pack-row on">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            编程 Agent Brief<span class="hint mono" style="font-size:9.5px;color:var(--amber)">命中</span>
+          </div>
+          <div class="pack-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            PRD 文档
+          </div>
+          <div class="pack-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+            网页设计 Brief
+          </div>
+          <div class="pack-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+            品牌运营
+          </div>
+          <div class="pack-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            社交回复
+          </div>
+        </div>
+        <div class="tp-sep"></div>
+
+        <div class="tp-block">
+          <div class="tp-label"><span>场景识别</span></div>
+          <div class="seg"><span>关闭</span><span class="on">建议</span><span>全自动</span></div>
+        </div>
+        <div class="tp-sep"></div>
+
+        <div class="tp-block">
+          <div class="mic-row">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>
+            麦克风&nbsp;·&nbsp;<b>系统默认麦克风</b>
+          </div>
+        </div>
+        <div class="tp-sep"></div>
+
+        <div class="tp-foot">
+          <a class="pri" href="#">打开主窗口</a>
+          <a href="#">设置&nbsp;<span class="kbd">⌘,</span></a>
+          <a href="#">退出&nbsp;<span class="kbd">⌘Q</span></a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 02 设置面板 ================= -->
+<section class="sec">
+  <div class="sec-head"><span class="sec-idx">02</span><span class="sec-title">设置 · 快捷键分区</span><span class="ts-meta" style="margin-left:auto">860 × 600 MODAL</span></div>
+  <p class="sec-desc">左侧八分区导航,分隔线把「工具配置」与「个性化/关于」分成两个语义层。快捷键页每行 = 名称 + 一行说明 + 录制控件;虚线框是"可录制"的可供性语言,悬停时亮琥珀。</p>
+
+  <div class="stage stage-settings">
+    <div class="settings-win">
+      <nav class="set-nav">
+        <div class="tl"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>录音</div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 17.6A5 5 0 0 0 18 8h-1.3A8 8 0 1 0 4 16.3"/><path d="M12 12v9M8 17l4 4 4-4"/></svg>提供商</div>
+        <div class="sn-item on">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></svg>快捷键</div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>权限</div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 0 20 15.3 15.3 0 0 1 0-20z"/></svg>语言</div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>高级</div>
+        <div class="sn-sep"></div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>个性化</div>
+        <div class="sn-item">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>关于</div>
+      </nav>
+
+      <div class="set-body">
+        <div class="sb-head">
+          <div class="sb-title">快捷键 <span class="serif">Keys are the interface.</span></div>
+          <div class="sb-sub">点按任意录制框,按下新组合即可改键;冲突会即时标红。所有快捷键全局生效。</div>
+        </div>
+
+        <div class="hk-list">
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-name">主听写 <span class="tag">HOLD</span></div>
+              <div class="hk-desc">按住说话,松开即把结果插入当前 App 光标处</div>
+            </div>
+            <div class="hk-rec hot"><span class="kbd kbd--accent kbd--lg">RightOption</span></div>
+          </div>
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-name">采纳专家建议</div>
+              <div class="hk-desc">场景识别为「建议」时,一键应用命中的专家包改写</div>
+            </div>
+            <div class="hk-rec"><span class="kbd-combo"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↩</span></span></div>
+          </div>
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-name">原文后悔药</div>
+              <div class="hk-desc">对刚插入的改写结果不满意?立即换回 ASR 原文</div>
+            </div>
+            <div class="hk-rec"><span class="kbd-combo"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">0</span></span></div>
+          </div>
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-name">输出长度档位</div>
+              <div class="hk-desc">1 最精简 → 7 最完整,改写结果即时重排</div>
+            </div>
+            <div class="hk-rec"><span class="kbd-combo"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">1–7</span></span></div>
+          </div>
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-name">划词问答</div>
+              <div class="hk-desc">选中任意文字后按下,对选中内容语音提问</div>
+            </div>
+            <div class="hk-rec"><span class="kbd-combo"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">;</span></span></div>
+          </div>
+        </div>
+
+        <div class="set-foot">
+          <span>提示:主听写键建议保留单键,长指令时握持更省力</span>
+          <span>恢复默认&nbsp;&nbsp;<span class="kbd">⌥</span><span class="kbd">R</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 03 主窗口 ================= -->
+<section class="sec" style="border-bottom:none;">
+  <div class="sec-head"><span class="sec-idx">03</span><span class="sec-title">主窗口 · 首页 Overview</span><span class="ts-meta" style="margin-left:auto">1240 × 800 · HIDDEN TITLEBAR</span></div>
+  <p class="sec-desc">隐藏标题栏,红绿灯覆盖在侧栏顶部。首页回答三件事:链路是否健康、今天干了多少活、刚才说的话去了哪。serif italic 问候语是全窗唯一的"编辑感"时刻,其余全部工具化。</p>
+
+  <div class="stage stage-main">
+    <div class="main-win">
+      <aside class="mw-side">
+        <div class="tl"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+        <div class="mw-brand">
+          <svg class="wave" width="22" height="16" viewBox="0 0 22 16" stroke-linecap="round">
+            <g stroke-width="2">
+              <line class="w-hot" x1="2" y1="6" x2="2" y2="10"/><line class="w-hot" x1="7" y1="2" x2="7" y2="14"/>
+              <line class="w-hot" x1="12" y1="4" x2="12" y2="12"/><line class="w-hot" x1="17" y1="1" x2="17" y2="15"/>
+              <line class="w-hot" x1="21" y1="6" x2="21" y2="10"/>
+            </g>
+          </svg>
+          <span class="bname">Stype</span>
+          <span class="bver">macOS</span>
+        </div>
+        <div class="nav-item on">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>首页</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>历史记录</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="13" y2="16"/></svg>常用片段</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>识别词库</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><circle cx="11" cy="11" r="2"/></svg>风格</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>我的表达习惯</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 0 20 15.3 15.3 0 0 1 0-20z"/></svg>翻译听写</div>
+        <div class="nav-item">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.4-.7L3 21l1.9-5.4A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.2-2.4 2.2M12 16h.01"/></svg>划词问答</div>
+        <div class="mw-side-foot">
+          <div class="msf-row">
+            <span class="pdot"></span>链路健康 · 三项就绪
+          </div>
+        </div>
+      </aside>
+
+      <div class="mw-body">
+        <div class="mw-content">
+          <div class="ov-hero">
+            <div>
+              <div class="ov-slogan">Good afternoon.<br>The mic is <em>yours.</em></div>
+              <div class="ov-sub">7月5日 周日 · 按住 <span class="kbd">RightOption</span> 随时开始,无需回到本窗口</div>
+            </div>
+            <svg class="wave" width="300" height="72" viewBox="0 0 300 72" stroke-linecap="round">
+              <g stroke-width="2.2">
+                <line class="w-dim" x1="4" y1="31" x2="4" y2="41"/><line class="w-dim" x1="14" y1="28" x2="14" y2="44"/>
+                <line class="w-dim" x1="24" y1="33" x2="24" y2="39"/><line class="w-dim" x1="34" y1="26" x2="34" y2="46"/>
+                <line class="w-hot" x1="44" y1="18" x2="44" y2="54"/><line class="w-hot" x1="54" y1="8" x2="54" y2="64"/>
+                <line class="w-hot" x1="64" y1="14" x2="64" y2="58"/><line class="w-hot" x1="74" y1="3" x2="74" y2="69"/>
+                <line class="w-hot" x1="84" y1="12" x2="84" y2="60"/><line class="w-hot" x1="94" y1="22" x2="94" y2="50"/>
+                <line class="w-hot" x1="104" y1="6" x2="104" y2="66"/><line class="w-hot" x1="114" y1="17" x2="114" y2="55"/>
+                <line class="w-hot" x1="124" y1="26" x2="124" y2="46"/><line class="w-hot" x1="134" y1="11" x2="134" y2="61"/>
+                <line class="w-dim" x1="144" y1="29" x2="144" y2="43"/><line class="w-dim" x1="154" y1="32" x2="154" y2="40"/>
+                <line class="w-dim" x1="164" y1="27" x2="164" y2="45"/><line class="w-dim" x1="174" y1="31" x2="174" y2="41"/>
+                <line class="w-dim" x1="184" y1="34" x2="184" y2="38"/><line class="w-dim" x1="194" y1="29" x2="194" y2="43"/>
+                <line class="w-dim" x1="204" y1="32" x2="204" y2="40"/><line class="w-dim" x1="214" y1="35" x2="214" y2="37"/>
+                <line class="w-dim" x1="224" y1="30" x2="224" y2="42"/><line class="w-dim" x1="234" y1="33" x2="234" y2="39"/>
+                <line class="w-dim" x1="244" y1="35" x2="244" y2="37"/><line class="w-dim" x1="254" y1="31" x2="254" y2="41"/>
+                <line class="w-dim" x1="264" y1="34" x2="264" y2="38"/><line class="w-dim" x1="274" y1="32" x2="274" y2="40"/>
+                <line class="w-dim" x1="284" y1="35" x2="284" y2="37"/><line class="w-dim" x1="294" y1="34" x2="294" y2="38"/>
+              </g>
+            </svg>
+          </div>
+
+          <div class="stat-pills">
+            <div class="pill"><span class="pdot"></span><b>ASR</b><span class="mono">火山引擎</span><span class="ok">已连接</span></div>
+            <div class="pill"><span class="pdot"></span><b>LLM</b><span class="mono">doubao-lite</span><span class="ok">已验证</span></div>
+            <div class="pill"><span class="pdot"></span><b>辅助功能</b><span class="ok">已授权</span></div>
+          </div>
+
+          <div class="ov-grid">
+            <div class="ov-stats">
+              <div class="ovs-label">今日统计 · TODAY</div>
+              <div class="ovs-row">
+                <span class="ovs-cap">听写</span>
+                <span class="ovs-num">47<small>次</small></span>
+              </div>
+              <div class="ovs-row">
+                <span class="ovs-cap">插入</span>
+                <span class="ovs-num">3,206<small>字</small></span>
+              </div>
+              <div style="border-top:1px solid var(--line-soft);margin:4px 0 18px;padding-top:16px;font-size:12px;color:var(--ink-2);line-height:1.8;">
+                每一次听写都有回执——<br>要么<span style="color:var(--sage)">已插入</span>,要么<span style="color:var(--yel)">复制兜底</span>,你的话不会丢。
+              </div>
+              <div class="ovs-tail">
+              <svg class="ovs-wave wave" width="272" height="34" viewBox="0 0 272 34" stroke-linecap="round">
+                <g stroke-width="2">
+                  <line class="w-dim" x1="4" y1="14" x2="4" y2="20"/><line class="w-hot" x1="14" y1="9" x2="14" y2="25"/>
+                  <line class="w-dim" x1="24" y1="13" x2="24" y2="21"/><line class="w-hot" x1="34" y1="6" x2="34" y2="28"/>
+                  <line class="w-hot" x1="44" y1="10" x2="44" y2="24"/><line class="w-dim" x1="54" y1="15" x2="54" y2="19"/>
+                  <line class="w-hot" x1="64" y1="4" x2="64" y2="30"/><line class="w-dim" x1="74" y1="12" x2="74" y2="22"/>
+                  <line class="w-hot" x1="84" y1="8" x2="84" y2="26"/><line class="w-dim" x1="94" y1="14" x2="94" y2="20"/>
+                  <line class="w-hot" x1="104" y1="11" x2="104" y2="23"/><line class="w-hot" x1="114" y1="5" x2="114" y2="29"/>
+                  <line class="w-dim" x1="124" y1="13" x2="124" y2="21"/><line class="w-hot" x1="134" y1="9" x2="134" y2="25"/>
+                  <line class="w-dim" x1="144" y1="15" x2="144" y2="19"/><line class="w-hot" x1="154" y1="7" x2="154" y2="27"/>
+                  <line class="w-dim" x1="164" y1="12" x2="164" y2="22"/><line class="w-hot" x1="174" y1="10" x2="174" y2="24"/>
+                  <line class="w-dim" x1="184" y1="14" x2="184" y2="20"/><line class="w-hot" x1="194" y1="6" x2="194" y2="28"/>
+                  <line class="w-dim" x1="204" y1="13" x2="204" y2="21"/><line class="w-hot" x1="214" y1="11" x2="214" y2="23"/>
+                  <line class="w-dim" x1="224" y1="15" x2="224" y2="19"/><line class="w-hot" x1="234" y1="8" x2="234" y2="26"/>
+                  <line class="w-dim" x1="244" y1="13" x2="244" y2="21"/><line class="w-hot" x1="254" y1="10" x2="254" y2="24"/>
+                  <line class="w-dim" x1="264" y1="14" x2="264" y2="20"/>
+                </g>
+              </svg>
+              <div style="font-size:10.5px;color:var(--ink-3);margin-top:8px;">今日听写节奏</div>
+              </div>
+            </div>
+
+            <div class="ov-recent">
+              <div class="rec-head">
+                <span class="rec-label">最近听写 · RECENT</span>
+                <span class="rec-more">历史记录 →</span>
+              </div>
+              <div class="rec-row">
+                <svg class="rec-wave wave" width="34" height="22" viewBox="0 0 34 22" stroke-linecap="round">
+                  <g stroke-width="2"><line class="w-hot" x1="3" y1="8" x2="3" y2="14"/><line class="w-hot" x1="10" y1="4" x2="10" y2="18"/><line class="w-hot" x1="17" y1="7" x2="17" y2="15"/><line class="w-hot" x1="24" y1="2" x2="24" y2="20"/><line class="w-hot" x1="31" y1="8" x2="31" y2="14"/></g>
+                </svg>
+                <div class="rec-txt">
+                  <div class="rec-q">「帮我修复页面按钮点击没反应并补测试」</div>
+                  <div class="rec-meta">
+                    <span class="badge ok">已插入</span>
+                    <span class="rec-app">Cursor</span><span class="rec-sep">·</span>
+                    <span class="badge pk">编程 Agent Brief</span>
+                  </div>
+                </div>
+              </div>
+              <div class="rec-row">
+                <svg class="rec-wave wave" width="34" height="22" viewBox="0 0 34 22" stroke-linecap="round">
+                  <g stroke-width="2"><line class="w-dim" x1="3" y1="8" x2="3" y2="14"/><line class="w-dim" x1="10" y1="5" x2="10" y2="17"/><line class="w-dim" x1="17" y1="8" x2="17" y2="14"/><line class="w-dim" x1="24" y1="4" x2="24" y2="18"/><line class="w-dim" x1="31" y1="9" x2="31" y2="13"/></g>
+                </svg>
+                <div class="rec-txt">
+                  <div class="rec-q">「明天下午三点跟供应商对一下包装打样的事」</div>
+                  <div class="rec-meta">
+                    <span class="badge ok">已插入</span>
+                    <span class="rec-app">微信</span>
+                  </div>
+                </div>
+              </div>
+              <div class="rec-row">
+                <svg class="rec-wave wave" width="34" height="22" viewBox="0 0 34 22" stroke-linecap="round">
+                  <g stroke-width="2"><line class="w-dim" x1="3" y1="9" x2="3" y2="13"/><line class="w-dim" x1="10" y1="6" x2="10" y2="16"/><line class="w-dim" x1="17" y1="8" x2="17" y2="14"/><line class="w-dim" x1="24" y1="5" x2="24" y2="17"/><line class="w-dim" x1="31" y1="9" x2="31" y2="13"/></g>
+                </svg>
+                <div class="rec-txt">
+                  <div class="rec-q">「这个方案的核心卖点是本地优先和可回退」</div>
+                  <div class="rec-meta">
+                    <span class="badge fb">复制兜底</span>
+                    <span class="rec-app">Notes</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cheat">
+          <span class="lead">Keys —</span>
+          <span class="cheat-item"><span class="kbd kbd--accent">RightOption</span>按住听写</span>
+          <span class="cheat-item"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↩</span>采纳建议</span>
+          <span class="cheat-item"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">0</span>原文后悔药</span>
+          <span class="cheat-item"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">1–7</span>长度档位</span>
+          <span class="cheat-item"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">;</span>划词问答</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="board-foot">
+  <span>STYPE · VARIANT C — STUDIO INK · 2026.07</span>
+  <span class="serif">Warm graphite, one italic signature, and a wave that means "listening."</span>
+  <span>1600 GRID · ARCHIVO / NEWSREADER / JETBRAINS MONO</span>
+</footer>
+
+</body>
+</html>

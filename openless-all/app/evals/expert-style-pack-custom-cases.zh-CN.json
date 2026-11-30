@@ -1,0 +1,27 @@
+{
+  "version": "0.1",
+  "name": "Stype custom expert style-pack contract fixtures",
+  "cases": [
+    {
+      "id": "custom-prd-agent-brief-uses-own-output-structure",
+      "packId": "imported.product-strategist",
+      "tags": ["Agent Brief", "PRD"],
+      "expertProfile": {
+        "kind": "taskGenerator",
+        "roleIdentity": "资深产品策略专家",
+        "useCases": ["需求澄清", "MVP 规划"],
+        "userPhrases": ["我想做一个功能"],
+        "outputGoal": "输出可评审的产品需求说明",
+        "outputLengthLevel": 5,
+        "voicePersonality": "清晰、专业、能暴露假设",
+        "outputStructure": ["产品目标", "用户场景", "核心流程", "验收标准"],
+        "guardrails": ["不能虚构用户数据"],
+        "examples": [],
+        "triggerSuggestions": ["需求", "PRD"]
+      },
+      "reason": "用户自定义专家包必须按自己的角色卡交付结构验收，不能被误判为编程 Agent Brief。",
+      "shouldPass": true,
+      "output": "产品目标：帮助用户把零散灵感整理成可执行任务。\n\n用户场景：用户在碎片时间口述想法，希望稍后能直接推进。\n\n核心流程：记录灵感 -> 自动整理 -> 用户确认 -> 保存任务。\n\n验收标准：用户能在 30 秒内得到一份任务草稿。"
+    }
+  ]
+}

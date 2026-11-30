@@ -1,0 +1,271 @@
+{
+  "version": "0.1",
+  "name": "Stype personal accuracy smoke set",
+  "cases": [
+    {
+      "id": "stype-star-smoke",
+      "reason": "v0.4 real smoke heard Stype as star; this should become a confirmed personal term.",
+      "rawTranscript": "你好 star，这是本机听写验证。",
+      "expectedText": "你好 Stype，这是本机听写验证。",
+      "expectedMatchCount": 1,
+      "appName": "TextEdit",
+      "appBundleId": "com.apple.TextEdit",
+      "entries": [
+        {
+          "phrase": "Stype",
+          "wrongTranscripts": ["star", "style"],
+          "pronunciationAliases": ["s type"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "stype-style-settings",
+      "reason": "Brand name should survive when ASR normalizes it to a common English word.",
+      "rawTranscript": "打开 style 设置",
+      "expectedText": "打开 Stype 设置",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "Stype",
+          "wrongTranscripts": ["style"],
+          "pronunciationAliases": ["s type"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "right-option-you",
+      "reason": "v0.4 real smoke heard 右 Option as you; hotkey words need stable correction.",
+      "rawTranscript": "按you开始听写",
+      "expectedText": "按右 Option开始听写",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "右 Option",
+          "wrongTranscripts": ["you"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "right-option-case-variant",
+      "reason": "ASR often preserves Option but changes local casing or spacing; confirmed hotkey terms should still resolve.",
+      "rawTranscript": "按右Option开始听写",
+      "expectedText": "按右 Option开始听写",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "右 Option",
+          "wrongTranscripts": ["右option"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "codex-cn-sound",
+      "reason": "Developer workflow names often arrive as Chinese phonetic text.",
+      "rawTranscript": "打开代码克斯项目",
+      "expectedText": "打开Codex项目",
+      "expectedMatchCount": 1,
+      "appName": "Cursor",
+      "entries": [
+        {
+          "phrase": "Codex",
+          "wrongTranscripts": ["代码克斯"],
+          "appMatchers": ["Cursor", "VS Code"],
+          "priority": "high",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "codex-english-alias",
+      "reason": "English pronunciation aliases should work for mixed Chinese/English dictation.",
+      "rawTranscript": "在 code x 里继续",
+      "expectedText": "在 Codex 里继续",
+      "expectedMatchCount": 1,
+      "appName": "VS Code",
+      "entries": [
+        {
+          "phrase": "Codex",
+          "pronunciationAliases": ["code x"],
+          "appMatchers": ["VS Code"],
+          "priority": "high",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "codex-english-alias-case-variant",
+      "reason": "English aliases should survive ASR capitalization drift, not only exact lowercase text.",
+      "rawTranscript": "在 Code X 里继续",
+      "expectedText": "在 Codex 里继续",
+      "expectedMatchCount": 1,
+      "appName": "VS Code",
+      "entries": [
+        {
+          "phrase": "Codex",
+          "pronunciationAliases": ["code x"],
+          "appMatchers": ["VS Code"],
+          "priority": "high",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "openless-product-name",
+      "reason": "Base project name still appears in docs and settings, so it should not fragment.",
+      "rawTranscript": "启动open less窗口",
+      "expectedText": "启动OpenLess窗口",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "OpenLess",
+          "wrongTranscripts": ["open less"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "ark-r-key",
+      "reason": "Ark provider names can be misheard as keyboard terms.",
+      "rawTranscript": "检查R key模型调用",
+      "expectedText": "检查Ark模型调用",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "Ark",
+          "wrongTranscripts": ["R key"],
+          "appMatchers": ["Stype", "OpenLess"],
+          "priority": "high",
+          "enabled": true
+        }
+      ],
+      "appName": "Stype"
+    },
+    {
+      "id": "agent-brief-case-variant",
+      "reason": "The expert style-pack path is now a real input workflow, so Agent Brief should survive mixed-case dictation.",
+      "rawTranscript": "用 Agent brief 起草新 App 需求",
+      "expectedText": "用 Agent Brief 起草新 App 需求",
+      "expectedMatchCount": 1,
+      "appName": "Stype",
+      "entries": [
+        {
+          "phrase": "Agent Brief",
+          "pronunciationAliases": ["agent brief"],
+          "appMatchers": ["Stype", "Notes"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "doubao-lite-default-model",
+      "reason": "The fast default Lite model should be recoverable from casual Chinese speech.",
+      "rawTranscript": "默认豆包lite模型",
+      "expectedText": "默认doubao-1-5-lite-32k-250115模型",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "doubao-1-5-lite-32k-250115",
+          "wrongTranscripts": ["豆包lite"],
+          "pronunciationAliases": ["doubao lite"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "v04-version-name",
+      "reason": "Version names are frequent in planning and acceptance notes.",
+      "rawTranscript": "V 零点四验收通过",
+      "expectedText": "v0.4验收通过",
+      "expectedMatchCount": 1,
+      "entries": [
+        {
+          "phrase": "v0.4",
+          "wrongTranscripts": ["V 零点四", "微零点四"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "multi-term-dev-note",
+      "reason": "A realistic short note may need multiple personal corrections in one pass.",
+      "rawTranscript": "在vs code记录右option",
+      "expectedText": "在VS Code记录右 Option",
+      "expectedMatchCount": 2,
+      "appName": "Notes",
+      "entries": [
+        {
+          "phrase": "VS Code",
+          "wrongTranscripts": ["vs code"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        },
+        {
+          "phrase": "右 Option",
+          "wrongTranscripts": ["右option"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "disabled-entry-stays-off",
+      "reason": "User-disabled corrections must not silently return through the eval path.",
+      "rawTranscript": "打开代码克斯项目",
+      "expectedText": "打开代码克斯项目",
+      "expectedMatchCount": 0,
+      "entries": [
+        {
+          "phrase": "Codex",
+          "wrongTranscripts": ["代码克斯"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "id": "conflict-source-stays-unresolved",
+      "reason": "Ambiguous sources should fail closed instead of guessing the wrong product name.",
+      "rawTranscript": "打开代码项目",
+      "expectedText": "打开代码项目",
+      "expectedMatchCount": 0,
+      "entries": [
+        {
+          "phrase": "Codex",
+          "wrongTranscripts": ["代码"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        },
+        {
+          "phrase": "Code",
+          "wrongTranscripts": ["代码"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

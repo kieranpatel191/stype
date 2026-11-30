@@ -1,0 +1,4 @@
+# sherpa-onnx-sys 构建脚本要从 GitHub 下预编译静态库,本机 SOCKS 代理会让它
+# 直连失败。归档已手动缓存到下述目录(见 docs/zh-CN/2026-07-07-read-aloud-design)。
+[env]
+SHERPA_ONNX_ARCHIVE_DIR = "/Users/dalan/.cache/sherpa-onnx-archives"

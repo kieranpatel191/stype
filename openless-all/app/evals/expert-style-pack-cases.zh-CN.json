@@ -1,0 +1,102 @@
+{
+  "version": "0.1",
+  "name": "Stype expert style-pack contract fixtures",
+  "cases": [
+    {
+      "id": "coding-agent-brief-valid",
+      "packId": "builtin.expert.coding_agent",
+      "reason": "编程 Agent Brief 必须固定输出工程任务字段。",
+      "shouldPass": true,
+      "output": "目标：优化 Stype 语音输入的 v0.6 真实验证链路。\n\n背景/问题：用户无法从 UI 和速度体感确认新版本是否真的生效。\n\n修改范围：安装包验证脚本、延迟统计脚本、专家包输出门禁。\n\n实现要求：按真实安装版、FastRaw、Expert 三条路径分别验证，不混用总体均值。\n\n验收标准：安装版 hash 一致；FastRaw firstInsertMs 达标；专家包输出包含固定字段。\n\n测试方式：运行安装包一致性 gate、latency lane gate、专家包 fixture gate。\n\n风险边界：不自动重置 TCC，不写入密钥，不删除用户自定义风格包。"
+    },
+    {
+      "id": "coding-agent-brief-invalid-plain-sentence",
+      "packId": "builtin.expert.coding_agent",
+      "reason": "普通润色句不能冒充专家 Brief。",
+      "shouldPass": false,
+      "output": "请帮我优化 Stype v0.6，让它更快、更好用，并且用户能看出变化。"
+    },
+    {
+      "id": "coding-agent-brief-vague-input-professional-completion-valid",
+      "packId": "builtin.expert.coding_agent",
+      "reason": "需求很模糊时，编程 Agent Brief 也要按专业流程补齐可执行范围、验收和测试，而不是大面积留空。",
+      "shouldPass": true,
+      "requiredFragments": ["待确认", "补充", "手动验证"],
+      "forbiddenFragments": ["修改范围：未明确", "实现要求：未明确", "验收标准：未明确", "测试方式：未明确"],
+      "output": "目标：修复登录流程中用户偶发无法进入的问题，并补齐回归验证。\n\n背景/问题：当前登录链路存在不稳定现象，用户反馈“有时候进不去”。具体触发条件、影响平台和错误信息待确认。\n\n修改范围：登录入口、鉴权状态判断、错误处理、会话/Token 续期逻辑，以及登录失败时的用户提示。具体文件路径待确认。\n\n实现要求：先复现并定位失败发生在输入校验、接口请求、鉴权回调、会话持久化还是路由跳转；修复后保持现有登录体验；对网络失败、凭据过期、服务端异常给出可理解提示；不引入新的登录方式或重做鉴权架构。\n\n验收标准：正常账号可稳定登录并进入目标页面；失败场景有明确错误提示；刷新或重启后登录状态符合现有产品规则；修复不影响退出登录和未登录拦截。\n\n测试方式：补充登录成功、登录失败、Token 过期/会话失效、网络异常、刷新后状态恢复的测试；运行现有相关测试；手动验证主流登录路径。\n\n风险边界：不改认证协议或用户体系；不编造具体接口和文件路径；触发条件、影响范围、日志错误需由开发者在代码和日志中确认。"
+    },
+    {
+      "id": "web-design-brief-valid",
+      "packId": "builtin.expert.web_design",
+      "reason": "网页设计 Brief 必须输出设计与前端都能执行的字段。",
+      "shouldPass": true,
+      "output": "页面目标：让用户一眼看懂 Stype v0.6 是否真实生效。\n\n目标用户：正在本机测试语音输入法的普通用户和开发者。\n\n信息架构：顶部状态、速度指标、专家包状态、权限状态、最近一次输入结果。\n\n组件结构：readiness strip、Result Card、版本说明列表、轻量操作按钮。\n\n交互状态：loading、ready、needsVerification、failed、copiedFallback。\n\n视觉方向：干净、克制、系统工具感，避免营销页式大卡片。\n\n技术栈/实现提示：优先复用现有 React 组件和 i18n 文案。"
+    },
+    {
+      "id": "visual-prompt-valid",
+      "packId": "builtin.expert.visual_prompt",
+      "reason": "视效 Prompt 专家必须输出画面控制字段。",
+      "shouldPass": true,
+      "output": "视觉生成 Prompt：为 Stype v0.6 做一张干净的版本说明主视觉。\n\n主体：一个极简语音输入状态卡片，展示速度与专家包验证。\n\n场景：macOS 桌面工具环境，背景干净。\n\n构图：中心卡片，四个小状态点横向排列。\n\n镜头：正视角，中近景。\n\n光线：柔和自然光，轻微高光。\n\n材质：半透明玻璃质感与细腻阴影。\n\n动作/视频提示：状态点依次点亮，Result Card 轻微浮现。\n\n风格：高级系统工具、简洁、可信。\n\n参数建议：16:9，高清，适合 release note banner。\n\nnegative prompt：杂乱背景、低清晰度、过度霓虹、文字乱码、夸张渐变。"
+    },
+    {
+      "id": "fashion-art-valid",
+      "packId": "builtin.expert.fashion_art",
+      "reason": "时尚美术默认应输出拍摄策划与服装美术 Brief，而不是只给生图提示词。",
+      "shouldPass": true,
+      "output": "风格定位：春夏轻奢女装，清爽、松弛、有城市度假感。\n\n目标人群/品牌气质：25-35 岁通勤与周末场景兼顾的女性，品牌气质干净、轻盈、可信。\n\n服装搭配：白色亚麻衬衫、浅卡其半裙、细带凉鞋，备用一套针织背心叠穿阔腿裤。\n\n色彩与材质：白、浅卡其、雾蓝为主，强调亚麻、棉感、微皱纹理。\n\n模特/妆发/姿态：自然底妆，低马尾或松散卷发，姿态以行走、回头、整理袖口为主。\n\n场景/灯光/构图：浅色街角与室内窗边双场景，自然光加柔和反光板，构图留出电商裁切空间。\n\n镜头清单：全身 Look、半身细节、面料特写、动态行走、配饰补拍。\n\nAI 视觉 Prompt（需要时）：clean summer fashion editorial, linen shirt, beige skirt, soft daylight, urban resort mood。\n\n禁区与风险：避免过度性感、廉价滤镜、杂乱背景和与品牌调性不符的强对比色。\n\n验收标准：能直接给摄影、造型、妆发和后期团队执行，且图片可同时用于 Lookbook 与电商详情页。"
+    },
+    {
+      "id": "social-reply-valid",
+      "packId": "builtin.expert.social_reply",
+      "reason": "聊天/社交回复专家必须输出可直接发送的真人回复正文，而不是建议清单。",
+      "shouldPass": true,
+      "output": "这两天事情有点多，没有及时回你，不是故意冷着你。刚看到消息，想认真回一下。"
+    },
+    {
+      "id": "social-reply-long-valid",
+      "packId": "builtin.expert.social_reply",
+      "reason": "聊天/社交回复专家在高输出长短档位时，可以把短口述扩写成一段更完整的可发送正文。",
+      "shouldPass": true,
+      "minChars": 120,
+      "forbiddenFragments": ["推荐回复", "可选语气", "注意边界"],
+      "output": "刚刚看到你的消息，想认真回你一下。这两天我确实有点被事情卡住了，回复慢不是因为不在意你，也不是故意冷着你。可能我前面处理得不够好，让你有点不舒服，这个我能理解。谢谢你愿意直接问我，我也不想用很敷衍的话带过去。现在我在了，也愿意好好把这件事说清楚。"
+    },
+    {
+      "id": "social-reply-long-invalid-too-short",
+      "packId": "builtin.expert.social_reply",
+      "reason": "高档位长回复不应该仍然只有十几二十字。",
+      "shouldPass": false,
+      "minChars": 120,
+      "output": "刚看到消息，不是故意不回你。"
+    },
+    {
+      "id": "social-reply-invalid-advice-sections",
+      "packId": "builtin.expert.social_reply",
+      "reason": "聊天/社交回复专家不应把最终回复包装成推荐、语气和边界建议。",
+      "shouldPass": false,
+      "output": "推荐回复：这两天事情有点多，没有及时回你，不是故意冷着你。刚看到消息，想认真回一下。\n\n可选语气：\n1. 更轻松：这两天被事情绊住了，回晚啦。\n2. 更正式：抱歉，这两天回复不及时。\n\n注意边界：不要编造具体原因，也不要过度讨好。"
+    },
+    {
+      "id": "product-prd-valid",
+      "packId": "builtin.expert.product_prd",
+      "reason": "PRD/产品需求专家必须输出可评审需求字段。",
+      "shouldPass": true,
+      "output": "产品目标：让用户快速记录灵感，并自动整理成可执行任务。\n\n用户场景：用户在碎片时间口述想法，希望稍后能直接推进。\n\n核心流程：记录灵感 -> 自动整理 -> 用户确认 -> 进入任务列表。\n\n功能范围：语音/文本输入、结构化整理、确认保存。\n\n非目标：不做团队协作、复杂项目管理。\n\n验收标准：用户能在 30 秒内记录并生成任务草稿。\n\n风险/待确认：任务分类规则和默认保存位置未明确。"
+    },
+    {
+      "id": "brand-ops-valid",
+      "packId": "builtin.expert.brand_ops",
+      "reason": "品牌运营必须输出跨境运营、品牌分析和营销操盘都能执行的作战字段。",
+      "shouldPass": true,
+      "output": "品牌现状判断：品牌在亚马逊已有基础流量，但 Listing 卖点不够集中，广告转化链路待拆分。\n\n目标市场/用户画像：美国 25-40 岁重视品质和性价比的家庭用户，核心需求是省心、耐用、可信。\n\n竞品与差异化：对标前三竞品的价格、评价痛点和主图表达，主推更清晰的材质优势与售后保障。\n\n渠道策略：亚马逊负责转化闭环，独立站承接品牌资产，TikTok 做轻量内容种草。\n\n内容与 Listing/A+/独立站方向：主图突出核心差异，A+ 讲材料、场景和信任背书，独立站沉淀品牌故事。\n\n广告/活动策略：先拆品牌词、品类词和竞品词，低预算测试转化，再用优惠券和 Deal 拉首轮评价。\n\n转化漏斗：曝光 -> 点击 -> Listing 停留 -> 加购 -> 下单 -> 评价，每层单独看指标。\n\nKPI 与实验计划：7 天看 CTR/CVR/ACOS，14 天复盘关键词，30 天决定放量或重做素材。\n\n7/14/30 天执行清单：7 天完成竞品表和素材重拍；14 天完成广告分组；30 天形成可复用运营 SOP。\n\n风险与禁止事项：不刷单、不夸大功效、不编造认证，不在数据不足时盲目加预算。"
+    },
+    {
+      "id": "project-producer-valid",
+      "packId": "builtin.expert.project_producer",
+      "reason": "职业制片人必须输出排期、预算、人员、风险和下一步。",
+      "shouldPass": true,
+      "output": "项目目标：月底前交付第一版成片。\n\n交付物：第一版剪辑成片、配音版本、素材缺口清单。\n\n阶段排期：素材确认、粗剪、配音、精修、交付复核。\n\n人员/职责：剪辑、配音、素材统筹待确认。\n\n预算/资源：预算上限未明确，需要先列必要成本项。\n\n风险预警：素材未齐、人员未定、月底交付存在压缩风险。\n\n下一步动作：确认素材清单、锁定剪辑和配音负责人、确定预算边界。"
+    }
+  ]
+}

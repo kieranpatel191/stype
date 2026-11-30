@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "slug": "stype",
+  "name": "Stype",
+  "projectDir": "/Users/dalan/Documents/New project/openless/openless-all/app",
+  "channel": "stable",
+  "websiteMode": "existing",
+  "domain": "stype.morewater.top",
+  "websiteDir": "/Users/dalan/Desktop/mshare/stype-实战包/stype-video/site-light",
+  "websiteVersionCommand": "node -e \"const fs=require('fs'); const html=fs.readFileSync('index.html','utf8'); const m=html.match(/<meta name=\\\"app-version\\\" content=\\\"([^\\\"]+)\\\"/); if (!m) process.exit(1); console.log(m[1]);\"",
+  "websitePublishCommand": "bash \"$APPOPS_PROJECT_DIR/scripts/publish-stype-website.sh\" \"{version}\" \"{domain}\" \"{websiteDir}\"",
+  "websiteVerifyCommands": [
+    "bash \"$APPOPS_PROJECT_DIR/scripts/verify-stype-website.sh\" \"{version}\" \"{domain}\""
+  ],
+  "description": "Stype 是局域网优先的 macOS 语音输入、划词问答、截图问答与翻译助手。",
+  "versionCommand": "node -p \"require('./package.json').version\"",
+  "buildCommand": "rm -rf src-tauri/target/release/bundle/macos src-tauri/target/release/bundle/dmg && find src-tauri/target/release/local-bundle/macos -maxdepth 1 -name 'Stype-*.zip' -delete 2>/dev/null || true; TAURI_SIGNING_PRIVATE_KEY_PATH=\"$HOME/.config/appops/secrets/stype-tauri-updater.key\" APPLE_SIGNING_IDENTITY=\"Developer ID Application: feng yang (42M7GZT4B7)\" OPENLESS_UPDATE_PUBLIC_BASE_URL=\"https://stype.morewater.top/downloads/stable\" INSTALL=0 bash scripts/build-mac.sh && npm run package:macos-local && TAURI_SIGNING_PRIVATE_KEY_PATH=\"$HOME/.config/appops/secrets/stype-tauri-updater.key\" APPLE_SIGNING_IDENTITY=\"Developer ID Application: feng yang (42M7GZT4B7)\" APPLE_NOTARY_PROFILE=\"skyapp\" bash scripts/notarize-macos-release.sh && OPENLESS_UPDATE_TARGET=darwin OPENLESS_UPDATE_ARCH=aarch64 OPENLESS_UPDATE_PUBLIC_BASE_URL=\"https://stype.morewater.top/downloads/stable\" node scripts/write-updater-manifest.mjs",
+  "verifyCommands": [
+    "test -f src-tauri/target/release/bundle/latest-darwin-aarch64-public.json",
+    "test -f src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",
+    "codesign --verify --deep --strict src-tauri/target/release/local-bundle/macos/Stype.app",
+    "xcrun stapler validate src-tauri/target/release/local-bundle/macos/Stype.app",
+    "spctl --assess --type execute --verbose=4 src-tauri/target/release/local-bundle/macos/Stype.app",
+    "xcrun stapler validate src-tauri/target/release/bundle/macos/Stype.app",
+    "xcrun stapler validate src-tauri/target/release/bundle/dmg/Stype_{version}_aarch64.dmg",
+    "scripts/check-macos-app-launch-smoke.sh src-tauri/target/release/local-bundle/macos/Stype.app 3"
+  ],
+  "releaseNotesCommand": "printf '新增 morewater ASR 供应商，支持自定义 WebSocket 地址与站点 API Key，自动配置 SeedASR Resource ID；听写、语音问答和连接检查统一使用所选中转地址。'",
+  "artifacts": [
+    {
+      "glob": "src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",
+      "label": "macOS Stype.app ZIP",
+      "platform": "macOS arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/dmg/*.dmg",
+      "label": "macOS DMG",
+      "platform": "macOS arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/macos/*.app.tar.gz",
+      "label": "Tauri updater package",
+      "platform": "macOS updater arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/macos/*.app.tar.gz.sig",
+      "label": "Tauri updater signature",
+      "platform": "macOS updater arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/latest-darwin-aarch64-public.json",
+      "label": "Public updater manifest",
+      "platform": "macOS updater arm64"
+    }
+  ]
+}

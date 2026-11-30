@@ -1,0 +1,179 @@
+/* OpenLess design tokens — 双主题:
+   :root 默认值 = 经典主题(黑白+电光蓝,玻璃拟态)
+   [data-ol-theme='soft-current'] = 新版软纸主题(暖纸三层+琥珀,无线柔影)
+   主题由 src/lib/theme.ts 在启动时挂到 documentElement,个性化分区可切换。 */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+/* Soft Current 三款字体已本地打包(src/assets/fonts),桌面离线可用;
+   Inter 为经典主题存量通道,暂保持在线加载不动。 */
+@import url('../assets/fonts/fonts.css');
+
+:root {
+  /* Palette — neutrals */
+  --ol-white: #ffffff;
+  --ol-canvas: #f7f7f8;     /* outer chrome wash */
+  --ol-surface: #ffffff;
+  --ol-surface-2: #fafafa;
+  --ol-line: rgba(0, 0, 0, 0.08);
+  --ol-line-strong: rgba(0, 0, 0, 0.14);
+  --ol-line-soft: rgba(0, 0, 0, 0.05);
+
+  /* Ink */
+  --ol-ink: #0a0a0b;
+  --ol-ink-2: #2a2a2d;
+  --ol-ink-3: rgba(10, 10, 11, 0.62);
+  --ol-ink-4: rgba(10, 10, 11, 0.42);
+  --ol-ink-5: rgba(10, 10, 11, 0.24);
+
+  /* Blue accent */
+  --ol-blue: #2563eb;
+  --ol-blue-hover: #1d4ed8;
+  --ol-blue-soft: #eff4ff;
+  --ol-blue-ring: rgba(37, 99, 235, 0.22);
+
+  /* Glass */
+  --ol-glass-bg: rgba(255, 255, 255, 0.62);
+  --ol-glass-bg-strong: rgba(255, 255, 255, 0.78);
+  --ol-glass-border: rgba(255, 255, 255, 0.7);
+  --ol-glass-blur: 20px;
+  --ol-glass-blur-strong: 36px;
+
+  /* Motion */
+  --ol-motion-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --ol-motion-soft: cubic-bezier(0.22, 0.8, 0.22, 1);
+  --ol-motion-quick: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Shadows */
+  --ol-shadow-sm: 0 1px 2px rgba(15, 17, 22, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --ol-shadow-md: 0 1px 2px rgba(15, 17, 22, 0.05), 0 6px 24px -12px rgba(15, 17, 22, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --ol-shadow-lg: 0 20px 60px -20px rgba(15, 17, 22, 0.18), 0 8px 32px -16px rgba(15, 17, 22, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --ol-shadow-xl: 0 40px 120px -40px rgba(15, 17, 22, 0.30), 0 24px 60px -24px rgba(15, 17, 22, 0.15), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+
+  /* Radii */
+  --ol-r-sm: 6px;
+  --ol-r-md: 10px;
+  --ol-r-lg: 14px;
+  --ol-r-xl: 18px;
+  --ol-r-2xl: 22px;
+  --ol-r-pill: 999px;
+
+  /* Typography */
+  --ol-font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --ol-font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+
+  /* Status colors (sparse use only) */
+  --ol-ok: #16a34a;
+  --ol-ok-soft: #ecfdf5;
+  /* 实时音量/录音指示(胶囊 AudioBars、QA 电平条):固定用品牌 logo 绿,
+     不随主题 ok 绿(Soft Current 的橄榄绿 #4f7a3d 在胶囊里太暗淡)。 */
+  --ol-rec: #3dc000;
+  --ol-warn: #d97706;
+  --ol-warn-soft: #fff7ed;
+  --ol-err: #dc2626;
+
+  /* 语义扩展(双主题都有,经典值向后兼容) */
+  --ol-accent-text: var(--ol-blue-hover);            /* 浅底可读的 accent 文字档 */
+  --ol-font-display: var(--ol-font-sans);            /* 签名时刻字体(经典=正文同款) */
+  --ol-shadow-soft: var(--ol-shadow-md);             /* 软纸浮起影(经典=沿用中影) */
+}
+
+/* ───────────────────────────────────────────────────────────────
+   Soft Current(新版软纸主题)— 视觉契约见
+   docs/zh-CN/2026-07-05-stype-ui-redesign-implementation-plan.md §1
+   规则:纸阶三层分区,无线(组件不加 border),凡可交互=琥珀,凡静态=墨。 */
+:root[data-ol-theme='soft-current'] {
+  /* 纸阶 */
+  --ol-white: #fffffc;
+  --ol-canvas: #f4f1e9;      /* 桌面纸 */
+  --ol-surface: #fffffc;     /* 面板纸(最亮) */
+  --ol-surface-2: #faf8f1;   /* 中层纸 */
+  --ol-line: rgba(42, 39, 33, 0.07);
+  --ol-line-strong: rgba(42, 39, 33, 0.12);
+  --ol-line-soft: rgba(42, 39, 33, 0.045);
+
+  /* 墨阶(暖黑) */
+  --ol-ink: #2a2721;
+  --ol-ink-2: #46413a;
+  --ol-ink-3: rgba(42, 39, 33, 0.62);
+  --ol-ink-4: rgba(42, 39, 33, 0.42);
+  --ol-ink-5: rgba(42, 39, 33, 0.24);
+
+  /* accent:token 名沿用 blue(避免全仓改名),值为琥珀。
+     图形/交互用 --ol-blue,文字一律用 --ol-accent-text 保 AA。 */
+  --ol-blue: #d97428;
+  --ol-blue-hover: #c4661f;
+  --ol-blue-soft: #f7ebdd;
+  --ol-blue-ring: rgba(217, 116, 40, 0.22);
+  --ol-accent-text: #b45a10;
+
+  /* 玻璃收敛为纸(几乎不透,轻 blur 只作过渡兼容) */
+  --ol-glass-bg: rgba(255, 255, 252, 0.88);
+  --ol-glass-bg-strong: rgba(255, 255, 252, 0.95);
+  --ol-glass-border: rgba(255, 255, 252, 0.9);
+  --ol-glass-blur: 10px;
+  --ol-glass-blur-strong: 16px;
+
+  /* 柔影(无线原则的层次来源:大半径、暖墨、低透明) */
+  --ol-shadow-sm: 0 1px 3px rgba(42, 39, 33, 0.04);
+  --ol-shadow-md: 0 2px 10px rgba(42, 39, 33, 0.05), 0 1px 3px rgba(42, 39, 33, 0.03);
+  --ol-shadow-lg: 0 18px 50px -18px rgba(42, 39, 33, 0.10), 0 6px 22px -10px rgba(42, 39, 33, 0.06);
+  --ol-shadow-xl: 0 36px 90px -32px rgba(42, 39, 33, 0.14), 0 18px 48px -20px rgba(42, 39, 33, 0.08);
+  --ol-shadow-soft: 0 10px 34px -14px rgba(42, 39, 33, 0.08), 0 2px 10px rgba(42, 39, 33, 0.04);
+
+  /* 圆角:面板 14 / 控件 8(L 稿两档) */
+  --ol-r-sm: 6px;
+  --ol-r-md: 8px;
+  --ol-r-lg: 14px;
+  --ol-r-xl: 16px;
+  --ol-r-2xl: 20px;
+
+  /* 字体:Archivo 正文,Newsreader italic 只做签名时刻,mono 管快捷键与数字 */
+  --ol-font-sans: 'Archivo', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --ol-font-display: 'Newsreader', 'Songti SC', Georgia, serif;
+
+  /* 状态色(纸底重调;warn 与 accent 拉开距离) */
+  --ol-ok: #4f7a3d;
+  --ol-ok-soft: #eff3e7;
+  --ol-warn: #a16207;
+  --ol-warn-soft: #faf3e0;
+  --ol-err: #c03a2b;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: var(--ol-font-sans);
+  color: var(--ol-ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: 'cv11', 'ss01', 'ss03';
+}
+
+/* Hide scrollbars where we want flat surfaces */
+.ol-noscrollbar::-webkit-scrollbar { display: none; }
+.ol-noscrollbar { scrollbar-width: none; }
+
+/* Thin scrollbar — 细而可见，保留"可以滚"的可见性，但不抢眼。issue #243 */
+.ol-thinscroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.ol-thinscroll::-webkit-scrollbar-track { background: transparent; }
+.ol-thinscroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 3px;
+}
+.ol-thinscroll::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.28); }
+.ol-thinscroll { scrollbar-width: thin; scrollbar-color: rgba(0, 0, 0, 0.18) transparent; }
+
+/* Glass surface */
+.ol-glass {
+  background: var(--ol-glass-bg);
+  backdrop-filter: blur(var(--ol-glass-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--ol-glass-blur)) saturate(160%);
+  border: 0.5px solid var(--ol-glass-border);
+}
+
+/* Focus ring */
+.ol-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ol-blue-ring);
+}

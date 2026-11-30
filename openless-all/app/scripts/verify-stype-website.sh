@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="${1:?usage: verify-stype-website.sh VERSION DOMAIN}"
+DOMAIN="${2:?usage: verify-stype-website.sh VERSION DOMAIN}"
+BASE_URL="https://${DOMAIN}"
+DMG_URL="${BASE_URL}/downloads/stable/${VERSION}/Stype_${VERSION}_aarch64.dmg"
+UPDATER_MANIFEST_URL="${BASE_URL}/downloads/stable/latest-darwin-aarch64-public.json"
+
+INDEX="$(curl -fsS "${BASE_URL}/")"
+grep -Fq '语言即世界' <<< "$INDEX"
+grep -Fq "content=\"${VERSION}\"" <<< "$INDEX"
+if grep -Fq 'assets/dl' <<< "$INDEX"; then
+  echo "stale placeholder download path found online" >&2
+  exit 10
+fi
+if ! grep -Fq "/downloads/stable/${VERSION}/Stype_${VERSION}_aarch64.dmg" <<< "$INDEX"; then
+  echo "current DMG link missing online" >&2
+  exit 11
+fi
+
+curl -fsS "${BASE_URL}/latest.json" | python3 -c "import json,sys; data=json.load(sys.stdin); assert data['version'] == '${VERSION}', data"
+UPDATER_URL="$(curl -fsS "$UPDATER_MANIFEST_URL" | python3 -c "import json,sys; data=json.load(sys.stdin); assert data['version'] == '${VERSION}', data; assert data['signature'], data; print(data['url'])")"
+DMG_HEADERS="$(curl -fsSI "$DMG_URL")"
+UPDATER_HEADERS="$(curl -fsSI "$UPDATER_URL")"
+VIDEO_HEADERS="$(curl -fsSI "${BASE_URL}/assets/video/stype-promo.mp4")"
+LOGO_HEADERS="$(curl -fsSI "${BASE_URL}/assets/stype-logo.png?v=2")"
+
+grep -Eiq '^HTTP/.* 200|^HTTP/.* 302' <<< "$DMG_HEADERS"
+grep -Eiq '^HTTP/.* 200|^HTTP/.* 302' <<< "$UPDATER_HEADERS"
+grep -Eiq '^HTTP/.* 200' <<< "$VIDEO_HEADERS"
+grep -Eiq '^HTTP/.* 200' <<< "$LOGO_HEADERS"
+
+echo "verified ${BASE_URL} ${VERSION}"

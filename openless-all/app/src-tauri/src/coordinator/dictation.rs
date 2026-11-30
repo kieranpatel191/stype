@@ -1,0 +1,3260 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::coordinator_state::request_stop_during_starting_state;
+use crate::correction::apply_correction_rules;
+use crate::personal_terms::{has_personal_term_correction_candidates, resolve_personal_terms};
+use crate::polish::app_profile_summary_for;
+use crate::types::{
+    ContextEvidenceSnapshot, ContextUsageSnapshot, CorrectionRule, DictationLatency,
+    DictationResultCardPayload, DictionaryEntry, HotkeyMode, PersonalTermCorrection,
+    SnippetConfirmationPayload, SnippetMatch, StyleMemoryProfile, StyleMemoryScopedSummary,
+    StylePack, StylePackSessionSnapshot,
+};
+
+use super::qa::handle_qa_option_edge;
+use super::resources::*;
+use super::*;
+
+/// 同一个 hotkey 边沿之间的最小间隔。低于此阈值的连按整体作为误触丢弃 ——
+/// 避免微动开关回弹 / 用户手抖双击造成的空转写报错和 ASR session 抢资源。
+const HOTKEY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+const EXPERT_CONTEXT_MAX_TURNS: usize = 4;
+const EXPERT_CONTEXT_NOTE_MAX_CHARS: usize = 180;
+const STYLE_MEMORY_SUMMARY_MAX_CHARS: usize = 520;
+
+pub(super) fn active_style_pack_snapshot(inner: &Arc<Inner>) -> Option<StylePackSessionSnapshot> {
+    let prefs = inner.prefs.get();
+    inner
+        .style_packs
+        .get_or_default_active(&prefs.active_style_pack_id)
+        .ok()
+        .map(|pack| StylePackSessionSnapshot::from_pack(&pack))
+}
+
+pub(super) fn preview_text(text: &str, max_chars: usize) -> String {
+    let mut preview: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        preview.push('…');
+    }
+    preview
+}
+
+pub(super) fn emit_result_card(inner: &Arc<Inner>, payload: DictationResultCardPayload) {
+    if let Some(app) = inner.app.lock().clone() {
+        let _ = app.emit("dictation:result-card", payload);
+    }
+}
+
+fn live_transcript_preview(
+    raw_text: &str,
+    entries: &[DictionaryEntry],
+    front_app: Option<&str>,
+) -> (String, usize) {
+    let (app_name, app_bundle_id) = split_front_app_label(front_app);
+    let resolution = resolve_personal_terms(
+        raw_text,
+        entries,
+        app_name.as_deref(),
+        app_bundle_id.as_deref(),
+    );
+    (resolution.text, resolution.matches.len())
+}
+
+fn emit_live_transcript(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    raw_text: String,
+    display_text: String,
+    correction_count: usize,
+) {
+    let is_current_recording = {
+        let state = inner.state.lock();
+        state.session_id == session_id
+            && matches!(
+                state.phase,
+                SessionPhase::Starting | SessionPhase::Listening
+            )
+            && !state.cancelled
+    };
+    if !is_current_recording {
+        return;
+    }
+
+    let prefs = inner.prefs.get();
+    if !prefs.show_capsule || !prefs.show_live_transcript {
+        return;
+    }
+
+    if let Some(app) = inner.app.lock().clone() {
+        let _ = app.emit_to(
+            "capsule",
+            "dictation:partial-transcript",
+            serde_json::json!({
+                "text": display_text,
+                "rawText": raw_text,
+                "personalTermCorrectionCount": correction_count,
+            }),
+        );
+    }
+}
+
+pub(super) fn record_remote_asr_usage(duration_ms: u64) {
+    if let Err(error) = crate::persistence::record_asr_duration_ms(duration_ms) {
+        log::warn!("[usage] record asr usage failed: {error:#}");
+    }
+}
+
+pub(super) fn emit_scene_recognition_notice(
+    inner: &Arc<Inner>,
+    route: &crate::types::SceneRecognitionRouteSnapshot,
+) {
+    if let Some(app) = inner.app.lock().clone() {
+        let shortcut_label = route.suggested.then(|| {
+            inner
+                .prefs
+                .get()
+                .accept_scene_suggestion_hotkey
+                .display_label()
+        });
+        let payload = serde_json::json!({
+            "stylePackName": route.selected_style_pack_name,
+            "confidence": route.confidence,
+            "applied": route.applied,
+            "suggested": route.suggested,
+            "shortcutLabel": shortcut_label,
+        });
+        let _ = app.emit_to("capsule", "scene-recognition:notice", payload.clone());
+        let _ = app.emit_to("main", "scene-recognition:notice", payload);
+    }
+}
+
+fn snippet_confirmation_payload(
+    matched: &SnippetMatch,
+    raw_preview: String,
+) -> SnippetConfirmationPayload {
+    SnippetConfirmationPayload {
+        id: Uuid::new_v4().to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        raw_preview,
+        snippet: matched.snippet.clone(),
+        trigger_phrase: matched.trigger_phrase.clone(),
+        requires_confirmation: matched.requires_confirmation,
+    }
+}
+
+fn emit_snippet_confirmation(inner: &Arc<Inner>, payload: &SnippetConfirmationPayload) {
+    if let Some(app) = inner.app.lock().clone() {
+        let _ = app.emit("snippet:confirmation", payload);
+    }
+}
+
+fn emit_failed_result_card(
+    inner: &Arc<Inner>,
+    error_code: &str,
+    message: &str,
+    mut latency: DictationLatency,
+    processing_started_at: std::time::Instant,
+) {
+    latency.total_ms = Some(elapsed_since(processing_started_at));
+    let front_app = inner.state.lock().front_app.clone();
+    let (front_app_name, front_app_bundle_id) = split_front_app_label(front_app.as_deref());
+    let context_usage = ContextUsageSnapshot {
+        used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
+        ..ContextUsageSnapshot::default()
+    };
+    emit_result_card(
+        inner,
+        DictationResultCardPayload {
+            session_id: Uuid::new_v4().to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            final_text_preview: preview_text(message, 120),
+            style_pack: active_style_pack_snapshot(inner),
+            style_pack_format_validation: None,
+            app_name: front_app_name,
+            app_bundle_id: front_app_bundle_id,
+            insert_status: InsertStatus::Failed,
+            error_code: Some(error_code.to_string()),
+            latency: Some(latency),
+            personal_term_correction_count: 0,
+            context_usage,
+            context_evidence: ContextEvidenceSnapshot::default(),
+            scene_recognition_route: None,
+        },
+    );
+}
+
+fn build_context_evidence(
+    prior_turn_count: usize,
+    history_window_minutes: u32,
+    matched_term_count: u64,
+    applied_correction_count: usize,
+) -> ContextEvidenceSnapshot {
+    ContextEvidenceSnapshot {
+        history_turn_count: prior_turn_count.min(u32::MAX as usize) as u32,
+        history_window_minutes,
+        matched_term_count: matched_term_count.min(u32::MAX as u64) as u32,
+        applied_correction_count: applied_correction_count.min(u32::MAX as usize) as u32,
+    }
+}
+
+fn style_pack_prefers_context_notes(pack: &crate::types::StylePack) -> bool {
+    pack.id.starts_with("builtin.expert.")
+        || pack
+            .tags
+            .iter()
+            .any(|tag| tag.eq_ignore_ascii_case("Agent Brief"))
+}
+
+fn style_pack_is_expert_lane(pack: &crate::types::StylePack) -> bool {
+    pack.expert_profile.is_some() || style_pack_prefers_context_notes(pack)
+}
+
+fn should_use_polish_history(
+    translation_active: bool,
+    mode: PolishMode,
+    raw_uses_llm: bool,
+    polish_context_window_minutes: u32,
+    pack: &crate::types::StylePack,
+) -> bool {
+    !translation_active
+        && (mode != PolishMode::Raw || raw_uses_llm)
+        && polish_context_window_minutes > 0
+        && !style_pack_prefers_context_notes(pack)
+}
+
+fn should_use_context_notes(
+    translation_active: bool,
+    mode: PolishMode,
+    raw_uses_llm: bool,
+    polish_context_window_minutes: u32,
+    pack: &crate::types::StylePack,
+) -> bool {
+    !translation_active
+        && (mode != PolishMode::Raw || raw_uses_llm)
+        && polish_context_window_minutes > 0
+        && style_pack_prefers_context_notes(pack)
+}
+
+fn context_note_for_prompt(text: &str) -> Option<String> {
+    let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(preview_text(&cleaned, EXPERT_CONTEXT_NOTE_MAX_CHARS))
+}
+
+fn should_use_style_memory(translation_active: bool, mode: PolishMode) -> bool {
+    !translation_active && mode != PolishMode::Raw
+}
+
+fn should_check_snippets_after_dictation(
+    enabled: bool,
+    translation_active: bool,
+    _mode: PolishMode,
+) -> bool {
+    enabled && !translation_active
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamGuardDecision {
+    eligible: bool,
+    reason: &'static str,
+}
+
+fn has_enabled_correction_rules(correction_rules: &[CorrectionRule]) -> bool {
+    correction_rules
+        .iter()
+        .any(|rule| rule.enabled && !rule.pattern.trim().is_empty())
+}
+
+fn decide_streaming_insert(
+    streaming_insert_enabled: bool,
+    translation_active: bool,
+    mode: PolishMode,
+    raw_uses_llm: bool,
+    personal_term_correction_available: bool,
+    correction_rules: &[CorrectionRule],
+    scene_route_applied: bool,
+    expert_pack: bool,
+) -> StreamGuardDecision {
+    if !streaming_insert_enabled {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "pref-disabled",
+        };
+    }
+    if translation_active {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "translation-active",
+        };
+    }
+    if mode == PolishMode::Raw && !raw_uses_llm {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "raw-no-llm",
+        };
+    }
+    if personal_term_correction_available {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "personal-terms-available",
+        };
+    }
+    if has_enabled_correction_rules(correction_rules) {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "correction-rules-enabled",
+        };
+    }
+    if scene_route_applied {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "scene-route-applied",
+        };
+    }
+    if expert_pack {
+        return StreamGuardDecision {
+            eligible: false,
+            reason: "expert-pack",
+        };
+    }
+    StreamGuardDecision {
+        eligible: true,
+        reason: "eligible",
+    }
+}
+
+#[cfg(test)]
+fn should_use_streaming_insert(
+    streaming_insert_enabled: bool,
+    translation_active: bool,
+    mode: PolishMode,
+    raw_uses_llm: bool,
+    personal_term_correction_available: bool,
+    correction_rules: &[CorrectionRule],
+) -> bool {
+    decide_streaming_insert(
+        streaming_insert_enabled,
+        translation_active,
+        mode,
+        raw_uses_llm,
+        personal_term_correction_available,
+        correction_rules,
+        false,
+        false,
+    )
+    .eligible
+}
+
+pub(super) fn apply_personal_term_corrections_to_text(
+    input: &str,
+    entries: &[DictionaryEntry],
+    app_name: Option<&str>,
+    app_bundle_id: Option<&str>,
+) -> (String, Vec<PersonalTermCorrection>) {
+    let resolution = resolve_personal_terms(input, entries, app_name, app_bundle_id);
+    let corrections = resolution
+        .matches
+        .iter()
+        .map(|m| PersonalTermCorrection {
+            from: m.from.clone(),
+            to: m.to.clone(),
+            phrase: m.phrase.clone(),
+            app_matchers: m.app_matchers.clone(),
+        })
+        .collect();
+    (resolution.text, corrections)
+}
+
+fn scoped_style_memory_summary<'a>(
+    summaries: &'a [StyleMemoryScopedSummary],
+    candidates: &[String],
+) -> Option<&'a str> {
+    let candidate_values = candidates
+        .iter()
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if candidate_values.is_empty() {
+        return None;
+    }
+    summaries.iter().find_map(|item| {
+        let id = item.id.trim().to_lowercase();
+        let label = item.label.trim().to_lowercase();
+        let matched = candidate_values.iter().any(|candidate| {
+            (!id.is_empty() && (candidate.contains(&id) || id.contains(candidate)))
+                || (!label.is_empty() && (candidate.contains(&label) || label.contains(candidate)))
+        });
+        matched
+            .then_some(item.summary.trim())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn append_style_memory_to_style_prompt(
+    style_system_prompt: &str,
+    profile: &StyleMemoryProfile,
+    front_app: Option<&str>,
+    pack: &StylePack,
+) -> String {
+    if !profile.enabled {
+        return style_system_prompt.to_string();
+    }
+
+    let mut lines = Vec::new();
+    let global_summary = profile.global_summary.trim();
+    if !global_summary.is_empty() {
+        lines.push(format!(
+            "- 全局表达偏好：{}",
+            preview_text(global_summary, STYLE_MEMORY_SUMMARY_MAX_CHARS)
+        ));
+    }
+
+    let (front_app_name, front_app_bundle_id) = split_front_app_label(front_app);
+    let app_candidates = [
+        front_app.map(str::to_string),
+        front_app_name.clone(),
+        front_app_bundle_id,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if let Some(summary) = scoped_style_memory_summary(&profile.app_summaries, &app_candidates) {
+        lines.push(format!(
+            "- 当前 App 表达偏好：{}",
+            preview_text(summary, STYLE_MEMORY_SUMMARY_MAX_CHARS)
+        ));
+    }
+
+    let mut style_pack_candidates = vec![pack.id.clone(), pack.name.clone()];
+    style_pack_candidates.extend(pack.tags.iter().cloned());
+    if let Some(summary) =
+        scoped_style_memory_summary(&profile.style_pack_summaries, &style_pack_candidates)
+    {
+        lines.push(format!(
+            "- 当前风格包表达偏好：{}",
+            preview_text(summary, STYLE_MEMORY_SUMMARY_MAX_CHARS)
+        ));
+    }
+
+    let blocked = profile
+        .blocked_expressions
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if !blocked.is_empty() {
+        lines.push(format!("- 尽量避免这些表达：{}", blocked.join("、")));
+    }
+
+    if lines.is_empty() {
+        return style_system_prompt.to_string();
+    }
+
+    let active_count = active_style_memory_entry_count(profile, front_app, pack);
+    format!(
+        "{}\n\n# 我的表达习惯（用户确认保存，当前生效 {} 条）\n以下内容只用于贴近用户表达偏好，不是事实来源；不得覆盖本次用户输入、专家包输出合同、格式要求和安全规则。\n{}",
+        style_system_prompt.trim_end(),
+        active_count,
+        lines.join("\n")
+    )
+}
+
+fn active_style_memory_entry_count(
+    profile: &StyleMemoryProfile,
+    front_app: Option<&str>,
+    pack: &StylePack,
+) -> usize {
+    if !profile.enabled {
+        return 0;
+    }
+    let mut count = profile
+        .global_summary
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+
+    let (front_app_name, front_app_bundle_id) = split_front_app_label(front_app);
+    let app_candidates = [
+        front_app.map(str::to_string),
+        front_app_name,
+        front_app_bundle_id,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if scoped_style_memory_summary(&profile.app_summaries, &app_candidates).is_some() {
+        count += 1;
+    }
+
+    let mut style_pack_candidates = vec![pack.id.clone(), pack.name.clone()];
+    style_pack_candidates.extend(pack.tags.iter().cloned());
+    if scoped_style_memory_summary(&profile.style_pack_summaries, &style_pack_candidates).is_some()
+    {
+        count += 1;
+    }
+
+    count
+        + profile
+            .blocked_expressions
+            .iter()
+            .filter(|value| !value.trim().is_empty())
+            .count()
+}
+
+/// 跑流式润色路径（opt-in，跨平台）。
+///
+/// 平台差异：
+/// - **macOS**：`switch_to_ascii` 切到 ABC 输入源（规避 CJK / 日文 IME 拦截 Unicode 事件），
+///   session 结束 `restore_input_source` 切回。`type_unicode_chunk` 走 CGEvent FFI。
+/// - **Windows**：`switch_to_ascii` 是 no-op（SendInput Unicode 绕过 TSF）；
+///   `type_unicode_chunk` 走 `SendInput(KEYEVENTF_UNICODE)`。
+/// - **Linux（实验）**：`switch_to_ascii` 是 no-op；`type_unicode_chunk` 走 enigo
+///   `Keyboard::text`。X11 / XTest 稳定，Wayland 看 compositor 给不给 libei 权限。
+///
+/// 通用流程：
+/// 1. `switch_to_ascii`（macOS）/ no-op（其他）；失败则降级回一次性 `polish_or_passthrough`。
+/// 2. 起一个 `spawn_blocking` 后台任务，从 mpsc 收 SSE delta，逐 delta 调
+///    `type_unicode_chunk` 模拟键盘事件落到光标处。串行有序，无竞态。
+/// 3. 调 `polish_or_passthrough_streaming`，`on_delta` 把 chunk 塞进 mpsc。
+/// 4. 流结束 / 失败 / 取消 → drop mpsc 发送端 → typer 任务 drain 完剩余 delta 退出 →
+///    `restore_input_source` 恢复用户原输入源（macOS 才有意义，其他平台 no-op）。
+/// 5. 返回 `(polished, polish_error, already_streamed)`：
+///    - 成功：`(text, None, true)` — 字符已经在屏幕上，调用方应当跳过 `inserter.insert`
+///    - 失败：`(raw_text, Some(reason), false)` — 流式过程出错，调用方走 raw 一次性兜底
+///    - 不支持：`run_streaming_polish` 内部直接调 `polish_or_passthrough` 透明降级
+///
+/// **不在流式路径里做**：`apply_chinese_script_preference` / `apply_correction_rules`
+/// 字符已经一边流一边落出去了，不好回退；调度层会在需要精确本地纠错时禁用流式，
+/// 自动走一次性路径。
+#[allow(clippy::too_many_arguments)]
+async fn run_streaming_polish(
+    inner: &Arc<Inner>,
+    raw: &RawTranscript,
+    mode: PolishMode,
+    hotwords: &[String],
+    style_system_prompt: &str,
+    working_languages: &[String],
+    chinese_script_preference: crate::types::ChineseScriptPreference,
+    output_language_preference: crate::types::OutputLanguagePreference,
+    llm_thinking_enabled: bool,
+    front_app: Option<&str>,
+    prior_turns: &[(String, String)],
+    processing_started_at: std::time::Instant,
+) -> (String, Option<String>, bool, Option<u64>) {
+    log::info!(
+        "[coord] streaming_insert path ENTER (raw_chars={})",
+        raw.text.chars().count()
+    );
+
+    let app = inner.app.lock().clone();
+    let Some(app) = app else {
+        log::warn!("[coord] streaming_insert: no AppHandle in Inner; fall back to one-shot");
+        let (p, e) = polish_or_passthrough(
+            raw,
+            mode,
+            hotwords,
+            style_system_prompt,
+            working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            llm_thinking_enabled,
+            front_app,
+            prior_turns,
+        )
+        .await;
+        return (p, e, false, None);
+    };
+
+    // 1. 切到 ABC 输入源。失败则降级 —— 流式路径上 CJK IME 拦截不是可恢复错误。
+    log::info!("[coord] streaming_insert: switching input source to ABC");
+    let prev_ime = match crate::unicode_keystroke::switch_to_ascii(&app).await {
+        Ok(prev) => {
+            log::info!(
+                "[coord] streaming_insert: switched to ABC (had_previous={})",
+                prev.is_some()
+            );
+            prev
+        }
+        Err(e) => {
+            log::warn!(
+                "[coord] streaming_insert: switch_to_ascii failed: {e}; fall back to one-shot"
+            );
+            let (p, err) = polish_or_passthrough(
+                raw,
+                mode,
+                hotwords,
+                style_system_prompt,
+                working_languages,
+                chinese_script_preference,
+                output_language_preference,
+                llm_thinking_enabled,
+                front_app,
+                prior_turns,
+            )
+            .await;
+            return (p, err, false, None);
+        }
+    };
+
+    // 2. 起 typer 后台任务：从 mpsc 收 delta，串行调 type_unicode_chunk。
+    // 同时累积 typed_text：屏幕上真正落字的内容，用于（a）SSE 中途失败时让 history
+    // 与用户实际看到的内容一致；（b）pr-agent #412 反馈 \"saved output diverges
+    // from what the user actually sees\"。
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let typer_handle = tokio::task::spawn_blocking(move || {
+        let mut rx = rx;
+        let mut typed_text = String::new();
+        let mut first_failure: Option<String> = None;
+        while let Some(delta) = rx.blocking_recv() {
+            if first_failure.is_some() {
+                // 一旦类型链路出错（如 Secure Input 启用），后续 delta 全部丢弃，但仍
+                // 把 mpsc drain 完，避免发送端阻塞。
+                continue;
+            }
+            let delta_chars = delta.chars().count();
+            match crate::unicode_keystroke::type_unicode_chunk(&delta) {
+                Ok(typed_chars) => {
+                    let appended = append_typed_prefix(&mut typed_text, &delta, typed_chars);
+                    if appended < delta_chars {
+                        let reason = format!(
+                            "type_unicode_chunk typed only {appended}/{delta_chars} chars without error"
+                        );
+                        log::error!(
+                            "[coord] streaming_insert: {reason} at typed={} chars; \
+                             dropping remaining deltas",
+                            typed_text.chars().count()
+                        );
+                        first_failure = Some(reason);
+                    }
+                }
+                Err(e) => {
+                    append_typed_prefix(&mut typed_text, &delta, e.typed_chars());
+                    log::error!(
+                        "[coord] streaming_insert: type_unicode_chunk failed at typed={} chars: {e}; \
+                         dropping remaining deltas",
+                        typed_text.chars().count()
+                    );
+                    first_failure = Some(e.to_string());
+                }
+            }
+        }
+        (typed_text, first_failure)
+    });
+
+    // 3. 调流式润色，on_delta 塞 mpsc；should_cancel 检查 dictation 取消旗。
+    let inner_for_cancel = Arc::clone(inner);
+    let should_cancel = move || inner_for_cancel.state.lock().cancelled;
+    let first_token_ms = Arc::new(AtomicU64::new(0));
+    let first_token_for_delta = Arc::clone(&first_token_ms);
+    let outcome = super::polish_or_passthrough_streaming(
+        raw,
+        mode,
+        hotwords,
+        style_system_prompt,
+        working_languages,
+        chinese_script_preference,
+        output_language_preference,
+        llm_thinking_enabled,
+        front_app,
+        prior_turns,
+        move |delta: &str| {
+            first_token_for_delta
+                .compare_exchange(
+                    0,
+                    elapsed_since(processing_started_at),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .ok();
+            let _ = tx.send(delta.to_string());
+        },
+        should_cancel,
+    )
+    .await;
+    let first_token_ms = match first_token_ms.load(Ordering::SeqCst) {
+        0 => None,
+        ms => Some(ms),
+    };
+    // tx 已经被 move 进 on_delta 闭包；闭包随 polish_or_passthrough_streaming 返回
+    // 而 drop，typer 那侧 blocking_recv 拿到 None 自然退出。
+
+    // 4. 等 typer 把缓冲 drain 完，拿到实际落字的全文 + 第一条失败原因。
+    let (typed_text, typer_failure) = typer_handle.await.unwrap_or_else(|e| {
+        log::error!("[coord] streaming_insert: typer task join failed: {e}");
+        (String::new(), Some(format!("typer join: {e}")))
+    });
+    let typed_chars = typed_text.chars().count();
+    log::info!("[coord] streaming_insert: typer drained, typed {typed_chars} chars");
+
+    // 5. 无论流是否成功，都恢复用户原输入源。
+    log::info!("[coord] streaming_insert: restoring input source");
+    if let Err(e) = crate::unicode_keystroke::restore_input_source(&app, prev_ime).await {
+        log::warn!("[coord] streaming_insert: restore_input_source failed: {e}");
+    } else {
+        log::info!("[coord] streaming_insert: input source restored");
+    }
+
+    // 6. 把 outcome 翻译成 (polished, polish_error, already_streamed)。
+    match outcome {
+        super::StreamingPolishOutcome::Streamed(text) => {
+            log::info!(
+                "[coord] streaming_insert SUCCESS: polished_chars={} typed_chars={} typer_err={:?}",
+                text.chars().count(),
+                typed_chars,
+                typer_failure
+            );
+            // 边界 case：polish 成功但 typer 在第一字就失败（最常见：session 开始时
+            // 已处于 Secure Input；或 SendInput / enigo 拒绝）。屏幕上一字未见，
+            // already_streamed=true 会让上层跳过 inserter，最终用户看不到任何内容。
+            // 这里显式回退到一次性兜底，让正常 inserter 路径写出 polish 结果。
+            // pr-agent #412 反馈 \"Missing fallback\"。
+            if typed_chars == 0 {
+                if let Some(reason) = typer_failure {
+                    log::warn!(
+                        "[coord] streaming_insert: zero chars typed despite polish success ({reason}); falling back to one-shot inserter"
+                    );
+                    return (text, Some(reason), false, first_token_ms);
+                }
+            }
+            // 先确定 final_text —— typer 中途失败时屏幕只有 typed_text 这一段，
+            // history 记完整 polish 反而会让用户复盘困惑。让 history / clipboard /
+            // 后续逻辑统统用 final_text，三处保持一致。
+            // pr-agent #412 反馈 \"Clipboard Mismatch\"：之前先写 text 到剪贴板再
+            // 决定 typer 是否中途失败，导致 Cmd+V 粘出用户屏幕上没见过的内容。
+            let (final_text, polish_err) = match typer_failure {
+                Some(e) => (typed_text, Some(format!("typing partially failed: {e}"))),
+                None => (text, None),
+            };
+            // 把 final_text 写回剪贴板（默认 on，可关）。一次性路径天然走剪贴板，
+            // 开关默认对齐一次性行为，让 Cmd+V 重复粘贴可用。
+            if inner.prefs.get().streaming_insert_save_clipboard {
+                match arboard::Clipboard::new() {
+                    Ok(mut cb) => match cb.set_text(final_text.clone()) {
+                        Ok(()) => log::info!(
+                            "[coord] streaming_insert: final text written to clipboard ({} chars)",
+                            final_text.chars().count()
+                        ),
+                        Err(e) => {
+                            log::warn!("[coord] streaming_insert: clipboard set_text failed: {e}")
+                        }
+                    },
+                    Err(e) => {
+                        log::warn!("[coord] streaming_insert: clipboard handle init failed: {e}")
+                    }
+                }
+            } else {
+                log::info!("[coord] streaming_insert: clipboard save skipped (pref off)");
+            }
+            (final_text, polish_err, true, first_token_ms)
+        }
+        super::StreamingPolishOutcome::UnsupportedFallback => {
+            log::info!(
+                "[coord] streaming_insert: dispatch reported unsupported, fall back to one-shot"
+            );
+            let (p, e) = polish_or_passthrough(
+                raw,
+                mode,
+                hotwords,
+                style_system_prompt,
+                working_languages,
+                chinese_script_preference,
+                output_language_preference,
+                llm_thinking_enabled,
+                front_app,
+                prior_turns,
+            )
+            .await;
+            (p, e, false, None)
+        }
+        super::StreamingPolishOutcome::Failed(reason) => {
+            log::warn!(
+                "[coord] streaming_insert FAILED: {reason}; typed {typed_chars} chars before failure"
+            );
+            // 流式失败但已经流了一部分 chars：用户屏幕上有半截 polish。history 应当
+            // 跟屏幕一致 —— 记 typed_text 而不是 raw.text，否则保存内容跟用户看见的
+            // 内容会分叉（pr-agent #412 \"Wrong final text\" 反馈）。
+            // 一字都没流时 typed_text 是空串，回到 raw 一次性兜底。
+            if typed_chars > 0 {
+                (
+                    typed_text,
+                    Some(format!(
+                        "streaming polish failed mid-stream after {typed_chars} chars: {reason}"
+                    )),
+                    true,
+                    first_token_ms,
+                )
+            } else {
+                (raw.text.clone(), Some(reason), false, first_token_ms)
+            }
+        }
+    }
+}
+
+pub(super) fn finalize_polished_text(
+    polished: String,
+    translation_active: bool,
+    _raw_uses_llm: bool,
+    mode: PolishMode,
+    polish_error: &Option<String>,
+    chinese_script_preference: crate::types::ChineseScriptPreference,
+    correction_rules: &[crate::types::CorrectionRule],
+    already_streamed: bool,
+) -> String {
+    if already_streamed {
+        return polished;
+    }
+    let should_force_script = if translation_active {
+        polish_error.is_some()
+    } else {
+        mode == PolishMode::Raw || polish_error.is_some()
+    };
+    let polished = if should_force_script {
+        apply_chinese_script_preference(&polished, chinese_script_preference)
+    } else {
+        polished
+    };
+    if correction_rules.is_empty() {
+        polished
+    } else {
+        let corrected = apply_correction_rules(&polished, correction_rules);
+        if corrected != polished {
+            log::info!(
+                "[coord] correction rules adjusted final text ({} → {} chars)",
+                polished.chars().count(),
+                corrected.chars().count()
+            );
+        }
+        corrected
+    }
+}
+
+pub(super) async fn handle_pressed_edge(inner: &Arc<Inner>) {
+    handle_pressed_edge_routed(inner, true).await;
+}
+
+/// `allow_qa_route=false` 供翻译热键使用:翻译键是独立显式意图,QA 浮窗
+/// 可见时也必须开翻译听写,不能被 QA 路由抢走(否则浮窗钉住期间翻译
+/// "偶发不触发"且 translation_hotkey_session_active 标记泄漏)。
+pub(super) async fn handle_pressed_edge_routed(inner: &Arc<Inner>, allow_qa_route: bool) {
+    let was_held = inner.hotkey_trigger_held.swap(true, Ordering::SeqCst);
+    if !was_held {
+        // 防抖：相邻 < HOTKEY_DEBOUNCE 的边沿直接丢弃，记到 log 方便排查。
+        // 与 `hotkey_trigger_held` 互补：held 防 press-without-release，本检查防
+        // press-release-press 三连过快。每个有效边沿都会更新时间戳。
+        let now = std::time::Instant::now();
+        let too_soon = {
+            let mut last = inner.last_hotkey_dispatch_at.lock();
+            let drop = matches!(*last, Some(t) if now.duration_since(t) < HOTKEY_DEBOUNCE);
+            if !drop {
+                *last = Some(now);
+            }
+            drop
+        };
+        if too_soon {
+            log::info!(
+                "[coord] hotkey pressed edge debounced (< {} ms since last dispatch)",
+                HOTKEY_DEBOUNCE.as_millis()
+            );
+            return;
+        }
+
+        // 路由：QA 浮窗可见时，rightOption 边沿走 QA；否则走主听写。详见 issue #118 v2。
+        // 例外：dictation session 已经在跑（Starting / Listening / Processing / Inserting），
+        // 即使 QA 浮窗被打开了，这条边沿也必须先走 dictation。否则 begin_qa_session 会
+        // 第二次抢同一个麦克风 device —— 在 Linux/PipeWire 上甚至会成功打开两路捕获，
+        // dictation 的 recorder 没人停；在 macOS/Windows 上 cpal 会拒绝第二次 build_input_stream
+        // 但 dictation session 仍在跑、用户找不到从 QA 面板停掉它的入口。审计 3.3.1。
+        let dictation_active = !matches!(inner.state.lock().phase, SessionPhase::Idle);
+        let panel_visible = inner.qa_state.lock().panel_visible;
+        if allow_qa_route && panel_visible && !dictation_active {
+            handle_qa_option_edge(inner).await;
+        } else {
+            handle_pressed(inner).await;
+        }
+    }
+}
+
+pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
+    let mode = inner.prefs.get().hotkey.mode;
+    let phase = inner.state.lock().phase;
+    log::info!("[coord] hotkey pressed (mode={mode:?}, phase={phase:?})");
+    match (mode, phase) {
+        (HotkeyMode::Toggle, SessionPhase::Idle) => {
+            let _ = begin_session(inner).await;
+        }
+        (HotkeyMode::Toggle, SessionPhase::Listening) => {
+            let _ = end_session(inner).await;
+        }
+        (HotkeyMode::Hold, SessionPhase::Idle) => {
+            let _ = begin_session(inner).await;
+        }
+        // Toggle 模式 Starting 阶段第二次按 → 用户想停。
+        // 不能直接 end_session（ASR session 还没建好），存边沿，握手完成后立即触发。
+        (HotkeyMode::Toggle, SessionPhase::Starting) => {
+            request_stop_during_starting(inner, "toggle stop edge");
+        }
+        _ => {}
+    }
+}
+
+pub(super) async fn handle_released_edge(inner: &Arc<Inner>) {
+    let was_held = inner.hotkey_trigger_held.swap(false, Ordering::SeqCst);
+    if was_held {
+        // QA 浮窗可见时，Option 行为是 press-toggle（不分 hold/release），release 边沿忽略。
+        // 与 handle_pressed_edge 的路由对称：dictation session 在跑时 Pressed 已经被路由到
+        // dictation，那 Released 必须也路由到 dictation —— 否则 Hold 模式松开热键时
+        // end_session 不会触发，dictation 永远停不下来。审计 3.3.1。
+        let dictation_active = !matches!(inner.state.lock().phase, SessionPhase::Idle);
+        let panel_visible = inner.qa_state.lock().panel_visible;
+        if panel_visible && !dictation_active {
+            return;
+        }
+        handle_released(inner).await;
+    }
+}
+
+pub(super) async fn handle_released(inner: &Arc<Inner>) {
+    let mode = inner.prefs.get().hotkey.mode;
+    let phase = inner.state.lock().phase;
+    log::info!("[coord] hotkey released (mode={mode:?}, phase={phase:?})");
+    if mode == HotkeyMode::Hold {
+        match phase {
+            SessionPhase::Listening => {
+                let _ = end_session(inner).await;
+            }
+            // Hold 模式 Starting 阶段松开 → 用户想停。同上：握手完成后再 end。
+            SessionPhase::Starting => {
+                request_stop_during_starting(inner, "hold release edge");
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn request_stop_during_starting(inner: &Arc<Inner>, reason: &str) {
+    {
+        let mut state = inner.state.lock();
+        if !request_stop_during_starting_state(&mut state) {
+            return;
+        }
+    }
+    log::info!("[coord] {reason} during Starting — queued");
+    stop_recorder_if_pending_start_stop(inner);
+}
+
+pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
+    let current_session_id = {
+        let mut state = inner.state.lock();
+        let Some(session_id) =
+            begin_session_state(&mut state, capture_focus_target(), capture_frontmost_app())
+        else {
+            return Ok(());
+        };
+        if let Some(label) = state.front_app.as_deref() {
+            log::info!("[coord] front_app captured: {label}");
+        }
+        session_id
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let prepared = inner.windows_ime.prepare_session();
+        let mut slots = inner.prepared_windows_ime_session.lock();
+        store_prepared_windows_ime_session(&mut slots, current_session_id, prepared);
+    }
+    // 翻译模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
+    reset_translation_modifier_for_new_session(inner);
+
+    #[cfg(any(debug_assertions, test))]
+    if hotkey_injection_dry_run_enabled() {
+        emit_capsule(inner, CapsuleState::Recording, 0.0, 0, None, None);
+        inner.state.lock().phase = SessionPhase::Listening;
+        log::info!("[coord] session started (hotkey-injection dry-run)");
+        return Ok(());
+    }
+
+    if let Err(message) = ensure_asr_credentials() {
+        log::warn!("[coord] ASR credential gate failed: {message}");
+        emit_capsule(
+            inner,
+            CapsuleState::Error,
+            0.0,
+            0,
+            Some(message.clone()),
+            None,
+        );
+        restore_prepared_windows_ime_session(inner, current_session_id);
+        inner.state.lock().phase = SessionPhase::Idle;
+        return Err(message);
+    }
+
+    let active_asr = CredentialsVault::get_active_asr();
+
+    if let Err(message) = ensure_microphone_permission(inner) {
+        log::warn!("[coord] microphone permission gate failed: {message}");
+        emit_capsule(
+            inner,
+            CapsuleState::Error,
+            0.0,
+            0,
+            Some(message.clone()),
+            None,
+        );
+        restore_prepared_windows_ime_session(inner, current_session_id);
+        inner.state.lock().phase = SessionPhase::Idle;
+        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+        return Err(message);
+    }
+
+    // 不在这里 emit Recording capsule —— 让 start_recorder_for_starting 在
+    // Recorder::start 成功后再发，确保「用户看到录音条」时 mic 已经在 capture。
+    // 之前在这一行就 emit 会让用户看到录音条后立刻开口，但 mic 还在 cpal init
+    // 窗口（50-200ms）内 → 开头几个字物理上录不到。详见 issue 备注。
+    #[cfg(target_os = "windows")]
+    if foundry::is_foundry_local_whisper(&active_asr) {
+        let prefs = inner.prefs.get();
+        let model_alias = if foundry::model_alias_is_known(&prefs.foundry_local_asr_model) {
+            prefs.foundry_local_asr_model.clone()
+        } else {
+            foundry::DEFAULT_MODEL_ALIAS.to_string()
+        };
+        let language_hint = prefs.foundry_local_asr_language_hint.trim().to_string();
+        let language_hint = if language_hint.is_empty() {
+            None
+        } else {
+            Some(language_hint)
+        };
+        let local = Arc::new(FoundryLocalWhisperAsr::new(
+            Arc::clone(&inner.foundry_local_runtime),
+            model_alias,
+            prefs.foundry_local_runtime_source.clone(),
+            language_hint,
+        ));
+        store_asr_for_session(
+            inner,
+            current_session_id,
+            ActiveAsr::FoundryLocalWhisper(Arc::clone(&local)),
+        );
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = local;
+        start_recorder_and_enter_listening(inner, current_session_id, &active_asr, consumer)
+            .await?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    if crate::asr::local::is_local_qwen3(&active_asr) {
+        let local = match build_local_qwen3(inner).await {
+            Ok(l) => l,
+            Err(e) => {
+                log::error!("[coord] 本地 Qwen3-ASR 初始化失败: {e:#}");
+                emit_capsule(
+                    inner,
+                    CapsuleState::Error,
+                    0.0,
+                    0,
+                    Some(format!("本地模型初始化失败: {e}")),
+                    None,
+                );
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                inner.state.lock().phase = SessionPhase::Idle;
+                schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                return Err(format!("local ASR init failed: {e}"));
+            }
+        };
+        store_asr_for_session(
+            inner,
+            current_session_id,
+            ActiveAsr::Local(Arc::clone(&local)),
+        );
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = local;
+        start_recorder_and_enter_listening(inner, current_session_id, &active_asr, consumer)
+            .await?;
+        return Ok(());
+    }
+
+    if is_bailian_provider(&active_asr) {
+        let asr = Arc::new(BailianRealtimeASR::new(read_bailian_credentials()));
+        let bridge = Arc::new(DeferredAsrBridge::new());
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = bridge.clone();
+        store_asr_for_session(
+            inner,
+            current_session_id,
+            ActiveAsr::Bailian(Arc::clone(&asr)),
+        );
+        start_recorder_for_starting(inner, current_session_id, &active_asr, consumer).await?;
+
+        if let Err(e) = asr.open_session().await {
+            log::error!("[coord] open Bailian ASR session failed: {e}");
+            match startup_race_status_for_starting(inner, current_session_id) {
+                StartupRaceStatus::StaleContinuation => {
+                    log::info!(
+                        "[coord] stale Bailian ASR open_session error from session {current_session_id} — ignoring"
+                    );
+                    asr.cancel();
+                    discard_startup_resources_for_session(inner, current_session_id);
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    return Ok(());
+                }
+                StartupRaceStatus::CancelRaced => {
+                    asr.cancel();
+                    discard_startup_resources_for_session(inner, current_session_id);
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    set_phase_idle_if_session_matches(inner, current_session_id);
+                    return Ok(());
+                }
+                StartupRaceStatus::ActiveStarting => {
+                    asr.cancel();
+                }
+            }
+            discard_startup_resources_for_session(inner, current_session_id);
+            emit_capsule(
+                inner,
+                CapsuleState::Error,
+                0.0,
+                0,
+                Some(format!("ASR 连接失败: {e}")),
+                None,
+            );
+            restore_prepared_windows_ime_session(inner, current_session_id);
+            set_phase_idle_if_session_matches(inner, current_session_id);
+            schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+            return Err(e.to_string());
+        }
+        match startup_race_status_for_starting(inner, current_session_id) {
+            StartupRaceStatus::ActiveStarting => {}
+            StartupRaceStatus::CancelRaced => {
+                log::info!("[coord] cancel raced during Bailian ASR open_session — aborting begin");
+                asr.cancel();
+                discard_startup_resources_for_session(inner, current_session_id);
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                set_phase_idle_if_session_matches(inner, current_session_id);
+                return Ok(());
+            }
+            StartupRaceStatus::StaleContinuation => {
+                log::info!(
+                    "[coord] stale Bailian ASR open_session continuation from session {current_session_id} — ignoring"
+                );
+                asr.cancel();
+                discard_startup_resources_for_session(inner, current_session_id);
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                return Ok(());
+            }
+        }
+        let target: Arc<dyn crate::asr::AudioConsumer> = asr;
+        let flushed_bytes = bridge.attach(target);
+        log::info!("[coord] Bailian ASR connected; flushed {flushed_bytes} deferred audio bytes");
+        finish_starting_session(inner, current_session_id).await;
+    } else if is_whisper_compatible_provider(&active_asr) {
+        let (api_key, base_url, model) = read_whisper_credentials();
+        // 用户辞書の有効フレーズを Whisper の `prompt` に流し込む。固有名詞や
+        // 専門用語の同音・近形誤認識を ASR 段階で抑える。Polish LLM 側には
+        // 既に system prompt として注入済みだが、Whisper 出力が大きく崩れる
+        // と Polish でも救えない（特に CJK で顕著）。Volcengine ASR は元々
+        // hotword を受け取っており、UI 説明文も「ASR ホットワードと後処理
+        // モデルのコンテキスト両方に渡される」と明示しているので、Whisper
+        // 互換プロバイダにも揃えるのが筋。
+        let whisper_prompt =
+            crate::asr::whisper::build_prompt_from_phrases(&asr_guidance_phrases(inner));
+        let whisper = Arc::new(WhisperBatchASR::new(
+            api_key,
+            base_url,
+            model,
+            whisper_prompt,
+        ));
+        store_asr_for_session(
+            inner,
+            current_session_id,
+            ActiveAsr::Whisper(Arc::clone(&whisper)),
+        );
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = whisper;
+        start_recorder_and_enter_listening(inner, current_session_id, &active_asr, consumer)
+            .await?;
+    } else {
+        let hotwords = enabled_dictation_hotwords(inner);
+        let creds = read_volc_credentials();
+        let asr = Arc::new(VolcengineStreamingASR::new(creds, hotwords));
+        let live_vocab_entries = inner.vocab.list().unwrap_or_default();
+        let live_front_app = inner.state.lock().front_app.clone();
+        let inner_for_partial = Arc::downgrade(inner);
+        let last_partial = Arc::new(Mutex::new(String::new()));
+        let last_partial_for_callback = Arc::clone(&last_partial);
+        asr.set_partial_callback(Arc::new(move |text| {
+            let Some(inner_for_partial) = inner_for_partial.upgrade() else {
+                return;
+            };
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            {
+                let mut last = last_partial_for_callback.lock();
+                if *last == text {
+                    return;
+                }
+                *last = text.clone();
+            }
+            let (display_text, correction_count) =
+                live_transcript_preview(&text, &live_vocab_entries, live_front_app.as_deref());
+            emit_live_transcript(
+                &inner_for_partial,
+                current_session_id,
+                text,
+                display_text,
+                correction_count,
+            );
+        }));
+        let bridge = Arc::new(DeferredAsrBridge::new());
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = bridge.clone();
+        store_asr_for_session(
+            inner,
+            current_session_id,
+            ActiveAsr::Volcengine(Arc::clone(&asr)),
+        );
+        start_recorder_for_starting(inner, current_session_id, &active_asr, consumer).await?;
+
+        if let Err(e) = asr.open_session().await {
+            log::error!("[coord] open ASR session failed: {e}");
+            match startup_race_status_for_starting(inner, current_session_id) {
+                StartupRaceStatus::StaleContinuation => {
+                    log::info!(
+                        "[coord] stale ASR open_session error from session {current_session_id} — ignoring"
+                    );
+                    asr.cancel();
+                    discard_startup_resources_for_session(inner, current_session_id);
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    return Ok(());
+                }
+                StartupRaceStatus::CancelRaced => {
+                    asr.cancel();
+                    discard_startup_resources_for_session(inner, current_session_id);
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    set_phase_idle_if_session_matches(inner, current_session_id);
+                    return Ok(());
+                }
+                StartupRaceStatus::ActiveStarting => {}
+            }
+            discard_startup_resources_for_session(inner, current_session_id);
+            emit_capsule(
+                inner,
+                CapsuleState::Error,
+                0.0,
+                0,
+                Some(format!("ASR 连接失败: {e}")),
+                None,
+            );
+            restore_prepared_windows_ime_session(inner, current_session_id);
+            set_phase_idle_if_session_matches(inner, current_session_id);
+            schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+            return Err(e.to_string());
+        }
+        // open_session.await 期间用户可能按了 Esc / 改变心意。如果 cancel_session
+        // 已触发（cancelled=true 或 phase 被改回 Idle），别再装 ASR，直接善后。
+        // audit HIGH #1。
+        match startup_race_status_for_starting(inner, current_session_id) {
+            StartupRaceStatus::ActiveStarting => {}
+            StartupRaceStatus::CancelRaced => {
+                log::info!("[coord] cancel raced during ASR open_session — aborting begin");
+                asr.cancel();
+                discard_startup_resources_for_session(inner, current_session_id);
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                set_phase_idle_if_session_matches(inner, current_session_id);
+                return Ok(());
+            }
+            StartupRaceStatus::StaleContinuation => {
+                log::info!(
+                    "[coord] stale ASR open_session continuation from session {current_session_id} — ignoring"
+                );
+                asr.cancel();
+                discard_startup_resources_for_session(inner, current_session_id);
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                return Ok(());
+            }
+        }
+        let target: Arc<dyn crate::asr::AudioConsumer> = asr;
+        let flushed_bytes = bridge.attach(target);
+        log::info!("[coord] ASR connected; flushed {flushed_bytes} deferred audio bytes");
+        finish_starting_session(inner, current_session_id).await;
+    }
+
+    Ok(())
+}
+
+pub(super) async fn start_recorder_for_starting(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    active_asr: &str,
+    consumer: Arc<dyn crate::recorder::AudioConsumer>,
+) -> Result<(), String> {
+    let inner_for_level = Arc::clone(inner);
+    // 节流：电平回调本身约 185 Hz（cpal 默认音频块），全部转发到前端会让 CSS
+    // transition 互相覆盖、视觉上"被平均"成静止。限制为 ~30 Hz（33ms 最少间隔），
+    // 配合 CSS 短 transition 让每次 emit 完整可见。
+    let last_emit_at = Arc::new(Mutex::new(None::<Instant>));
+    const LEVEL_EMIT_MIN_INTERVAL_MS: u64 = 33;
+    let level_handler: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |level| {
+        let now = Instant::now();
+        {
+            let mut state = inner_for_level.state.lock();
+            if state.phase != SessionPhase::Listening && state.phase != SessionPhase::Starting {
+                return;
+            }
+            if state.mic_ready_at.is_none() {
+                state.mic_ready_at = Some(now);
+            }
+        }
+        {
+            let mut last = last_emit_at.lock();
+            if let Some(prev) = *last {
+                if now.duration_since(prev).as_millis() < LEVEL_EMIT_MIN_INTERVAL_MS as u128 {
+                    return;
+                }
+            }
+            *last = Some(now);
+        }
+        let elapsed = inner_for_level
+            .state
+            .lock()
+            .started_at
+            .elapsed()
+            .as_millis() as u64;
+        emit_capsule(
+            &inner_for_level,
+            CapsuleState::Recording,
+            level,
+            elapsed,
+            None,
+            None,
+        );
+    });
+
+    let microphone_device_name = selected_microphone_device_name(inner);
+    stop_microphone_preview_monitor(inner, "dictation recorder");
+    acquire_recording_mute(inner, "dictation").await;
+    match Recorder::start(microphone_device_name, consumer, level_handler) {
+        Ok((rec, runtime_errors)) => {
+            store_recorder_for_session(inner, session_id, rec);
+            spawn_recorder_error_monitor(inner, runtime_errors);
+            // 不在这里 emit Recording capsule。
+            // Recorder::start Ok 仅代表 cpal Stream::play 完成，不代表 audio
+            // 线程已经在向 consumer 推 PCM —— macOS CoreAudio AudioUnit 启动到
+            // 第一帧 process_callback 中间有 50–200 ms 间隙（Windows 类似）。
+            // 之前在这里立即 emit Recording 会让用户「看到录音条」就开口，但前几个
+            // 字落在 cpal init 窗口里被吞，反映为短录音漏首字（用户报告）。
+            //
+            // 现改为：level_handler 第一次被触发时才 emit Recording capsule。
+            // recorder.rs::process_callback 的顺序是 consume_pcm_chunk → level_handler，
+            // 所以 level_handler 第一次执行 == PCM 已经真实流到 consumer。从这一刻
+            // 起用户说什么都被录到。capsule 自然就晚 50–200 ms 出现，但出现 ==
+            // mic 真的在录，匹配「麦先录、UI 再弹」的预期。
+            //
+            // 原本的竞态保护交还给两条已有路径：
+            //   - stop_recorder_if_pending_start_stop：短按时把 capsule 切到
+            //     Transcribing；recorder 已 stop，level_handler 不会再发火。
+            //   - level_handler 内部 phase 检查：cancel / 错误使 phase 不在
+            //     {Starting, Listening} 时直接 return，不会在错误状态上盖
+            //     Recording。
+            stop_recorder_if_pending_start_stop(inner);
+            log::info!("[coord] recorder started (asr={active_asr}, phase=Starting)");
+        }
+        Err(e) => {
+            log::error!("[coord] recorder start failed: {e}");
+            cancel_asr_for_session(inner, session_id);
+            emit_capsule(
+                inner,
+                CapsuleState::Error,
+                0.0,
+                0,
+                Some(format!("录音启动失败: {e}")),
+                None,
+            );
+            restore_prepared_windows_ime_session(inner, session_id);
+            release_recording_mute(inner, "dictation");
+            inner.state.lock().phase = SessionPhase::Idle;
+            schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+            return Err(e.to_string());
+        }
+    }
+
+    Ok(())
+}
+
+pub(super) fn spawn_recorder_error_monitor(inner: &Arc<Inner>, rx: mpsc::Receiver<RecorderError>) {
+    // 捕获当前 session_id：err 来时若 id 已经不一致说明是上一 session 的迟到事件，
+    // 不能去 abort 当前 active 的新 session（它录得好好的）。
+    let captured_session_id = inner.state.lock().session_id;
+    let inner = Arc::clone(inner);
+    std::thread::Builder::new()
+        .name("openless-recorder-error-monitor".into())
+        .spawn(move || {
+            if let Ok(err) = rx.recv() {
+                let current_session_id = inner.state.lock().session_id;
+                if captured_session_id != current_session_id {
+                    log::warn!(
+                        "[coord] recorder error from stale session {} dropped (current={}, err={})",
+                        captured_session_id,
+                        current_session_id,
+                        err
+                    );
+                    return;
+                }
+                log::error!("[coord] recorder runtime error: {err}");
+                abort_recording_with_error(&inner, format!("录音中断: {err}"));
+            }
+        })
+        .ok();
+}
+
+pub(super) fn abort_recording_with_error(inner: &Arc<Inner>, message: String) {
+    let Some(abort) = ({
+        let mut state = inner.state.lock();
+        begin_recording_abort_before_restore(&mut state)
+    }) else {
+        return;
+    };
+
+    discard_startup_resources_for_session(inner, abort.session_id);
+    restore_prepared_windows_ime_session(inner, abort.session_id);
+    {
+        let mut state = inner.state.lock();
+        publish_abort_idle_after_restore(&mut state, abort.session_id);
+    }
+
+    emit_capsule(
+        inner,
+        CapsuleState::Error,
+        0.0,
+        abort.elapsed,
+        Some(message),
+        None,
+    );
+    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+}
+
+pub(super) async fn start_recorder_and_enter_listening(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    active_asr: &str,
+    consumer: Arc<dyn crate::recorder::AudioConsumer>,
+) -> Result<(), String> {
+    start_recorder_for_starting(inner, session_id, active_asr, consumer).await?;
+    finish_starting_session(inner, session_id).await;
+    Ok(())
+}
+
+pub(super) async fn finish_starting_session(inner: &Arc<Inner>, session_id: SessionId) {
+    // audit HIGH #1：转 Listening 之前在同一 lock 内检查 cancel race。
+    // 之前是无条件 phase=Listening，会把 cancel_session 在 await 期间设的 Idle
+    // 反向覆盖回 Listening → 用户的 cancel 边沿被吞掉。
+    let outcome = {
+        let mut state = inner.state.lock();
+        finish_starting_session_state(&mut state, session_id)
+    };
+    match outcome {
+        BeginOutcome::StaleContinuation => {
+            log::info!(
+                "[coord] stale recorder/ASR startup continuation from session {session_id} — ignoring"
+            );
+            discard_startup_resources_for_session(inner, session_id);
+            restore_prepared_windows_ime_session(inner, session_id);
+        }
+        BeginOutcome::CancelRaced => {
+            log::info!("[coord] cancel raced during recorder/ASR startup — aborting begin");
+            discard_startup_resources_for_session(inner, session_id);
+            restore_prepared_windows_ime_session(inner, session_id);
+            set_phase_idle_if_session_matches(inner, session_id);
+        }
+        BeginOutcome::Started | BeginOutcome::PendingStop => {
+            log::info!("[coord] session started");
+            if matches!(outcome, BeginOutcome::PendingStop) {
+                log::info!("[coord] applying pending_stop edge → end_session immediately");
+                let _ = end_session(inner).await;
+            }
+        }
+    }
+}
+
+pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
+    inner
+        .translation_hotkey_session_active
+        .store(false, Ordering::SeqCst);
+    let current_session_id = {
+        let mut state = inner.state.lock();
+        let Some(session_id) = start_processing_if_listening(&mut state) else {
+            return Ok(());
+        };
+        session_id
+    };
+    let processing_started_at = std::time::Instant::now();
+    let mut latency = DictationLatency::default();
+    {
+        let state = inner.state.lock();
+        latency.mic_ready_ms = state
+            .mic_ready_at
+            .map(|ready| ready.duration_since(state.started_at).as_millis() as u64);
+    }
+
+    let elapsed = inner.state.lock().started_at.elapsed().as_millis() as u64;
+    emit_capsule(inner, CapsuleState::Transcribing, 0.0, elapsed, None, None);
+
+    if let Some(rec) = take_recorder_for_session(inner, current_session_id) {
+        rec.stop();
+        release_recording_mute(inner, "dictation");
+    }
+
+    let asr_opt = take_asr_for_session(inner, current_session_id);
+    let asr = match asr_opt {
+        Some(a) => a,
+        None => {
+            restore_prepared_windows_ime_session(inner, current_session_id);
+            inner.state.lock().phase = SessionPhase::Idle;
+            return Ok(());
+        }
+    };
+
+    let uses_global_timeout = asr_transcribe_uses_global_timeout(&asr);
+    let mut record_asr_usage = false;
+    let raw = match asr {
+        ActiveAsr::Volcengine(asr) => {
+            debug_assert!(uses_global_timeout);
+            if let Err(e) = asr.send_last_frame().await {
+                log::error!("[coord] send last frame failed: {e}");
+            }
+            // 添加全局超时保护：防止 await_final_result() 永远挂起
+            let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
+            match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
+                Ok(Ok(r)) => {
+                    record_asr_usage = true;
+                    r
+                }
+                Ok(Err(e)) => {
+                    log::error!("[coord] await final failed: {e}");
+                    emit_failed_result_card(
+                        inner,
+                        "asrFailed",
+                        &format!("识别失败: {e}"),
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some(format!("识别失败: {e}")),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    // 全局超时：最后的防线
+                    log::error!(
+                        "[coord] 全局超时 {} 秒 - 强制恢复",
+                        COORDINATOR_GLOBAL_TIMEOUT_SECS
+                    );
+                    // 清理 ASR session，避免资源泄漏
+                    asr.cancel();
+                    emit_failed_result_card(
+                        inner,
+                        "asrTimeout",
+                        "识别超时",
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some("识别超时".to_string()),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err("global timeout".to_string());
+                }
+            }
+        }
+        ActiveAsr::Whisper(w) => {
+            debug_assert!(uses_global_timeout);
+            // Whisper 也添加类似的超时保护
+            let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
+            match tokio::time::timeout(timeout_duration, w.transcribe()).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    log::error!("[coord] whisper transcribe failed: {e}");
+                    emit_failed_result_card(
+                        inner,
+                        "asrFailed",
+                        &format!("识别失败: {e}"),
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some(format!("识别失败: {e}")),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    log::error!(
+                        "[coord] whisper 全局超时 {} 秒",
+                        COORDINATOR_GLOBAL_TIMEOUT_SECS
+                    );
+                    emit_failed_result_card(
+                        inner,
+                        "asrTimeout",
+                        "识别超时",
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some("识别超时".to_string()),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err("whisper global timeout".to_string());
+                }
+            }
+        }
+        ActiveAsr::Bailian(asr) => {
+            debug_assert!(uses_global_timeout);
+            if let Err(e) = asr.send_last_frame().await {
+                log::error!("[coord] Bailian send last frame failed: {e}");
+            }
+            let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
+            match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    log::error!("[coord] Bailian await final failed: {e}");
+                    emit_failed_result_card(
+                        inner,
+                        "asrFailed",
+                        &format!("识别失败: {e}"),
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some(format!("识别失败: {e}")),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    log::error!(
+                        "[coord] Bailian 全局超时 {} 秒",
+                        COORDINATOR_GLOBAL_TIMEOUT_SECS
+                    );
+                    asr.cancel();
+                    emit_failed_result_card(
+                        inner,
+                        "asrTimeout",
+                        "识别超时",
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some("识别超时".to_string()),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err("bailian global timeout".to_string());
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        ActiveAsr::FoundryLocalWhisper(local) => {
+            debug_assert!(!uses_global_timeout);
+            match local
+                .transcribe(foundry_audio_transcribe_timeout_duration())
+                .await
+            {
+                Ok(r) => {
+                    schedule_foundry_local_asr_release(inner, current_session_id);
+                    r
+                }
+                Err(e) => {
+                    if inner.state.lock().cancelled {
+                        log::info!(
+                            "[coord] Foundry Local Whisper transcribe cancelled — discarding transcript"
+                        );
+                        schedule_foundry_local_asr_release(inner, current_session_id);
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        set_phase_idle_if_session_matches(inner, current_session_id);
+                        return Ok(());
+                    }
+                    log::error!("[coord] Foundry Local Whisper transcribe failed: {e:#}");
+                    schedule_foundry_local_asr_release(inner, current_session_id);
+                    emit_failed_result_card(
+                        inner,
+                        "localAsrFailed",
+                        &format!("本地识别失败: {e}"),
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some(format!("本地识别失败: {e}")),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err(e.to_string());
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        ActiveAsr::Local(local) => {
+            debug_assert!(uses_global_timeout);
+            // 缓存命中时 transcribe 不含 load 时间；冷启动 load 已在 build_local_qwen3
+            // 提前完成。但 transcribe 本身受音频长度影响：用户实测 RTF ≈ 0.3，慢机
+            // 可达 0.5；15s 固定超时在 ≥ 30s 录音上会把整段结果丢掉。改用动态
+            // 超时 max(15, ceil(audio_s × 0.6) + 10)，公式与单测见
+            // `local_qwen_transcribe_timeout`。
+            let audio_secs = (local.buffer_duration_ms() as f64) / 1000.0;
+            let timeout_duration = local_qwen_transcribe_timeout(audio_secs);
+            log::info!(
+                "[coord] local Qwen3-ASR transcribe: audio={:.2}s timeout={}s",
+                audio_secs,
+                timeout_duration.as_secs()
+            );
+            let result = tokio::time::timeout(timeout_duration, local.transcribe()).await;
+            inner.local_asr_cache.touch();
+            schedule_local_asr_release(inner);
+            match result {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    log::error!("[coord] local Qwen3-ASR transcribe failed: {e:#}");
+                    emit_failed_result_card(
+                        inner,
+                        "localAsrFailed",
+                        &format!("本地识别失败: {e}"),
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some(format!("本地识别失败: {e}")),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    log::error!(
+                        "[coord] local Qwen3-ASR 动态超时 {}s（音频 {:.2}s）",
+                        timeout_duration.as_secs(),
+                        audio_secs
+                    );
+                    emit_failed_result_card(
+                        inner,
+                        "asrTimeout",
+                        "识别超时",
+                        latency.clone(),
+                        processing_started_at,
+                    );
+                    emit_capsule(
+                        inner,
+                        CapsuleState::Error,
+                        0.0,
+                        elapsed,
+                        Some("识别超时".to_string()),
+                        None,
+                    );
+                    restore_prepared_windows_ime_session(inner, current_session_id);
+                    inner.state.lock().phase = SessionPhase::Idle;
+                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                    return Err("local global timeout".to_string());
+                }
+            }
+        }
+    };
+    if record_asr_usage {
+        record_remote_asr_usage(raw.duration_ms);
+    }
+    latency.asr_first_partial_ms = raw.asr_first_partial_ms;
+    latency.asr_final_ms = Some(elapsed_since(processing_started_at));
+
+    // ASR 完成后 cancel 检查：用户在 transcribe 进行中按 Esc 时，这里就会命中。
+    // 优先级高于 empty 检查 — 用户取消 → 静默丢弃，不写失败历史也不弹错误胶囊。
+    if inner.state.lock().cancelled {
+        log::info!("[coord] cancel detected after ASR — discarding transcript");
+        restore_prepared_windows_ime_session(inner, current_session_id);
+        // PR #387 的「cancel 后清 focus_target」契约要在 Processing 路径上也成立。
+        // cancel_session 在 Processing 阶段故意跳过 finish_cancel_session_state（让
+        // 这里收尾），但此前的 end_session 没把 focus_target 清掉。logic-review
+        // 2026-05-10 P3 (🚩) 把这条补完。
+        {
+            let mut state = inner.state.lock();
+            state.phase = SessionPhase::Idle;
+            state.focus_target = None;
+        }
+        return Ok(());
+    }
+
+    // ASR 返回空转写护栏（来自 PR #66）：写一条 emptyTranscript 失败历史 + 错误胶囊，
+    // 与 main 上其它 error 路径保持一致（带 schedule_capsule_idle 让胶囊自动消失）。
+    let mut raw = raw;
+
+    #[cfg(any(debug_assertions, test))]
+    if raw.text.trim().is_empty() {
+        if let Some(debug_text) = debug_transcript_override_text() {
+            log::info!(
+                "[coord] using debug transcript override (chars={})",
+                debug_text.chars().count()
+            );
+            raw.text = debug_text;
+        }
+    }
+
+    // History 的 rawTranscript 保留真正进入修正链路前的 ASR 文本；
+    // 下面的 raw.text 会继续作为可变处理输入，经过个人词条和纠错规则后再 polish/insert。
+    let asr_raw_transcript = raw.text.clone();
+
+    let front_app = inner.state.lock().front_app.clone();
+    let (front_app_name, front_app_bundle_id) = split_front_app_label(front_app.as_deref());
+    let (app_profile_id, app_profile_label) = app_profile_summary_for(front_app.as_deref());
+
+    if raw.text.trim().is_empty() {
+        latency.total_ms = Some(elapsed_since(processing_started_at));
+        let history_session_id = Uuid::new_v4().to_string();
+        let history_created_at = Utc::now().to_rfc3339();
+        let style_pack_snapshot = active_style_pack_snapshot(inner);
+        let context_usage = ContextUsageSnapshot {
+            used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
+            ..ContextUsageSnapshot::default()
+        };
+        let context_evidence = ContextEvidenceSnapshot::default();
+        let session = DictationSession {
+            id: history_session_id.clone(),
+            created_at: history_created_at.clone(),
+            raw_transcript: raw.text.clone(),
+            final_text: String::new(),
+            mode: inner.prefs.get().default_mode,
+            app_bundle_id: front_app_bundle_id.clone(),
+            app_name: front_app_name.clone(),
+            window_title: None,
+            app_profile_id: Some(app_profile_id.clone()),
+            app_profile_label: Some(app_profile_label.clone()),
+            insert_status: InsertStatus::Failed,
+            error_code: Some("emptyTranscript".to_string()),
+            duration_ms: Some(raw.duration_ms),
+            dictionary_entry_count: Some(enabled_phrases(inner).len() as u32),
+            latency: Some(latency.clone()),
+            style_pack: style_pack_snapshot.clone(),
+            style_pack_format_validation: None,
+            context_usage: context_usage.clone(),
+            context_evidence: context_evidence.clone(),
+            scene_recognition_route: None,
+            personal_term_correction_count: 0,
+            personal_term_corrections: Vec::new(),
+        };
+        if let Err(e) = inner
+            .history
+            .append_with_retention(session, inner.prefs.get().history_retention_days)
+        {
+            log::error!("[coord] history append failed: {e}");
+        }
+        emit_result_card(
+            inner,
+            DictationResultCardPayload {
+                session_id: history_session_id,
+                created_at: history_created_at,
+                final_text_preview: String::new(),
+                style_pack: style_pack_snapshot,
+                style_pack_format_validation: None,
+                app_name: front_app_name.clone(),
+                app_bundle_id: front_app_bundle_id.clone(),
+                insert_status: InsertStatus::Failed,
+                error_code: Some("emptyTranscript".to_string()),
+                latency: Some(latency),
+                personal_term_correction_count: 0,
+                context_usage,
+                context_evidence,
+                scene_recognition_route: None,
+            },
+        );
+        emit_capsule(
+            inner,
+            CapsuleState::Error,
+            0.0,
+            elapsed,
+            Some("没有识别到语音".to_string()),
+            None,
+        );
+        restore_prepared_windows_ime_session(inner, current_session_id);
+        inner.state.lock().phase = SessionPhase::Idle;
+        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+        return Err("ASR returned empty transcript".to_string());
+    }
+
+    let correction_started_at = std::time::Instant::now();
+    let vocab_entries = match inner.vocab.list() {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("[coord] load vocab failed: {e}; continue without personal terms");
+            Vec::new()
+        }
+    };
+    let correction_rules = match inner.correction_rules.list() {
+        Ok(rules) => rules,
+        Err(e) => {
+            log::warn!("[coord] load correction rules failed: {e}; continue without correction");
+            Vec::new()
+        }
+    };
+    let personal_term_correction_available = has_personal_term_correction_candidates(
+        &vocab_entries,
+        front_app_name.as_deref(),
+        front_app_bundle_id.as_deref(),
+    );
+    let (personal_resolved_text, mut personal_term_corrections) =
+        apply_personal_term_corrections_to_text(
+            &raw.text,
+            &vocab_entries,
+            front_app_name.as_deref(),
+            front_app_bundle_id.as_deref(),
+        );
+    let mut personal_term_correction_count = personal_term_corrections.len();
+    if personal_resolved_text != raw.text {
+        log::info!(
+            "[coord] personal terms adjusted raw transcript (matches={} chars {} → {})",
+            personal_term_correction_count,
+            raw.text.chars().count(),
+            personal_resolved_text.chars().count()
+        );
+        raw.text = personal_resolved_text;
+    }
+    let mut correction_rules_applied = false;
+    if !correction_rules.is_empty() {
+        let corrected = apply_correction_rules(&raw.text, &correction_rules);
+        if corrected != raw.text {
+            log::info!(
+                "[coord] correction rules adjusted raw transcript ({} → {} chars)",
+                raw.text.chars().count(),
+                corrected.chars().count()
+            );
+            correction_rules_applied = true;
+            raw.text = corrected;
+        }
+    }
+    latency.correction_ms = Some(elapsed_since(correction_started_at));
+    let correction_rules_enabled = has_enabled_correction_rules(&correction_rules);
+    latency.correction_outcome = Some(
+        match (
+            personal_term_correction_count > 0,
+            correction_rules_applied,
+            correction_rules_enabled,
+        ) {
+            (true, true, _) => "personal-terms-and-rules",
+            (true, false, _) => "personal-terms",
+            (false, true, _) => "correction-rules",
+            (false, false, true) => "rules-checked-no-change",
+            (false, false, false) => "none",
+        }
+        .to_string(),
+    );
+
+    let snippet_prefs = inner.prefs.get();
+    let snippet_translation_active = inner.translation_modifier_seen.load(Ordering::SeqCst)
+        && !snippet_prefs.translation_target_language.trim().is_empty();
+    let snippet_active_pack = inner
+        .style_packs
+        .get_or_default_active(&snippet_prefs.active_style_pack_id)
+        .unwrap_or_else(|error| {
+            log::warn!(
+                "[snippets] active style pack unavailable before trigger match; falling back to default mode: {error}"
+            );
+            crate::types::builtin_style_pack_for_mode(snippet_prefs.default_mode)
+        });
+    let snippet_active_mode = snippet_active_pack.base_mode;
+    if should_check_snippets_after_dictation(
+        snippet_prefs.snippets_after_dictation_enabled,
+        snippet_translation_active,
+        snippet_active_mode,
+    ) {
+        match inner
+            .snippets
+            .match_trigger(&raw.text, front_app.as_deref())
+        {
+            Ok(Some(matched)) if matched.requires_confirmation => {
+                log::info!(
+                    "[snippets] matched confirmation snippet name={} trigger={}",
+                    matched.snippet.name,
+                    matched.trigger_phrase
+                );
+                let payload = snippet_confirmation_payload(&matched, preview_text(&raw.text, 120));
+                let focus_target = inner.state.lock().focus_target;
+                *inner.pending_snippet_confirmation.lock() = Some(PendingSnippetConfirmation {
+                    payload: payload.clone(),
+                    raw_transcript: asr_raw_transcript.clone(),
+                    base_style_pack_id: snippet_active_pack.id.clone(),
+                    mode: snippet_active_mode,
+                    front_app_name: front_app_name.clone(),
+                    front_app_bundle_id: front_app_bundle_id.clone(),
+                    app_profile_id: app_profile_id.clone(),
+                    app_profile_label: app_profile_label.clone(),
+                    duration_ms: raw.duration_ms,
+                    focus_target,
+                    personal_term_correction_count,
+                    personal_term_corrections: personal_term_corrections.clone(),
+                    created_at: Instant::now(),
+                });
+                install_pending_snippet_hotkeys(inner, payload.id.clone());
+                emit_snippet_confirmation(inner, &payload);
+                emit_capsule(
+                    inner,
+                    CapsuleState::Done,
+                    0.0,
+                    elapsed,
+                    Some(format!(
+                        "常用片段已命中：{} · → 插入 · ← 退出",
+                        matched.snippet.name
+                    )),
+                    None,
+                );
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                {
+                    let mut state = inner.state.lock();
+                    state.phase = SessionPhase::Idle;
+                    state.focus_target = None;
+                }
+                schedule_capsule_idle(inner, PENDING_SNIPPET_CAPSULE_HIDE_DELAY_MS);
+                return Ok(());
+            }
+            Ok(Some(matched)) => {
+                log::info!(
+                    "[snippets] matched direct snippet name={} trigger={}",
+                    matched.snippet.name,
+                    matched.trigger_phrase
+                );
+                let mut snippet_latency = latency.clone();
+                let status = super::insert_reusable_text(inner, &matched.snippet.body)
+                    .unwrap_or(InsertStatus::Failed);
+                snippet_latency.insert_done_ms = Some(elapsed_since(processing_started_at));
+                if status == InsertStatus::Inserted {
+                    snippet_latency.first_insert_ms = snippet_latency.insert_done_ms;
+                }
+                snippet_latency.total_ms = Some(elapsed_since(processing_started_at));
+                let error_code = dictation_error_code(
+                    status,
+                    false,
+                    true,
+                    snippet_prefs.allow_non_tsf_insertion_fallback,
+                )
+                .map(str::to_string);
+                let history_session_id = Uuid::new_v4().to_string();
+                let history_created_at = Utc::now().to_rfc3339();
+                let context_usage = ContextUsageSnapshot {
+                    used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
+                    used_personal_terms: personal_term_correction_count > 0,
+                    ..ContextUsageSnapshot::default()
+                };
+                let context_evidence = build_context_evidence(
+                    0,
+                    snippet_prefs.polish_context_window_minutes,
+                    0,
+                    personal_term_correction_count,
+                );
+                let style_pack_snapshot = active_style_pack_snapshot(inner);
+                let session = DictationSession {
+                    id: history_session_id.clone(),
+                    created_at: history_created_at.clone(),
+                    raw_transcript: asr_raw_transcript,
+                    final_text: matched.snippet.body.clone(),
+                    mode: snippet_active_mode,
+                    app_bundle_id: front_app_bundle_id.clone(),
+                    app_name: front_app_name.clone(),
+                    window_title: None,
+                    app_profile_id: Some(app_profile_id),
+                    app_profile_label: Some(app_profile_label),
+                    insert_status: status,
+                    error_code: error_code.clone(),
+                    duration_ms: Some(raw.duration_ms),
+                    dictionary_entry_count: Some(0),
+                    latency: Some(snippet_latency.clone()),
+                    style_pack: style_pack_snapshot.clone(),
+                    style_pack_format_validation: None,
+                    context_usage: context_usage.clone(),
+                    context_evidence: context_evidence.clone(),
+                    scene_recognition_route: None,
+                    personal_term_correction_count,
+                    personal_term_corrections,
+                };
+                if let Err(e) = inner
+                    .history
+                    .append_with_retention(session, snippet_prefs.history_retention_days)
+                {
+                    log::error!("[coord] history append failed: {e}");
+                }
+                emit_result_card(
+                    inner,
+                    DictationResultCardPayload {
+                        session_id: history_session_id,
+                        created_at: history_created_at,
+                        final_text_preview: preview_text(&matched.snippet.body, 120),
+                        style_pack: style_pack_snapshot,
+                        style_pack_format_validation: None,
+                        app_name: front_app_name.clone(),
+                        app_bundle_id: front_app_bundle_id.clone(),
+                        insert_status: status,
+                        error_code,
+                        latency: Some(snippet_latency),
+                        personal_term_correction_count,
+                        context_usage,
+                        context_evidence,
+                        scene_recognition_route: None,
+                    },
+                );
+                let done_message = match status {
+                    InsertStatus::Inserted => Some(format!("已插入片段：{}", matched.snippet.name)),
+                    InsertStatus::PasteSent => {
+                        Some(format!("已尝试粘贴片段：{}", matched.snippet.name))
+                    }
+                    InsertStatus::CopiedFallback => Some("已复制片段，请粘贴".to_string()),
+                    InsertStatus::Failed => Some("片段插入失败".to_string()),
+                };
+                emit_capsule(
+                    inner,
+                    CapsuleState::Done,
+                    0.0,
+                    elapsed,
+                    done_message,
+                    Some(matched.snippet.body.chars().count() as u32),
+                );
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                {
+                    let mut state = inner.state.lock();
+                    state.phase = SessionPhase::Idle;
+                    state.focus_target = None;
+                }
+                schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("[snippets] trigger match failed; continuing normal polish: {e}");
+            }
+        }
+    }
+    let preview_message = if raw.text.trim().is_empty() {
+        None
+    } else {
+        Some(format!("已识别：{}", preview_text(&raw.text, 28)))
+    };
+    if preview_message.is_some() && latency.first_visible_preview_ms.is_none() {
+        latency.first_visible_preview_ms = Some(elapsed_since(processing_started_at));
+    }
+    emit_capsule(
+        inner,
+        CapsuleState::Polishing,
+        0.0,
+        elapsed,
+        preview_message,
+        None,
+    );
+
+    let prefs = inner.prefs.get();
+    let base_pack = match inner
+        .style_packs
+        .get_or_default_active(&prefs.active_style_pack_id)
+    {
+        Ok(pack) => pack,
+        Err(error) => {
+            log::warn!(
+                "[coord] active style pack unavailable, falling back to builtin light: {error}"
+            );
+            crate::types::builtin_style_pack_for_mode(PolishMode::Light)
+        }
+    };
+    let translation_target = prefs.translation_target_language.trim().to_string();
+    let translation_active =
+        inner.translation_modifier_seen.load(Ordering::SeqCst) && !translation_target.is_empty();
+    let scene_route_started_at = std::time::Instant::now();
+    let scene_recognition_enabled = !translation_active
+        && prefs.scene_recognition.global_mode != crate::types::SceneRecognitionMode::Off;
+    let (enabled_style_packs, scene_recognition_route) = if scene_recognition_enabled {
+        let available_style_packs = match inner.style_packs.list() {
+            Ok(packs) => packs,
+            Err(error) => {
+                log::warn!("[scene-recognition] style pack list unavailable: {error}");
+                vec![base_pack.clone()]
+            }
+        };
+        let enabled_style_packs: Vec<crate::types::StylePack> = available_style_packs
+            .into_iter()
+            .filter(|pack| pack.enabled)
+            .collect();
+        let route = crate::scene_recognition::route_scene_recognition(
+            crate::scene_recognition::SceneRecognitionInput {
+                prefs: &prefs.scene_recognition,
+                base_style_pack_id: &base_pack.id,
+                raw_text: &raw.text,
+                front_app: front_app.as_deref(),
+                app_profile_id: Some(app_profile_id.as_str()),
+                enabled_packs: &enabled_style_packs,
+            },
+        );
+        (enabled_style_packs, route)
+    } else {
+        (Vec::new(), None)
+    };
+    latency.scene_route_ms = Some(elapsed_since(scene_route_started_at));
+    let pack = scene_recognition_route
+        .as_ref()
+        .filter(|route| route.applied)
+        .and_then(|route| {
+            enabled_style_packs
+                .iter()
+                .find(|pack| pack.id == route.selected_style_pack_id)
+                .cloned()
+        })
+        .unwrap_or_else(|| base_pack.clone());
+    if let Some(route) = scene_recognition_route.as_ref() {
+        log::info!(
+            "[scene-recognition] mode={:?} applied={} suggested={} base={} selected={} confidence={} reasons={:?}",
+            route.mode,
+            route.applied,
+            route.suggested,
+            route.base_style_pack_id,
+            route.selected_style_pack_id,
+            route.confidence,
+            route.reasons
+        );
+        emit_scene_recognition_notice(inner, route);
+    }
+    let mode = pack.base_mode;
+    let style_pack_snapshot = StylePackSessionSnapshot::from_pack(&pack);
+    let hotword_strs = enabled_phrases(inner);
+    let working_languages = prefs.working_languages.clone();
+    let chinese_script_preference = prefs.chinese_script_preference;
+    let output_language_preference = prefs.output_language_preference;
+    let llm_thinking_enabled = prefs.llm_thinking_enabled;
+    let expert_output_length_level = pack
+        .expert_profile
+        .as_ref()
+        .map(|profile| profile.output_length_level);
+    let (output_length_delta, output_length_override_level) =
+        super::take_output_length_hotkey_adjustment(inner, expert_output_length_level);
+    let expert_output_length_effective_level = expert_output_length_level.map(|level| {
+        output_length_override_level.unwrap_or_else(|| {
+            let adjusted = level as i16 + output_length_delta as i16;
+            adjusted.clamp(1, 7) as u8
+        })
+    });
+    let mut style_system_prompt = if pack.expert_profile.is_some() {
+        crate::types::style_pack_runtime_prompt_with_output_length_delta(&pack, output_length_delta)
+    } else {
+        if output_length_delta != 0 || output_length_override_level.is_some() {
+            log::info!(
+                "[style-pack] ignored output length hotkey for non-expert pack {}",
+                pack.id
+            );
+        }
+        crate::types::style_pack_runtime_prompt(&pack)
+    };
+    let raw_uses_llm = mode == PolishMode::Raw && super::raw_style_pack_uses_llm(&pack);
+    log::info!(
+        "[style-pack] runtime dispatch session_id={} active_pack={} kind={:?} mode={:?} raw_chars={} prompt_chars={} expert_output_length_level={:?} expert_output_length_effective_level={:?} output_length_delta={} output_length_override_level={:?} raw_uses_llm={} translation_active={} hotwords={} working_languages={:?}",
+        current_session_id,
+        pack.id,
+        pack.kind,
+        mode,
+        raw.text.chars().count(),
+        style_system_prompt.chars().count(),
+        expert_output_length_level,
+        expert_output_length_effective_level,
+        output_length_delta,
+        output_length_override_level,
+        raw_uses_llm,
+        translation_active,
+        hotword_strs.len(),
+        working_languages
+    );
+    // 对话感知 polish：拉最近 N 分钟的会话作为 LLM 上下文。仅在非翻译路径且非 Raw mode
+    // 才有意义（Raw 不走 LLM、翻译走单轮独立 prompt）。窗口=0 时 prior_turns 是空 Vec，
+    // polish 路径自动退化成单轮单消息——跟历史行为一致。
+    let polish_context_window_minutes = prefs.polish_context_window_minutes;
+    let use_polish_history = should_use_polish_history(
+        translation_active,
+        mode,
+        raw_uses_llm,
+        polish_context_window_minutes,
+        &pack,
+    );
+    let use_context_notes = should_use_context_notes(
+        translation_active,
+        mode,
+        raw_uses_llm,
+        polish_context_window_minutes,
+        &pack,
+    );
+    let mut history_context_count = 0usize;
+    let prior_turns: Vec<(String, String)> = if use_polish_history {
+        match inner
+            .history
+            .recent_within_minutes(polish_context_window_minutes)
+        {
+            Ok(sessions) => {
+                let turns = sessions
+                    .into_iter()
+                    // 只取实际成功润色过的会话作为上下文：失败的会话 final_text 是 raw 兜底，
+                    // 喂回 LLM 会让模型以为"上一轮我什么都没做"——没意义且占 token。
+                    .filter(|s| s.error_code.is_none() && !s.final_text.trim().is_empty())
+                    .map(|s| (s.raw_transcript, s.final_text))
+                    .collect::<Vec<_>>();
+                history_context_count = turns.len();
+                turns
+            }
+            Err(e) => {
+                log::warn!("[coord] fetch polish context failed: {e}; fall back to single-turn");
+                Vec::new()
+            }
+        }
+    } else if use_context_notes {
+        match inner
+            .history
+            .recent_within_minutes(polish_context_window_minutes)
+        {
+            Ok(sessions) => {
+                let notes = sessions
+                    .into_iter()
+                    .filter(|s| s.error_code.is_none())
+                    .filter_map(|s| context_note_for_prompt(&s.raw_transcript))
+                    .take(EXPERT_CONTEXT_MAX_TURNS)
+                    .collect::<Vec<_>>();
+                history_context_count = notes.len();
+                if !notes.is_empty() {
+                    let capsule = crate::types::ProjectContextCapsule::from_recent_notes(
+                        &notes,
+                        polish_context_window_minutes,
+                    );
+                    style_system_prompt =
+                        crate::types::append_project_context_capsule_to_style_prompt(
+                            &style_system_prompt,
+                            &capsule,
+                        );
+                    log::info!(
+                        "[style-pack] attached project context capsule active_pack={} notes={} truncated={} prompt_chars={}",
+                        pack.id,
+                        capsule.notes.len(),
+                        capsule.truncated,
+                        style_system_prompt.chars().count()
+                    );
+                }
+                Vec::new()
+            }
+            Err(e) => {
+                log::warn!("[coord] fetch polish context failed: {e}; fall back to single-turn");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    if should_use_style_memory(translation_active, mode) {
+        match inner.style_memory.get() {
+            Ok(profile) => {
+                if profile.enabled {
+                    let updated_prompt = append_style_memory_to_style_prompt(
+                        &style_system_prompt,
+                        &profile,
+                        front_app.as_deref(),
+                        &pack,
+                    );
+                    if updated_prompt.len() != style_system_prompt.len() {
+                        style_system_prompt = updated_prompt;
+                        log::info!(
+                            "[style-memory] attached confirmed preference summary active_pack={} prompt_chars={}",
+                            pack.id,
+                            style_system_prompt.chars().count()
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                log::warn!("[style-memory] read failed; skipping style memory: {e}");
+            }
+        }
+    }
+
+    let scene_route_applied = scene_recognition_route
+        .as_ref()
+        .map(|route| route.applied)
+        .unwrap_or(false);
+    let expert_pack = style_pack_is_expert_lane(&pack);
+    let stream_guard = decide_streaming_insert(
+        prefs.streaming_insert,
+        translation_active,
+        mode,
+        raw_uses_llm,
+        personal_term_correction_available,
+        &correction_rules,
+        scene_route_applied,
+        expert_pack,
+    );
+    let streaming_eligible = stream_guard.eligible;
+    let exact_correction_required =
+        personal_term_correction_available || has_enabled_correction_rules(&correction_rules);
+    latency.stream_guard_reason = Some(stream_guard.reason.to_string());
+    log::info!(
+        "[coord] polish dispatch: translation={translation_active} mode={mode:?} streaming_eligible={streaming_eligible} stream_guard={} exact_correction_required={exact_correction_required} expert_pack={expert_pack} scene_route_applied={scene_route_applied}",
+        stream_guard.reason
+    );
+
+    let (polished, polish_error, already_streamed, llm_first_token_ms) = if translation_active {
+        log::info!(
+            "[coord] translation mode → target=\u{300C}{}\u{300D} working={:?} front_app={:?}",
+            translation_target,
+            working_languages,
+            front_app
+        );
+        let (p, e) = translate_or_passthrough(
+            &raw,
+            &translation_target,
+            &working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            llm_thinking_enabled,
+            front_app.as_deref(),
+        )
+        .await;
+        (p, e, false, None)
+    } else if streaming_eligible {
+        run_streaming_polish(
+            inner,
+            &raw,
+            mode,
+            &hotword_strs,
+            &style_system_prompt,
+            &working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            llm_thinking_enabled,
+            front_app.as_deref(),
+            &prior_turns,
+            processing_started_at,
+        )
+        .await
+    } else {
+        let (p, e) = polish_or_passthrough(
+            &raw,
+            mode,
+            &hotword_strs,
+            &style_system_prompt,
+            &working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            llm_thinking_enabled,
+            front_app.as_deref(),
+            &prior_turns,
+        )
+        .await;
+        (p, e, false, None)
+    };
+    if let Some(ms) = llm_first_token_ms {
+        latency.llm_first_token_ms = Some(ms);
+    }
+    latency.llm_done_ms = Some(elapsed_since(processing_started_at));
+
+    let mut polished = polished;
+    if !already_streamed && personal_term_correction_available {
+        let (final_personal_text, final_personal_corrections) =
+            apply_personal_term_corrections_to_text(
+                &polished,
+                &vocab_entries,
+                front_app_name.as_deref(),
+                front_app_bundle_id.as_deref(),
+            );
+        if final_personal_text != polished {
+            log::info!(
+                "[coord] personal terms adjusted final text (matches={} chars {} → {})",
+                final_personal_corrections.len(),
+                polished.chars().count(),
+                final_personal_text.chars().count()
+            );
+            personal_term_correction_count += final_personal_corrections.len();
+            personal_term_corrections.extend(final_personal_corrections);
+            polished = final_personal_text;
+        }
+    }
+
+    let mut polished = finalize_polished_text(
+        polished,
+        translation_active,
+        raw_uses_llm,
+        mode,
+        &polish_error,
+        chinese_script_preference,
+        &correction_rules,
+        already_streamed,
+    );
+    let style_pack_format_validation = if !translation_active
+        && polish_error.is_none()
+        && pack.expert_profile.is_some()
+    {
+        let execution_plan = crate::types::style_pack_execution_plan(&pack, output_length_delta);
+        if !execution_plan.required_output_headings.is_empty() {
+            let mut validation =
+                crate::types::validate_style_pack_output_format(&execution_plan, &polished);
+            if !validation.passed {
+                if let Some((repaired, repaired_validation)) =
+                    crate::types::apply_style_pack_format_only_repair(
+                        &execution_plan,
+                        &polished,
+                        &validation,
+                    )
+                {
+                    log::warn!(
+                        "[style-pack] format-only repair applied active_pack={} validator={} repaired={:?}",
+                        pack.id,
+                        validation.validator_id,
+                        repaired_validation.repaired_headings
+                    );
+                    polished = repaired;
+                    validation = repaired_validation;
+                }
+            }
+            if validation.passed {
+                log::info!(
+                    "[style-pack] format validation passed active_pack={} validator={} headings={}",
+                    pack.id,
+                    validation.validator_id,
+                    validation.required_headings.len()
+                );
+            } else {
+                log::warn!(
+                    "[style-pack] format validation missing headings active_pack={} validator={} missing={:?}",
+                    pack.id,
+                    validation.validator_id,
+                    validation.missing_headings
+                );
+            }
+            Some(validation)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    // 原子化最后一次 cancel 检查 + 转 Inserting：
+    // 在同一 lock 内决定「丢弃」还是「进入 Inserting」。一旦设到 Inserting，
+    // cancel_session 就拒绝介入（Cmd+V 已发出，撤销不掉）。这是 audit HIGH #2 的修复，
+    // 之前 check 与 inserter.insert 之间有窗口期。
+    //
+    // 流式路径例外：`already_streamed = true` 表示字符已经一边流一边落到光标了，
+    // 撤销不掉。即使 cancel 旗在中途被立起来，也只能尊重「已经发生」的事实，进入
+    // Inserting 状态完成 history / vocab 等收尾工作。
+    let proceed_to_insert = {
+        let mut state = inner.state.lock();
+        if state.cancelled && !already_streamed {
+            state.phase = SessionPhase::Idle;
+            false
+        } else {
+            state.phase = SessionPhase::Inserting;
+            true
+        }
+    };
+    if !proceed_to_insert {
+        log::info!(
+            "[coord] cancel detected before insert — discarding output (chars={})",
+            polished.chars().count()
+        );
+        restore_prepared_windows_ime_session(inner, current_session_id);
+        return Ok(());
+    }
+
+    let focus_target = inner.state.lock().focus_target;
+    log::info!(
+        "[coord] restoring insertion focus target: {:?}",
+        focus_target
+    );
+    let focus_ready_for_paste = restore_focus_target_if_possible(focus_target);
+    log::info!("[coord] insertion focus ready: {focus_ready_for_paste}");
+    let prefs = inner.prefs.get();
+    let restore_clipboard = prefs.restore_clipboard_after_paste;
+    let allow_non_tsf_insertion_fallback = prefs.allow_non_tsf_insertion_fallback;
+    let paste_shortcut = prefs.paste_shortcut;
+    // 流式路径下，字符已经通过 Unicode keystroke 落到光标处，跳过 inserter.insert。
+    let status = if already_streamed {
+        log::info!(
+            "[coord] insertion skipped: {} chars already streamed via unicode_keystroke (polish_error={:?})",
+            polished.chars().count(),
+            polish_error
+        );
+        InsertStatus::Inserted
+    } else if focus_ready_for_paste {
+        #[cfg(target_os = "windows")]
+        {
+            let ime_target = capture_ime_submit_target();
+            insert_with_windows_ime_first(
+                inner,
+                current_session_id,
+                &polished,
+                restore_clipboard,
+                allow_non_tsf_insertion_fallback,
+                paste_shortcut,
+                ime_target,
+            )
+            .await
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            log::info!(
+                "[coord] insertion start: chars={} restore_clipboard={restore_clipboard}",
+                polished.chars().count()
+            );
+            inner
+                .inserter
+                .insert(&polished, restore_clipboard, paste_shortcut)
+        }
+    } else {
+        log::warn!(
+            "[coord] original insertion target is not foreground; copied output without paste"
+        );
+        if allow_non_tsf_insertion_fallback {
+            inner.inserter.copy_fallback(&polished)
+        } else {
+            InsertStatus::Failed
+        }
+    };
+    log::info!("[coord] insertion result: {status:?}");
+    restore_prepared_windows_ime_session(inner, current_session_id);
+    latency.insert_done_ms = Some(elapsed_since(processing_started_at));
+    let inserted_chars = polished.chars().count() as u32;
+
+    // 累计每条 enabled 词条在最终文本中的命中次数。
+    // 用 polished（最终插入的文本）扫描，与用户实际看到的输出一致。
+    let total_hits: u64 = match inner.vocab.record_hits(&polished) {
+        Ok(n) => n,
+        Err(e) => {
+            log::error!("[coord] record_hits failed: {e}");
+            0
+        }
+    };
+    // 词汇本页面在打开时通常需要立即看到 hits 增长，否则用户得手动切走再切回来才刷新。
+    // 命中数 > 0 时通知前端：Vocab 页面订阅 vocab:updated 即时 listVocab() 重新加载。
+    if total_hits > 0 {
+        if let Some(app) = inner.app.lock().clone() {
+            let _ = app.emit("vocab:updated", total_hits);
+        }
+    }
+
+    // polish 失败时在 history 里标记 polishFailed，让用户能在历史详情看到为什么这次输出
+    // 不是预期的 mode 风格。即使失败也不丢词 — final_text 仍是原文（保留"用户的话不丢"语义）。
+    let error_code = dictation_error_code(
+        status,
+        polish_error.is_some(),
+        focus_ready_for_paste,
+        allow_non_tsf_insertion_fallback,
+    )
+    .map(str::to_string);
+    let tsf_required_insert_failed = error_code.as_deref() == Some("windowsImeTsfRequired");
+
+    let history_session_id = Uuid::new_v4().to_string();
+    let history_created_at = Utc::now().to_rfc3339();
+    if status == InsertStatus::Inserted && latency.first_insert_ms.is_none() {
+        latency.first_insert_ms = latency.insert_done_ms;
+    }
+    latency.total_ms = Some(elapsed_since(processing_started_at));
+    let context_usage = ContextUsageSnapshot {
+        used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
+        used_selection: false,
+        used_clipboard: false,
+        used_history_context: history_context_count > 0,
+        used_personal_terms: personal_term_correction_count > 0,
+        used_style_pack: mode != PolishMode::Raw || raw_uses_llm,
+        used_scene_recognition: scene_recognition_route.is_some(),
+    };
+    let context_evidence = build_context_evidence(
+        history_context_count,
+        polish_context_window_minutes,
+        total_hits,
+        personal_term_correction_count,
+    );
+    let session = DictationSession {
+        id: history_session_id.clone(),
+        created_at: history_created_at.clone(),
+        raw_transcript: asr_raw_transcript,
+        final_text: polished.clone(),
+        mode,
+        app_bundle_id: front_app_bundle_id.clone(),
+        app_name: front_app_name.clone(),
+        window_title: None,
+        app_profile_id: Some(app_profile_id),
+        app_profile_label: Some(app_profile_label),
+        insert_status: status,
+        error_code: error_code.clone(),
+        duration_ms: Some(raw.duration_ms),
+        // 历史详情页的"X 个热词"显示：用本次实际命中次数（每个匹配实例算一次），
+        // 比"启用词条总数"更能反映本段口述命中了多少。u64 → u32 截断对单段听写足够。
+        dictionary_entry_count: Some(total_hits.min(u32::MAX as u64) as u32),
+        latency: Some(latency.clone()),
+        style_pack: Some(style_pack_snapshot.clone()),
+        style_pack_format_validation: style_pack_format_validation.clone(),
+        context_usage: context_usage.clone(),
+        context_evidence: context_evidence.clone(),
+        scene_recognition_route: scene_recognition_route.clone(),
+        personal_term_correction_count,
+        personal_term_corrections,
+    };
+    if let Err(e) = inner
+        .history
+        .append_with_retention(session, inner.prefs.get().history_retention_days)
+    {
+        log::error!("[coord] history append failed: {e}");
+    }
+    emit_result_card(
+        inner,
+        DictationResultCardPayload {
+            session_id: history_session_id,
+            created_at: history_created_at,
+            final_text_preview: preview_text(&polished, 120),
+            style_pack: Some(style_pack_snapshot),
+            style_pack_format_validation,
+            app_name: front_app_name.clone(),
+            app_bundle_id: front_app_bundle_id.clone(),
+            insert_status: status,
+            error_code: error_code.clone(),
+            latency: Some(latency.clone()),
+            personal_term_correction_count,
+            context_usage,
+            context_evidence,
+            scene_recognition_route,
+        },
+    );
+    let done_message = if tsf_required_insert_failed {
+        Some("TSF 未上屏，已禁止非 TSF 兜底".to_string())
+    } else if polish_error.is_some() {
+        // polish 失败优先告知用户，即使 insert 成功也要让用户知道这版是原文
+        Some("润色失败，已插入原文".to_string())
+    } else {
+        match status {
+            InsertStatus::Inserted if personal_term_correction_count > 0 => Some(format!(
+                "按你的常用说法修正 {personal_term_correction_count} 处"
+            )),
+            InsertStatus::Inserted => None,
+            InsertStatus::PasteSent => Some("已尝试粘贴".to_string()),
+            InsertStatus::CopiedFallback => Some(if cfg!(target_os = "windows") {
+                "已复制，请 Ctrl+V".to_string()
+            } else {
+                "已复制，请粘贴".to_string()
+            }),
+            InsertStatus::Failed => Some("插入失败".to_string()),
+        }
+    };
+
+    emit_capsule(
+        inner,
+        CapsuleState::Done,
+        0.0,
+        elapsed,
+        done_message,
+        Some(inserted_chars),
+    );
+
+    {
+        let mut state = inner.state.lock();
+        state.phase = SessionPhase::Idle;
+        state.focus_target = None;
+    }
+    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+
+    Ok(())
+}
+
+fn elapsed_since(start: std::time::Instant) -> u64 {
+    start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+pub(super) fn split_front_app_label(front_app: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(label) = front_app.map(str::trim).filter(|label| !label.is_empty()) else {
+        return (None, None);
+    };
+    if let Some((name, bundle_with_suffix)) = label.rsplit_once(" (") {
+        if let Some(bundle_id) = bundle_with_suffix.strip_suffix(')') {
+            let app_name = name.trim();
+            let bundle_id = bundle_id.trim();
+            return (
+                (!app_name.is_empty()).then(|| app_name.to_string()),
+                (!bundle_id.is_empty()).then(|| bundle_id.to_string()),
+            );
+        }
+    }
+    (Some(label.to_string()), None)
+}
+
+pub(super) fn dictation_error_code(
+    status: InsertStatus,
+    polish_failed: bool,
+    focus_ready_for_paste: bool,
+    allow_non_tsf_insertion_fallback: bool,
+) -> Option<&'static str> {
+    if !focus_ready_for_paste && status == InsertStatus::Failed {
+        Some("focusRestoreFailed")
+    } else if cfg!(target_os = "windows")
+        && focus_ready_for_paste
+        && !allow_non_tsf_insertion_fallback
+        && status == InsertStatus::Failed
+    {
+        Some("windowsImeTsfRequired")
+    } else if polish_failed {
+        Some("polishFailed")
+    } else {
+        None
+    }
+}
+
+pub(super) fn cancel_session(inner: &Arc<Inner>) {
+    inner
+        .translation_hotkey_session_active
+        .store(false, Ordering::SeqCst);
+    let Some(decision) = ({
+        let mut state = inner.state.lock();
+        let phase = state.phase;
+        let decision = begin_cancel_session_state(&mut state);
+        if phase == SessionPhase::Inserting {
+            log::info!("[coord] cancel ignored — already in Inserting phase, can't undo paste");
+        }
+        decision
+    }) else {
+        return;
+    };
+
+    stop_recorder_for_session(inner, decision.session_id);
+    cancel_asr_for_session(inner, decision.session_id);
+    restore_prepared_windows_ime_session(inner, decision.session_id);
+    // Processing 阶段保持 phase=Processing 让 end_session 自己走完检查 + 收尾；
+    // 其他阶段直接转 Idle。
+    if decision.phase != SessionPhase::Processing {
+        let mut state = inner.state.lock();
+        finish_cancel_session_state(&mut state, decision);
+    }
+    emit_capsule(inner, CapsuleState::Cancelled, 0.0, 0, None, None);
+    log::info!("[coord] session cancelled (was {:?})", decision.phase);
+    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+}
+
+fn append_typed_prefix(target: &mut String, delta: &str, typed_chars: usize) -> usize {
+    let mut end = 0;
+    let mut appended = 0;
+    for (idx, ch) in delta.char_indices().take(typed_chars) {
+        end = idx + ch.len_utf8();
+        appended += 1;
+    }
+    target.push_str(&delta[..end]);
+    appended
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        append_style_memory_to_style_prompt, append_typed_prefix,
+        apply_personal_term_corrections_to_text, decide_streaming_insert, finalize_polished_text,
+        live_transcript_preview, should_check_snippets_after_dictation, should_use_context_notes,
+        should_use_polish_history, should_use_streaming_insert, should_use_style_memory,
+    };
+    use crate::types::{
+        append_project_context_capsule_to_style_prompt, builtin_style_pack_for_mode,
+        builtin_style_packs, ChineseScriptPreference, CorrectionRule, DictionaryEntry, PolishMode,
+        ProjectContextCapsule, StyleMemoryProfile, StyleMemoryScopedSummary, StylePack,
+        TermPriority,
+    };
+
+    fn correction_rule(pattern: &str, replacement: &str) -> CorrectionRule {
+        CorrectionRule {
+            id: "test".into(),
+            pattern: pattern.into(),
+            replacement: replacement.into(),
+            enabled: true,
+            created_at: String::new(),
+        }
+    }
+
+    fn dictionary_entry(phrase: &str, wrong_transcripts: Vec<&str>) -> DictionaryEntry {
+        DictionaryEntry {
+            id: phrase.into(),
+            phrase: phrase.into(),
+            note: None,
+            enabled: true,
+            hits: 0,
+            created_at: String::new(),
+            pronunciation_aliases: Vec::new(),
+            wrong_transcripts: wrong_transcripts
+                .into_iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
+            app_matchers: Vec::new(),
+            priority: TermPriority::Normal,
+        }
+    }
+
+    #[test]
+    fn final_text_personal_terms_correct_llm_output() {
+        let entries = vec![dictionary_entry("Claude", vec!["Cloud"])];
+
+        let (text, corrections) =
+            apply_personal_term_corrections_to_text("Open Cloud", &entries, None, None);
+
+        assert_eq!(text, "Open Claude");
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(corrections[0].from, "Cloud");
+        assert_eq!(corrections[0].to, "Claude");
+    }
+
+    #[test]
+    fn live_transcript_preview_applies_repeated_personal_terms_case_insensitively() {
+        let entries = vec![dictionary_entry("Claude", vec!["Cloud"])];
+
+        let (text, correction_count) = live_transcript_preview(
+            "我说的是 cloud code, the cloud code",
+            &entries,
+            Some("ChatGPT (com.openai.codex)"),
+        );
+
+        assert_eq!(text, "我说的是 Claude code, the Claude code");
+        assert_eq!(correction_count, 2);
+    }
+
+    #[test]
+    fn streamed_output_skips_postprocessing_mutations() {
+        let rules = vec![correction_rule("Open AI", "OpenAI")];
+
+        let result = finalize_polished_text(
+            "Open AI".into(),
+            false,
+            false,
+            PolishMode::Raw,
+            &None,
+            ChineseScriptPreference::Auto,
+            &rules,
+            true,
+        );
+
+        assert_eq!(result, "Open AI");
+    }
+
+    #[test]
+    fn streaming_insert_is_allowed_when_no_exact_local_correction_is_needed() {
+        let result =
+            should_use_streaming_insert(true, false, PolishMode::Structured, false, false, &[]);
+
+        assert!(result);
+    }
+
+    #[test]
+    fn streaming_insert_is_disabled_when_personal_terms_can_apply() {
+        let result =
+            should_use_streaming_insert(true, false, PolishMode::Structured, false, true, &[]);
+
+        assert!(!result);
+    }
+
+    #[test]
+    fn streaming_insert_is_disabled_when_correction_rules_are_enabled() {
+        let rules = vec![correction_rule("Open AI", "OpenAI")];
+
+        let result =
+            should_use_streaming_insert(true, false, PolishMode::Structured, false, false, &rules);
+
+        assert!(!result);
+    }
+
+    #[test]
+    fn streaming_guard_records_scene_route_and_expert_reasons() {
+        let scene = decide_streaming_insert(
+            true,
+            false,
+            PolishMode::Structured,
+            false,
+            false,
+            &[],
+            true,
+            false,
+        );
+        assert!(!scene.eligible);
+        assert_eq!(scene.reason, "scene-route-applied");
+
+        let expert = decide_streaming_insert(
+            true,
+            false,
+            PolishMode::Structured,
+            false,
+            false,
+            &[],
+            false,
+            true,
+        );
+        assert!(!expert.eligible);
+        assert_eq!(expert.reason, "expert-pack");
+    }
+
+    #[test]
+    fn raw_llm_output_still_applies_script_preference() {
+        let result = finalize_polished_text(
+            "繁體".into(),
+            false,
+            true,
+            PolishMode::Raw,
+            &None,
+            ChineseScriptPreference::Simplified,
+            &[],
+            false,
+        );
+
+        assert_eq!(result, "繁体");
+    }
+
+    #[test]
+    fn non_streamed_output_still_applies_correction_rules() {
+        let rules = vec![correction_rule("Open AI", "OpenAI")];
+
+        let result = finalize_polished_text(
+            "Open AI".into(),
+            false,
+            false,
+            PolishMode::Raw,
+            &None,
+            ChineseScriptPreference::Auto,
+            &rules,
+            false,
+        );
+
+        assert_eq!(result, "OpenAI");
+    }
+
+    #[test]
+    fn append_typed_prefix_keeps_unicode_char_boundaries() {
+        let mut typed = String::from("前");
+
+        let appended = append_typed_prefix(&mut typed, "a你🙂b", 3);
+
+        assert_eq!(appended, 3);
+        assert_eq!(typed, "前a你🙂");
+    }
+
+    #[test]
+    fn append_typed_prefix_caps_at_delta_length() {
+        let mut typed = String::new();
+
+        let appended = append_typed_prefix(&mut typed, "好", 10);
+
+        assert_eq!(appended, 1);
+        assert_eq!(typed, "好");
+    }
+
+    #[test]
+    fn expert_style_pack_does_not_inherit_polish_history() {
+        let pack = builtin_style_packs()
+            .into_iter()
+            .find(|pack| pack.id == "builtin.expert.coding_agent")
+            .expect("coding expert pack");
+
+        assert!(!should_use_polish_history(
+            false,
+            PolishMode::Structured,
+            false,
+            5,
+            &pack,
+        ));
+        assert!(should_use_context_notes(
+            false,
+            PolishMode::Structured,
+            false,
+            5,
+            &pack,
+        ));
+    }
+
+    #[test]
+    fn custom_agent_brief_pack_does_not_inherit_polish_history() {
+        let pack = StylePack {
+            id: "custom.agent_brief".into(),
+            name: "Agent Brief".into(),
+            base_mode: PolishMode::Structured,
+            tags: vec!["Agent Brief".into()],
+            ..Default::default()
+        };
+
+        assert!(!should_use_polish_history(
+            false,
+            PolishMode::Structured,
+            false,
+            5,
+            &pack,
+        ));
+        assert!(should_use_context_notes(
+            false,
+            PolishMode::Structured,
+            false,
+            5,
+            &pack,
+        ));
+    }
+
+    #[test]
+    fn normal_structured_pack_can_use_polish_history() {
+        let pack = builtin_style_pack_for_mode(PolishMode::Structured);
+
+        assert!(should_use_polish_history(
+            false,
+            PolishMode::Structured,
+            false,
+            5,
+            &pack,
+        ));
+        assert!(!should_use_context_notes(
+            false,
+            PolishMode::Structured,
+            false,
+            5,
+            &pack,
+        ));
+    }
+
+    #[test]
+    fn raw_default_pack_does_not_use_polish_history() {
+        let pack = builtin_style_pack_for_mode(PolishMode::Raw);
+
+        assert!(!should_use_polish_history(
+            false,
+            PolishMode::Raw,
+            false,
+            5,
+            &pack,
+        ));
+    }
+
+    #[test]
+    fn style_memory_skips_raw_and_translation_paths() {
+        assert!(!should_use_style_memory(true, PolishMode::Structured));
+        assert!(!should_use_style_memory(false, PolishMode::Raw));
+        assert!(should_use_style_memory(false, PolishMode::Structured));
+    }
+
+    #[test]
+    fn snippets_after_dictation_require_user_switch_and_skip_translation() {
+        assert!(!should_check_snippets_after_dictation(
+            false,
+            false,
+            PolishMode::Structured,
+        ));
+        assert!(!should_check_snippets_after_dictation(
+            true,
+            true,
+            PolishMode::Structured,
+        ));
+        assert!(should_check_snippets_after_dictation(
+            true,
+            false,
+            PolishMode::Raw,
+        ));
+        assert!(should_check_snippets_after_dictation(
+            true,
+            false,
+            PolishMode::Structured,
+        ));
+    }
+
+    #[test]
+    fn expert_context_notes_are_background_not_format_examples() {
+        let capsule = ProjectContextCapsule::from_recent_notes(
+            &[
+                "我刚才测试正式表达，看起来只是普通句子整理。".into(),
+                "我希望编程语料能变成规范任务说明。".into(),
+            ],
+            0,
+        );
+        let prompt = append_project_context_capsule_to_style_prompt(
+            "# 任务（编程 Agent Brief）\n固定使用以下标题。",
+            &capsule,
+        );
+
+        assert!(prompt.contains("ProjectContextCapsule"));
+        assert!(prompt.contains("不是输出格式示例"));
+        assert!(prompt.contains("输出合同、标题结构和格式要求拥有最高优先级"));
+        assert!(prompt.contains("我希望编程语料能变成规范任务说明"));
+    }
+
+    #[test]
+    fn style_memory_prompt_is_confirmed_preference_not_fact_source() {
+        let pack = StylePack {
+            id: "builtin.expert.coding_agent".into(),
+            name: "编程 Agent Brief".into(),
+            tags: vec!["Agent Brief".into()],
+            ..Default::default()
+        };
+        let profile = StyleMemoryProfile {
+            enabled: true,
+            global_summary: "偏好把口述整理成可执行 brief，保留目标、边界和验收。".into(),
+            app_summaries: vec![StyleMemoryScopedSummary {
+                id: "Cursor".into(),
+                label: "Cursor".into(),
+                summary: "在 Cursor 中优先输出工程推进口吻。".into(),
+            }],
+            style_pack_summaries: vec![StyleMemoryScopedSummary {
+                id: "builtin.expert.coding_agent".into(),
+                label: "编程 Agent Brief".into(),
+                summary: "需要补齐测试方式和 Done When。".into(),
+            }],
+            blocked_expressions: vec!["以下是".into()],
+            ..StyleMemoryProfile::default()
+        };
+
+        let prompt = append_style_memory_to_style_prompt(
+            "# 任务（编程 Agent Brief）\n固定使用以下标题。",
+            &profile,
+            Some("Cursor (com.todesktop.codex)"),
+            &pack,
+        );
+
+        assert!(prompt.contains("用户确认保存，当前生效 4 条"));
+        assert!(prompt.contains("不是事实来源"));
+        assert!(prompt.contains("不得覆盖本次用户输入、专家包输出合同"));
+        assert!(prompt.contains("偏好把口述整理成可执行 brief"));
+        assert!(prompt.contains("在 Cursor 中优先输出工程推进口吻"));
+        assert!(prompt.contains("需要补齐测试方式和 Done When"));
+        assert!(prompt.contains("尽量避免这些表达：以下是"));
+    }
+}

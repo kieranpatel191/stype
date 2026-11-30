@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stype — Variant B · Precision Console</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;450;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+/* ============ tokens ============ */
+:root{
+  --bg:       #131316;   /* board canvas */
+  --surface0: #18181b;   /* window base */
+  --surface1: #1c1c1f;   /* raised */
+  --surface2: #202024;   /* hover / inset */
+  --line:     #29292e;   /* hairline */
+  --line-soft:#232327;
+  --line-hi:  #35353b;
+  --txt:      #e4e4e7;   /* zinc-200 */
+  --txt-2:    #a1a1aa;   /* zinc-400 */
+  --txt-3:    #6b6b74;   /* zinc-500ish */
+  --txt-4:    #4b4b53;
+  --accent:   #2563eb;   /* brand electric blue — fill */
+  --accent-t: #6d9eff;   /* accent as text on dark (contrast-lifted) */
+  --accent-dim: rgba(37,99,235,.14);
+  --ok:       #34d399;
+  --warn:     #fbbf24;
+  --mono: 'IBM Plex Mono','SF Mono',ui-monospace,Menlo,monospace;
+  --sans: 'IBM Plex Sans',-apple-system,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box;}
+html{background:var(--bg);}
+body{
+  font-family:var(--sans);
+  font-size:13px; line-height:1.55;
+  color:var(--txt);
+  background:var(--bg);
+  -webkit-font-smoothing:antialiased;
+}
+.board{width:1600px;margin:0 auto;padding:0 0 96px;}
+
+/* ============ shared primitives ============ */
+.sec-label{
+  font-family:var(--mono);
+  font-size:10px; font-weight:500;
+  letter-spacing:.14em; text-transform:uppercase;
+  color:var(--txt-3);
+}
+.hairline-x{height:1px;background:var(--line-soft);}
+
+kbd{
+  display:inline-flex; align-items:center; justify-content:center;
+  font-family:var(--mono); font-size:10.5px; font-weight:500;
+  letter-spacing:.02em;
+  color:#c9c9cf;
+  min-width:20px; height:20px; padding:0 6px;
+  background:linear-gradient(180deg,#232327 0%,#1c1c20 100%);
+  border:1px solid var(--line-hi);
+  border-bottom-color:#2b2b30;
+  border-radius:4px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05), 0 1px 0 rgba(0,0,0,.5);
+  white-space:nowrap;
+}
+kbd.acc{
+  color:#dbe7ff;
+  background:linear-gradient(180deg,rgba(37,99,235,.32) 0%,rgba(37,99,235,.18) 100%);
+  border-color:rgba(96,142,255,.45);
+  border-bottom-color:rgba(96,142,255,.28);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 1px 0 rgba(0,0,0,.5);
+}
+kbd.lg{height:22px;font-size:11px;padding:0 8px;}
+.kbd-seq{display:inline-flex;gap:3px;align-items:center;}
+.kbd-seq .plus{color:var(--txt-4);font-family:var(--mono);font-size:10px;}
+
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none;}
+.dot.ok{background:var(--ok);box-shadow:0 0 6px rgba(52,211,153,.5);}
+.dot.acc{background:var(--accent-t);}
+
+svg.ic{flex:none;display:block;}
+
+/* ============ board header ============ */
+.board-head{
+  padding:72px 64px 56px;
+  border-bottom:1px solid var(--line-soft);
+}
+.bh-meta{display:flex;align-items:center;gap:16px;margin-bottom:28px;}
+.bh-meta .tag{
+  font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--accent-t);
+  border:1px solid rgba(96,142,255,.3);
+  padding:4px 10px;border-radius:3px;
+}
+.bh-meta .prod{font-family:var(--mono);font-size:11px;color:var(--txt-3);letter-spacing:.06em;}
+.board-head h1{
+  font-size:64px; line-height:1.02; font-weight:600;
+  letter-spacing:-0.025em; color:var(--txt);
+}
+.board-head h1 .thin{color:var(--txt-3);font-weight:450;}
+.bh-sub{margin-top:18px;max-width:760px;color:var(--txt-2);font-size:13px;}
+.bh-sub strong{color:var(--txt);font-weight:600;}
+
+.bh-specrow{display:flex;gap:56px;margin-top:44px;align-items:flex-start;}
+.spec-block .sec-label{display:block;margin-bottom:12px;}
+.swatches{display:flex;}
+.swatch{width:104px;}
+.swatch .chip{height:44px;border:1px solid var(--line);border-right:none;}
+.swatch:last-child .chip{border-right:1px solid var(--line);}
+.swatch .hx{font-family:var(--mono);font-size:10px;color:var(--txt-3);margin-top:7px;letter-spacing:.03em;}
+.swatch .nm{font-size:10px;color:var(--txt-4);}
+.type-samples{display:flex;flex-direction:column;gap:8px;}
+.ts-row{display:flex;align-items:baseline;gap:14px;}
+.ts-row .ts-l{font-family:var(--mono);font-size:10px;color:var(--txt-4);width:118px;letter-spacing:.05em;}
+.ts-sans{font-size:17px;font-weight:500;letter-spacing:-0.01em;}
+.ts-mono{font-family:var(--mono);font-size:13px;color:var(--txt-2);}
+.ts-cn{font-size:12.5px;color:var(--txt-2);}
+
+/* ============ section scaffolding ============ */
+.section{padding:64px 64px 0;}
+.sec-head{display:flex;align-items:baseline;gap:16px;margin-bottom:8px;}
+.sec-head .idx{font-family:var(--mono);font-size:11px;color:var(--accent-t);}
+.sec-head h2{font-size:15px;font-weight:600;letter-spacing:-0.01em;}
+.sec-desc{color:var(--txt-3);font-size:12px;margin-bottom:28px;max-width:720px;}
+
+/* ============ 1. menubar scene + tray ============ */
+.scene-menubar{
+  position:relative;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:
+    radial-gradient(1200px 500px at 70% -10%, #1d1d22 0%, #141417 55%, #101013 100%);
+  height:640px; overflow:hidden;
+}
+.macbar{
+  height:30px;
+  display:flex;align-items:center;
+  padding:0 16px;
+  background:rgba(28,28,32,.92);
+  border-bottom:1px solid rgba(255,255,255,.06);
+  font-size:12px;color:var(--txt-2);
+}
+.macbar .apple{width:13px;height:13px;color:var(--txt-2);}
+.macbar .mb-l{display:flex;align-items:center;gap:18px;}
+.macbar .mb-l .app{font-weight:600;color:var(--txt);}
+.macbar .mb-r{margin-left:auto;display:flex;align-items:center;gap:16px;}
+.macbar .mb-r .clock{font-variant-numeric:tabular-nums;}
+.mb-stype{
+  display:flex;align-items:center;gap:6px;
+  background:rgba(255,255,255,.10);
+  border-radius:4px;padding:2px 8px;height:22px;
+  color:var(--txt);
+}
+.mb-stype .wave{display:flex;align-items:center;gap:1.5px;height:12px;}
+.mb-stype .wave i{width:2px;background:var(--accent-t);border-radius:1px;display:block;}
+.mb-stype .wave i:nth-child(1){height:5px}
+.mb-stype .wave i:nth-child(2){height:10px}
+.mb-stype .wave i:nth-child(3){height:7px}
+.mb-stype .wave i:nth-child(4){height:11px}
+.mb-stype .wave i:nth-child(5){height:4px}
+
+/* tray panel */
+.tray{
+  position:absolute;top:38px;right:96px;
+  width:340px;
+  background:var(--surface0);
+  border:1px solid var(--line);
+  border-radius:9px;
+  box-shadow:0 18px 50px -18px rgba(0,0,0,.65);
+  overflow:hidden;
+}
+.tray-arrow{
+  position:absolute;top:32px;right:206px;
+  width:12px;height:12px;transform:rotate(45deg);
+  background:var(--surface0);
+  border-left:1px solid var(--line);border-top:1px solid var(--line);
+}
+.tray .t-status{
+  display:flex;align-items:center;gap:9px;
+  padding:13px 14px 12px;
+}
+.tray .t-status .st-main{font-size:12.5px;font-weight:600;color:var(--txt);}
+.tray .t-status .st-sub{font-size:11px;color:var(--txt-3);margin-top:1px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;}
+.tray .t-group{padding:10px 14px 12px;}
+.tray .t-group + .t-group{border-top:1px solid var(--line-soft);}
+.tray .g-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;}
+
+.radio-row{
+  display:flex;align-items:center;gap:8px;
+  padding:5px 8px;margin:0 -8px;
+  border-radius:5px;font-size:12.5px;color:var(--txt-2);
+}
+.radio-row:hover{background:var(--surface2);}
+.radio-row .rdo{
+  width:13px;height:13px;border-radius:50%;flex:none;
+  border:1.5px solid var(--txt-4);
+}
+.radio-row.sel{color:var(--txt);}
+.radio-row.sel .rdo{
+  border-color:var(--accent);
+  background:radial-gradient(circle at center, var(--accent-t) 0 3px, transparent 3.5px);
+}
+.radio-row .r-kbd{margin-left:auto;}
+
+.pack-row{
+  display:flex;align-items:center;gap:9px;
+  padding:5px 8px;margin:0 -8px;
+  border-radius:5px;font-size:12.5px;color:var(--txt-2);
+}
+.pack-row:hover{background:var(--surface2);}
+.pack-row .pk-ic{color:var(--txt-3);}
+.pack-row.on{color:var(--txt);}
+.pack-row.on .pk-ic{color:var(--accent-t);}
+.pack-row .pk-state{
+  margin-left:auto;font-family:var(--mono);font-size:9.5px;
+  letter-spacing:.1em;color:var(--txt-4);text-transform:uppercase;
+}
+.pack-row.on .pk-state{color:var(--accent-t);}
+
+.seg3{
+  display:grid;grid-template-columns:1fr 1fr 1fr;
+  background:var(--surface1);
+  border:1px solid var(--line);
+  border-radius:6px;padding:2px;gap:2px;
+}
+.seg3 .sg{
+  text-align:center;font-size:11.5px;color:var(--txt-3);
+  padding:4px 0;border-radius:4px;
+}
+.seg3 .sg.sel{
+  background:var(--surface2);
+  color:var(--txt);
+  border:1px solid var(--line-hi);
+  padding:3px 0;
+  font-weight:500;
+}
+.mic-row{
+  display:flex;align-items:center;gap:9px;
+  font-size:12.5px;color:var(--txt-2);
+}
+.mic-row .mic-val{margin-left:auto;color:var(--txt-3);font-size:11.5px;display:flex;align-items:center;gap:5px;}
+
+.tray .t-foot{
+  display:flex;align-items:center;
+  border-top:1px solid var(--line-soft);
+  background:var(--surface1);
+  padding:8px 14px;
+  font-size:11.5px;color:var(--txt-2);
+}
+.tray .t-foot .f-item{display:flex;align-items:center;gap:6px;}
+.tray .t-foot .f-item:hover{color:var(--txt);}
+.tray .t-foot .f-sep{color:var(--txt-4);margin:0 10px;}
+.tray .t-foot .f-quit{margin-left:auto;color:var(--txt-3);}
+
+/* scene annotation */
+.scene-note{
+  position:absolute;left:64px;bottom:56px;max-width:420px;
+}
+.scene-note .en{
+  font-size:44px;line-height:1.05;font-weight:600;letter-spacing:-0.02em;
+  color:var(--txt);
+}
+.scene-note .en .mu{color:var(--txt-4);}
+.scene-note .cn{margin-top:14px;font-size:12px;color:var(--txt-3);max-width:360px;}
+.scene-note .hint{margin-top:18px;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--txt-2);}
+
+/* ============ 2. settings modal scene ============ */
+.scene-settings{
+  position:relative;
+  border:1px solid var(--line);
+  border-radius:10px;
+  height:720px;
+  background:#101013;
+  overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+}
+.scene-settings .dim{
+  position:absolute;inset:0;
+  background:
+    radial-gradient(900px 400px at 30% 0%, rgba(37,99,235,.05), transparent 60%),
+    rgba(9,9,11,.6);
+}
+.ghost-window{
+  position:absolute;top:44px;left:50%;transform:translateX(-50%);
+  width:1180px;height:660px;border-radius:10px;
+  border:1px solid rgba(255,255,255,.05);
+  background:rgba(24,24,27,.5);
+}
+.modal{
+  position:relative;
+  width:860px;height:600px;
+  background:var(--surface0);
+  border:1px solid var(--line-hi);
+  border-radius:10px;
+  box-shadow:0 32px 80px -24px rgba(0,0,0,.8);
+  display:flex;overflow:hidden;
+}
+.modal .m-nav{
+  width:196px;flex:none;
+  background:var(--surface1);
+  border-right:1px solid var(--line-soft);
+  padding:14px 8px;
+  display:flex;flex-direction:column;
+}
+.m-nav .mn-title{
+  display:flex;align-items:center;gap:8px;
+  padding:2px 10px 12px;
+}
+.m-nav .mn-title .logo{
+  width:18px;height:18px;border-radius:4px;flex:none;
+  background:var(--accent);
+  display:flex;align-items:center;justify-content:center;
+}
+.m-nav .mn-title span{font-size:12.5px;font-weight:600;}
+.m-nav .mn-item{
+  display:flex;align-items:center;gap:9px;
+  padding:6px 10px;border-radius:5px;
+  font-size:12.5px;color:var(--txt-2);
+}
+.m-nav .mn-item svg{color:var(--txt-3);}
+.m-nav .mn-item:hover{background:var(--surface2);color:var(--txt);}
+.m-nav .mn-item.sel{
+  background:var(--accent-dim);
+  color:var(--txt);
+  box-shadow:inset 0 0 0 1px rgba(96,142,255,.22);
+}
+.m-nav .mn-item.sel svg{color:var(--accent-t);}
+.m-nav .mn-div{height:1px;background:var(--line-soft);margin:10px 10px;}
+.m-nav .mn-esc{
+  margin-top:auto;padding:8px 10px 2px;
+  display:flex;align-items:center;gap:7px;
+  font-size:11px;color:var(--txt-4);
+}
+
+.modal .m-body{flex:1;display:flex;flex-direction:column;min-width:0;}
+.m-body .mb-head{
+  padding:18px 24px 14px;
+  border-bottom:1px solid var(--line-soft);
+  display:flex;align-items:baseline;gap:12px;
+}
+.m-body .mb-head h3{font-size:14px;font-weight:600;}
+.m-body .mb-head .sub{font-size:11.5px;color:var(--txt-3);}
+.m-body .mb-scroll{flex:1;padding:6px 24px 0;overflow:hidden;}
+
+.hk-row{
+  display:flex;align-items:center;gap:16px;
+  padding:14px 2px;
+  border-bottom:1px solid var(--line-soft);
+}
+.hk-row:last-child{border-bottom:none;}
+.hk-row .hk-txt{min-width:0;}
+.hk-row .hk-name{font-size:13px;font-weight:500;color:var(--txt);}
+.hk-row .hk-desc{font-size:11.5px;color:var(--txt-3);margin-top:2px;}
+.hk-rec{
+  margin-left:auto;flex:none;
+  display:flex;align-items:center;gap:8px;
+  background:var(--surface1);
+  border:1px solid var(--line);
+  border-radius:6px;
+  height:32px;padding:0 6px 0 8px;
+}
+.hk-rec:hover{border-color:var(--line-hi);}
+.hk-rec .rec-btn{
+  font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--txt-4);
+  border-left:1px solid var(--line-soft);
+  padding:0 4px 0 9px;height:16px;display:flex;align-items:center;
+}
+.hk-rec:hover .rec-btn{color:var(--accent-t);}
+.hk-rec.rec-live{border-color:rgba(96,142,255,.5);box-shadow:0 0 0 3px rgba(37,99,235,.12);}
+.hk-rec.rec-live .rec-btn{color:var(--accent-t);}
+
+.m-body .mb-foot{
+  border-top:1px solid var(--line-soft);
+  background:var(--surface1);
+  padding:10px 24px;
+  display:flex;align-items:center;gap:8px;
+  font-size:11px;color:var(--txt-3);
+}
+.m-body .mb-foot .spacer{flex:1;}
+.btn{
+  font-size:12px;font-weight:500;
+  border-radius:5px;padding:5px 12px;
+  border:1px solid var(--line-hi);
+  color:var(--txt-2);background:var(--surface2);
+}
+.btn.pri{
+  background:var(--accent);color:#fff;border-color:#3671ee;
+}
+
+/* ============ 3. main window ============ */
+.scene-main{
+  position:relative;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:#101013;
+  padding:56px 0;
+  display:flex;justify-content:center;
+}
+.mainwin{
+  width:1240px;height:800px;
+  background:var(--surface0);
+  border:1px solid var(--line-hi);
+  border-radius:11px;
+  box-shadow:0 32px 90px -30px rgba(0,0,0,.8);
+  display:flex;overflow:hidden;
+}
+.mw-side{
+  width:216px;flex:none;
+  background:var(--surface1);
+  border-right:1px solid var(--line-soft);
+  display:flex;flex-direction:column;
+  padding:0 10px 14px;
+}
+.mw-side .traffic{
+  display:flex;gap:8px;padding:18px 8px 20px;
+}
+.traffic i{width:12px;height:12px;border-radius:50%;display:block;}
+.traffic i.r{background:#ff5f57;}
+.traffic i.y{background:#febc2e;}
+.traffic i.g{background:#28c840;}
+.mw-side .side-brand{
+  display:flex;align-items:center;gap:8px;
+  padding:0 8px 14px;
+}
+.side-brand .logo{
+  width:20px;height:20px;border-radius:5px;background:var(--accent);
+  display:flex;align-items:center;justify-content:center;flex:none;
+}
+.side-brand .nm{font-size:13px;font-weight:600;}
+.side-brand .ver{font-family:var(--mono);font-size:9.5px;color:var(--txt-4);margin-left:auto;}
+.nav-item{
+  display:flex;align-items:center;gap:10px;
+  padding:6px 10px;border-radius:5px;
+  font-size:12.5px;color:var(--txt-2);
+  margin-bottom:1px;
+}
+.nav-item svg{color:var(--txt-3);}
+.nav-item:hover{background:var(--surface2);color:var(--txt);}
+.nav-item.sel{
+  background:var(--accent-dim);color:var(--txt);font-weight:500;
+  box-shadow:inset 0 0 0 1px rgba(96,142,255,.22);
+}
+.nav-item.sel svg{color:var(--accent-t);}
+.nav-item .n-kbd{margin-left:auto;opacity:.75;}
+.mw-side .side-foot{
+  margin-top:auto;padding:12px 10px 0;
+  border-top:1px solid var(--line-soft);
+  display:flex;align-items:center;gap:8px;
+  font-size:11px;color:var(--txt-3);
+}
+.side-foot .dot{width:5px;height:5px;}
+
+.mw-main{flex:1;display:flex;flex-direction:column;min-width:0;}
+.mw-top{
+  height:52px;flex:none;
+  border-bottom:1px solid var(--line-soft);
+  display:flex;align-items:center;
+  padding:0 24px;
+  -webkit-app-region:drag;
+}
+.mw-top .crumb{font-size:13px;font-weight:600;}
+.mw-top .crumb .path{color:var(--txt-4);font-weight:400;margin-right:8px;font-family:var(--mono);font-size:11px;}
+.mw-top .top-right{margin-left:auto;display:flex;align-items:center;gap:10px;}
+.listen-pill{
+  display:flex;align-items:center;gap:8px;
+  border:1px solid var(--line);
+  background:var(--surface1);
+  border-radius:6px;height:30px;padding:0 10px;
+  font-size:11.5px;color:var(--txt-2);
+}
+
+.mw-content{flex:1;padding:24px 24px 0;display:flex;flex-direction:column;gap:20px;min-height:0;}
+
+/* status strip */
+.status-strip{
+  display:grid;grid-template-columns:1fr 1fr 1fr;
+  border:1px solid var(--line);border-radius:8px;
+  background:var(--surface1);
+  overflow:hidden;
+}
+.st-cell{
+  padding:13px 16px;
+  display:flex;align-items:center;gap:11px;
+}
+.st-cell + .st-cell{border-left:1px solid var(--line-soft);}
+.st-cell .st-ic{
+  width:28px;height:28px;border-radius:6px;flex:none;
+  border:1px solid var(--line);
+  background:var(--surface0);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--txt-2);
+}
+.st-cell .st-k{font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--txt-4);}
+.st-cell .st-v{font-size:12.5px;font-weight:500;color:var(--txt);margin-top:1px;}
+.st-cell .st-b{
+  margin-left:auto;display:flex;align-items:center;gap:5px;
+  font-size:11px;color:var(--ok);
+  font-weight:500;white-space:nowrap;
+}
+
+/* stats + recent grid */
+.home-grid{display:grid;grid-template-columns:300px 1fr;gap:20px;flex:1;min-height:0;align-items:stretch;}
+.card{
+  border:1px solid var(--line);border-radius:8px;
+  background:var(--surface1);
+  display:flex;flex-direction:column;
+  min-height:0;
+}
+.card .c-head{
+  padding:12px 16px 0;
+  display:flex;align-items:center;justify-content:space-between;
+}
+.stat-block{padding:4px 16px 18px;}
+.stat-item{padding:14px 0 2px;}
+.stat-item + .stat-item{border-top:1px solid var(--line-soft);margin-top:12px;}
+.stat-item .num{
+  font-family:var(--mono);font-size:34px;font-weight:600;line-height:1.05;
+  color:var(--txt);letter-spacing:-0.02em;font-variant-numeric:tabular-nums;
+}
+.stat-item .num .unit{font-size:12px;color:var(--txt-3);font-weight:400;margin-left:6px;letter-spacing:0;}
+.stat-item .lbl{font-size:11.5px;color:var(--txt-3);margin-top:5px;}
+.stat-item .delta{font-family:var(--mono);font-size:9px;color:var(--txt-4);margin-left:8px;letter-spacing:.12em;}
+.stat-foot{
+  margin-top:auto;
+  border-top:1px solid var(--line-soft);
+  padding:10px 16px;
+  font-size:11px;color:var(--txt-3);
+  display:flex;align-items:center;gap:6px;
+}
+
+.recent-list{display:flex;flex-direction:column;padding:4px 0 0;flex:1;}
+.rc-row{
+  display:flex;align-items:flex-start;gap:14px;
+  padding:13px 16px;
+}
+.rc-row + .rc-row{border-top:1px solid var(--line-soft);}
+.rc-row:hover{background:var(--surface2);}
+.rc-time{
+  font-family:var(--mono);font-size:10.5px;color:var(--txt-4);
+  width:40px;flex:none;padding-top:2px;font-variant-numeric:tabular-nums;
+}
+.rc-body{min-width:0;flex:1;}
+.rc-text{
+  font-size:13px;color:var(--txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.rc-text .q{color:var(--txt-4);}
+.rc-meta{display:flex;align-items:center;gap:7px;margin-top:5px;font-size:11px;color:var(--txt-3);flex-wrap:wrap;}
+.chip{
+  display:inline-flex;align-items:center;gap:5px;
+  border:1px solid var(--line);border-radius:4px;
+  background:var(--surface0);
+  padding:1.5px 7px;font-size:10.5px;color:var(--txt-2);
+  white-space:nowrap;
+}
+.chip.ok-chip{color:var(--ok);border-color:rgba(52,211,153,.22);}
+.chip.warn-chip{color:var(--warn);border-color:rgba(251,191,36,.22);}
+.chip.pack-chip{color:var(--accent-t);border-color:rgba(96,142,255,.28);}
+.rc-meta .sep{color:var(--txt-4);}
+.rc-act{flex:none;padding-top:2px;color:var(--txt-4);}
+.recent-foot{
+  border-top:1px solid var(--line-soft);
+  padding:9px 16px;
+  display:flex;align-items:center;
+  font-size:11px;color:var(--txt-3);
+}
+.recent-foot .more{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--txt-3);}
+
+/* pipeline card */
+.pipe-card{
+  flex:none;
+  border:1px solid var(--line);border-radius:8px;
+  background:var(--surface1);
+  padding:13px 16px 15px;
+}
+.pipe-flow{display:flex;align-items:center;margin-top:12px;gap:10px;}
+.pipe-step{
+  flex:1;display:flex;align-items:center;gap:10px;min-width:0;
+  border:1px solid var(--line-soft);border-radius:6px;
+  background:var(--surface0);
+  padding:9px 12px;
+}
+.pipe-step .p-idx{
+  font-family:var(--mono);font-size:9.5px;color:var(--txt-4);letter-spacing:.08em;
+  flex:none;
+}
+.pipe-step .p-t{font-size:12px;font-weight:500;color:var(--txt);white-space:nowrap;}
+.pipe-step .p-s{font-size:10.5px;color:var(--txt-3);margin-top:1px;white-space:nowrap;}
+.pipe-step.p-acc{border-color:rgba(96,142,255,.3);background:var(--accent-dim);}
+.pipe-step .p-opt{
+  margin-left:auto;font-family:var(--mono);font-size:9px;letter-spacing:.1em;
+  color:var(--txt-4);border:1px solid var(--line);border-radius:3px;padding:1px 5px;
+  text-transform:uppercase;flex:none;
+}
+.pipe-arrow{flex:none;color:var(--txt-4);}
+
+/* settings tip */
+.hk-tip{
+  margin-top:16px;
+  border:1px solid var(--line-soft);border-radius:6px;
+  background:var(--surface1);
+  padding:11px 14px;
+  display:flex;gap:10px;align-items:flex-start;
+  font-size:11.5px;color:var(--txt-3);line-height:1.6;
+}
+.hk-tip .tip-tag{
+  font-family:var(--mono);font-size:9px;letter-spacing:.14em;color:var(--accent-t);
+  border:1px solid rgba(96,142,255,.3);border-radius:3px;padding:2px 6px;
+  flex:none;margin-top:2px;
+}
+.hk-tip kbd{margin:0 2px;}
+
+/* cheatbar */
+.cheatbar{
+  flex:none;
+  border-top:1px solid var(--line-soft);
+  background:var(--surface1);
+  margin:20px -24px 0;
+  padding:9px 24px;
+  display:flex;align-items:center;gap:22px;
+  font-size:11px;color:var(--txt-3);
+  white-space:nowrap;overflow:hidden;
+}
+.cheatbar .cb-item{display:flex;align-items:center;gap:7px;}
+.cheatbar .cb-item span{color:var(--txt-3);}
+.cheatbar .cb-tag{
+  font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--txt-4);margin-right:2px;
+}
+.cheatbar .cb-right{margin-left:auto;display:flex;align-items:center;gap:7px;}
+
+/* footer of board */
+.board-foot{
+  margin:72px 64px 0;
+  border-top:1px solid var(--line-soft);
+  padding-top:20px;
+  display:flex;align-items:center;
+  font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--txt-4);
+}
+.board-foot .r{margin-left:auto;}
+</style>
+</head>
+<body>
+<div class="board">
+
+  <!-- ================= BOARD HEADER ================= -->
+  <header class="board-head">
+    <div class="bh-meta">
+      <span class="tag">Variant B · Precision Console</span>
+      <span class="prod">STYPE — macOS MENU BAR DICTATION · DESIGN BOARD · 2026-07</span>
+    </div>
+    <h1>Speak. It types.<br><span class="thin">Precision, not decoration.</span></h1>
+    <p class="bh-sub">
+      <strong>设计理念：</strong>把 Stype 当作一台「精密控制台」来画 —— 近乎零阴影、1px 低对比 hairline 分割、12–13px 密排正文、全大写字距 section 标签。
+      键盘是第一公民：<strong>kbd 徽章</strong>作为灵魂元素贯穿托盘、设置与主窗口。底色为冷灰 zinc（#18181b–#1c1c1f），
+      唯一 accent 保留品牌电光蓝 <strong>#2563eb</strong>（填充态），暗底文字态提亮为 #6D9EFF 以保证对比度 —— 不引入第二色，可信赖感来自克制。
+    </p>
+    <div class="bh-specrow">
+      <div class="spec-block">
+        <span class="sec-label">Palette</span>
+        <div class="swatches">
+          <div class="swatch"><div class="chip" style="background:#131316"></div><div class="hx">#131316</div><div class="nm">Canvas</div></div>
+          <div class="swatch"><div class="chip" style="background:#18181b"></div><div class="hx">#18181B</div><div class="nm">Surface 0</div></div>
+          <div class="swatch"><div class="chip" style="background:#1c1c1f"></div><div class="hx">#1C1C1F</div><div class="nm">Surface 1</div></div>
+          <div class="swatch"><div class="chip" style="background:#29292e"></div><div class="hx">#29292E</div><div class="nm">Hairline</div></div>
+          <div class="swatch"><div class="chip" style="background:#a1a1aa"></div><div class="hx">#A1A1AA</div><div class="nm">Text 2</div></div>
+          <div class="swatch"><div class="chip" style="background:#2563eb"></div><div class="hx">#2563EB</div><div class="nm">Accent</div></div>
+          <div class="swatch"><div class="chip" style="background:#6d9eff"></div><div class="hx">#6D9EFF</div><div class="nm">Accent Text</div></div>
+        </div>
+      </div>
+      <div class="spec-block">
+        <span class="sec-label">Type</span>
+        <div class="type-samples">
+          <div class="ts-row"><span class="ts-l">IBM PLEX SANS</span><span class="ts-sans">Aa Bb 500 — Interface 界面正文</span></div>
+          <div class="ts-row"><span class="ts-l">IBM PLEX MONO</span><span class="ts-mono">⌘⇧↩ 3,206 doubao-lite RIGHTOPTION</span></div>
+          <div class="ts-row"><span class="ts-l">PINGFANG SC</span><span class="ts-cn">中文回退栈 · 密排 12.5px / 行高 1.55 · 数值与快捷键一律等宽</span></div>
+        </div>
+      </div>
+      <div class="spec-block">
+        <span class="sec-label">Key Element</span>
+        <div style="display:flex;flex-direction:column;gap:10px;padding-top:2px;">
+          <div class="kbd-seq"><kbd class="lg acc">RightOption</kbd><span style="font-size:11px;color:var(--txt-3);margin-left:6px;">按住说话 · 灵魂徽章</span></div>
+          <div class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>↩</kbd><span style="font-size:11px;color:var(--txt-3);margin-left:6px;">双层描边 + 顶部 1px 高光 = 实体键帽感</span></div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ================= 1. TRAY PANEL ================= -->
+  <section class="section">
+    <div class="sec-head"><span class="idx">01</span><h2>托盘自绘面板 · 340px</h2></div>
+    <p class="sec-desc">菜单栏落点。状态先行，风格与专家包一屏可达，全部行高压缩到 26–28px —— 手不离键盘就能读完。</p>
+
+    <div class="scene-menubar">
+      <!-- macOS menubar -->
+      <div class="macbar">
+        <div class="mb-l">
+          <svg class="apple ic" viewBox="0 0 24 24" fill="currentColor"><path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/></svg>
+          <span class="app">Stype</span><span>文件</span><span>编辑</span><span>帮助</span>
+        </div>
+        <div class="mb-r">
+          <div class="mb-stype">
+            <span class="wave"><i></i><i></i><i></i><i></i><i></i></span>
+          </div>
+          <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 8.5a14.5 14.5 0 0 1 20 0M5.5 12a9.5 9.5 0 0 1 13 0M9 15.5a4.5 4.5 0 0 1 6 0M12 19h.01"/></svg>
+          <svg class="ic" width="20" height="12" viewBox="0 0 28 14" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1" y="1.5" width="22" height="11" rx="2.5"/><path d="M25 5v4a2 2 0 0 0 0-4z" fill="currentColor" stroke="none"/><rect x="2.8" y="3.3" width="15" height="7.4" rx="1.2" fill="currentColor" stroke="none"/></svg>
+          <span class="clock">周六 7月5日 14:32</span>
+        </div>
+      </div>
+      <div class="tray-arrow"></div>
+
+      <!-- tray panel -->
+      <div class="tray">
+        <div class="t-status">
+          <span class="dot ok" style="margin-top:1px;"></span>
+          <div>
+            <div class="st-main">麦克风就绪</div>
+            <div class="st-sub">按住 <kbd class="acc">RightOption</kbd> 开始听写</div>
+          </div>
+          <div style="margin-left:auto;">
+            <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--txt-3)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
+          </div>
+        </div>
+        <div class="hairline-x"></div>
+
+        <div class="t-group">
+          <div class="g-head">
+            <span class="sec-label">输出风格</span>
+            <span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>1–7</kbd><span style="font-size:10px;color:var(--txt-4);margin-left:4px;">长度档位</span></span>
+          </div>
+          <div class="radio-row sel"><span class="rdo"></span>原文<span class="r-kbd kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>0</kbd></span></div>
+          <div class="radio-row"><span class="rdo"></span>轻度润色</div>
+          <div class="radio-row"><span class="rdo"></span>清晰结构</div>
+          <div class="radio-row"><span class="rdo"></span>正式表达</div>
+        </div>
+
+        <div class="t-group">
+          <div class="g-head">
+            <span class="sec-label">专家包</span>
+            <span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>↩</kbd><span style="font-size:10px;color:var(--txt-4);margin-left:4px;">采纳</span></span>
+          </div>
+          <div class="pack-row on">
+            <svg class="ic pk-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7 3.5 12 8 17M16 7l4.5 5L16 17M13.5 4.5l-3 15"/></svg>
+            编程 Agent Brief<span class="pk-state">启用</span>
+          </div>
+          <div class="pack-row">
+            <svg class="ic pk-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM15 3v4h4M9.5 12h6M9.5 15.5h6M9.5 8.5H12"/></svg>
+            PRD 文档<span class="pk-state">—</span>
+          </div>
+          <div class="pack-row">
+            <svg class="ic pk-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/></svg>
+            网页设计 Brief<span class="pk-state">—</span>
+          </div>
+          <div class="pack-row">
+            <svg class="ic pk-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l17-6v14L3 13v-2zM7 13.5V17a2 2 0 0 0 4 0v-2.2"/></svg>
+            品牌运营<span class="pk-state">—</span>
+          </div>
+          <div class="pack-row">
+            <svg class="ic pk-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 0-3.1 6.3L21 20l-1-4.5A8 8 0 0 0 20 12z"/><path d="M8.5 10.5h7M8.5 14h4.5"/></svg>
+            社交回复<span class="pk-state">—</span>
+          </div>
+        </div>
+
+        <div class="t-group">
+          <div class="g-head"><span class="sec-label">场景识别</span></div>
+          <div class="seg3">
+            <div class="sg">关闭</div>
+            <div class="sg sel">建议</div>
+            <div class="sg">全自动</div>
+          </div>
+          <div class="mic-row" style="margin-top:12px;">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--txt-3)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
+            麦克风
+            <span class="mic-val">系统默认麦克风
+              <svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l4-4 4 4M8 15l4 4 4-4"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="t-foot">
+          <span class="f-item">
+            <svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+            打开主窗口</span>
+          <span class="f-sep">·</span>
+          <span class="f-item">
+            <svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>
+            设置</span>
+          <span class="f-quit f-item">退出 <kbd>⌘Q</kbd></span>
+        </div>
+      </div>
+
+      <!-- scene annotation -->
+      <div class="scene-note">
+        <div class="en">Hold <span class="mu">→⌥</span><br>Start talking.</div>
+        <p class="cn">面板即控制台：状态 → 风格 → 专家包 → 场景识别，一列到底。选中态只用 accent 一处着色，其余全部靠灰阶层级。</p>
+        <div class="hint"><kbd class="acc lg">RightOption</kbd><span style="color:var(--txt-4)">按住即录 · 松开即出字</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 2. SETTINGS MODAL ================= -->
+  <section class="section">
+    <div class="sec-head"><span class="idx">02</span><h2>设置面板 · 860 × 600 模态</h2></div>
+    <p class="sec-desc">左导航 + 右内容的经典控制台切分。展示「快捷键」分区：每行 = 名称 + 一行说明 + 录制控件，录制控件本身就是一枚可聚焦的 kbd 容器。</p>
+
+    <div class="scene-settings">
+      <div class="ghost-window"></div>
+      <div class="dim"></div>
+
+      <div class="modal">
+        <nav class="m-nav">
+          <div class="mn-title"><span class="logo">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"><path d="M4 12h3M9 7v10M14 4v16M19 9v6"/></svg>
+          </span><span>Stype 设置</span></div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
+            录音</div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12h4l2-6 3 12 2.5-9 1.5 3h6"/></svg>
+            提供商</div>
+          <div class="mn-item sel">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></svg>
+            快捷键</div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 6v5c0 4.8 3.2 8.6 7.5 10 4.3-1.4 7.5-5.2 7.5-10V6z"/><path d="M9 11.5l2.2 2.2L15.5 9"/></svg>
+            权限</div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/></svg>
+            语言</div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>
+            高级</div>
+          <div class="mn-div"></div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+            个性化</div>
+          <div class="mn-item">
+            <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/></svg>
+            关于</div>
+          <div class="mn-esc"><kbd>esc</kbd><span>关闭设置</span></div>
+        </nav>
+
+        <div class="m-body">
+          <div class="mb-head">
+            <h3>快捷键</h3>
+            <span class="sub">点击右侧控件后按下新组合即可重录 · 冲突会即时标红</span>
+          </div>
+          <div class="mb-scroll">
+            <div class="hk-row">
+              <div class="hk-txt">
+                <div class="hk-name">主听写</div>
+                <div class="hk-desc">按住说话，松开即把转写文本插入当前光标处</div>
+              </div>
+              <div class="hk-rec rec-live">
+                <span class="kbd-seq"><kbd class="acc lg">RightOption</kbd></span>
+                <span class="rec-btn">录制中</span>
+              </div>
+            </div>
+            <div class="hk-row">
+              <div class="hk-txt">
+                <div class="hk-name">采纳专家建议</div>
+                <div class="hk-desc">用当前专家包的改写结果替换刚插入的原文</div>
+              </div>
+              <div class="hk-rec">
+                <span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>↩</kbd></span>
+                <span class="rec-btn">重录</span>
+              </div>
+            </div>
+            <div class="hk-row">
+              <div class="hk-txt">
+                <div class="hk-name">原文后悔药</div>
+                <div class="hk-desc">一键撤回改写，恢复 ASR 原始转写文本</div>
+              </div>
+              <div class="hk-rec">
+                <span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>0</kbd></span>
+                <span class="rec-btn">重录</span>
+              </div>
+            </div>
+            <div class="hk-row">
+              <div class="hk-txt">
+                <div class="hk-name">输出长度档位</div>
+                <div class="hk-desc">在 7 档输出长度间直接切换，1 最短、7 最长</div>
+              </div>
+              <div class="hk-rec">
+                <span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>1</kbd><span class="plus">–</span><kbd>7</kbd></span>
+                <span class="rec-btn">重录</span>
+              </div>
+            </div>
+            <div class="hk-row">
+              <div class="hk-txt">
+                <div class="hk-name">划词问答</div>
+                <div class="hk-desc">选中任意 App 内文本后按下，对选区直接语音提问</div>
+              </div>
+              <div class="hk-rec">
+                <span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>;</kbd></span>
+                <span class="rec-btn">重录</span>
+              </div>
+            </div>
+
+            <div class="hk-tip">
+              <span class="tip-tag">TIP</span>
+              <span>主听写支持「修饰键单键」（如 <kbd class="acc">RightOption</kbd>），按住说话、松开出字，不与任何组合键冲突；其余动作建议保持 <kbd>⌘</kbd><kbd>⇧</kbd> 前缀 —— 与系统及常用 App 的冲突面最小。</span>
+            </div>
+          </div>
+          <div class="mb-foot">
+            <svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2.6-6.4M3 4v4h4"/></svg>
+            <span>恢复默认快捷键</span>
+            <span class="spacer"></span>
+            <span class="btn">取消</span>
+            <span class="btn pri">保存</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 3. MAIN WINDOW ================= -->
+  <section class="section">
+    <div class="sec-head"><span class="idx">03</span><h2>主窗口 · 1240 × 800 · 首页 Overview</h2></div>
+    <p class="sec-desc">隐藏标题栏 + 红绿灯覆盖式。三格状态条压顶，左统计右流水，底部一条常驻快捷键速查 —— 打开即知「链路通不通、今天干了多少、刚才说了什么」。</p>
+
+    <div class="scene-main">
+      <div class="mainwin">
+        <!-- sidebar -->
+        <aside class="mw-side">
+          <div class="traffic"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+          <div class="side-brand">
+            <span class="logo"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"><path d="M4 12h3M9 7v10M14 4v16M19 9v6"/></svg></span>
+            <span class="nm">Stype</span><span class="ver">MENU BAR</span>
+          </div>
+          <div class="nav-item sel">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5 12 4l8 6.5V20h-5.5v-5h-5v5H4z"/></svg>
+            首页<span class="n-kbd kbd-seq"><kbd>⌘1</kbd></span></div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+            历史记录<span class="n-kbd kbd-seq"><kbd>⌘2</kbd></span></div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8.5 9.5h7M8.5 13h7M8.5 16.5H13"/></svg>
+            常用片段<span class="n-kbd kbd-seq"><kbd>⌘3</kbd></span></div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg>
+            识别词库</div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h13"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="19" cy="17" r="2"/></svg>
+            风格</div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+            我的表达习惯</div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5h8M7.5 3.5v2c0 3.5-2 6.5-4 8M5 8.5c1 2.3 3.2 4.6 5.5 5.5M12.5 20.5l4-9 4 9M13.8 17.5h5.4"/></svg>
+            翻译听写</div>
+          <div class="nav-item">
+            <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9.5a3 3 0 1 1 4.2 2.7c-.9.4-1.2 1-1.2 1.8v.5"/><path d="M12 17.5h.01"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>
+            划词问答<span class="n-kbd kbd-seq"><kbd>⌘⇧;</kbd></span></div>
+          <div class="side-foot"><span class="dot ok"></span>服务正常 · 本地词库已加载</div>
+        </aside>
+
+        <!-- main column -->
+        <div class="mw-main">
+          <div class="mw-top">
+            <span class="crumb"><span class="path">STYPE /</span>首页</span>
+            <div class="top-right">
+              <div class="listen-pill">
+                <span class="dot ok"></span>随时可听写
+                <kbd class="acc">RightOption</kbd>
+              </div>
+            </div>
+          </div>
+
+          <div class="mw-content">
+            <!-- status strip -->
+            <div class="status-strip">
+              <div class="st-cell">
+                <span class="st-ic">
+                  <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12h4l2-6 3 12 2.5-9 1.5 3h6"/></svg>
+                </span>
+                <div>
+                  <div class="st-k">ASR</div>
+                  <div class="st-v">火山引擎</div>
+                </div>
+                <span class="st-b"><span class="dot ok"></span>已连接</span>
+              </div>
+              <div class="st-cell">
+                <span class="st-ic">
+                  <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4V2M15 4V2M9 22v-2M15 22v-2M4 9H2M4 15H2M22 9h-2M22 15h-2M9 9h6v6H9z"/></svg>
+                </span>
+                <div>
+                  <div class="st-k">LLM</div>
+                  <div class="st-v" style="font-family:var(--mono);font-size:12px;">doubao-lite</div>
+                </div>
+                <span class="st-b"><span class="dot ok"></span>已验证</span>
+              </div>
+              <div class="st-cell">
+                <span class="st-ic">
+                  <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 4.5 6v5c0 4.8 3.2 8.6 7.5 10 4.3-1.4 7.5-5.2 7.5-10V6z"/><path d="M9 11.5l2.2 2.2L15.5 9"/></svg>
+                </span>
+                <div>
+                  <div class="st-k">Accessibility</div>
+                  <div class="st-v">辅助功能</div>
+                </div>
+                <span class="st-b"><span class="dot ok"></span>已授权</span>
+              </div>
+            </div>
+
+            <!-- stats + recent -->
+            <div class="home-grid">
+              <div class="card">
+                <div class="c-head"><span class="sec-label">今日统计 · Today</span>
+                  <span style="font-family:var(--mono);font-size:10px;color:var(--txt-4);">07-05</span>
+                </div>
+                <div class="stat-block">
+                  <div class="stat-item">
+                    <div class="num">47<span class="unit">次</span></div>
+                    <div class="lbl">听写次数<span class="delta">DICTATIONS</span></div>
+                  </div>
+                  <div class="stat-item">
+                    <div class="num">3,206<span class="unit">字</span></div>
+                    <div class="lbl">插入字数<span class="delta">CHARS INSERTED</span></div>
+                  </div>
+                </div>
+                <div class="stat-foot">
+                  <svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M7 19v-6M12 19V6M17 19v-9"/></svg>
+                  查看完整统计 → 历史记录
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="c-head" style="padding-bottom:8px;"><span class="sec-label">最近听写 · Recent</span>
+                  <span class="kbd-seq" style="gap:6px;"><span style="font-size:10.5px;color:var(--txt-4);">复制上一条</span><kbd>⌘</kbd><kbd>⇧</kbd><kbd>C</kbd></span>
+                </div>
+                <div class="hairline-x" style="margin:0 0;"></div>
+                <div class="recent-list">
+                  <div class="rc-row">
+                    <span class="rc-time">14:27</span>
+                    <div class="rc-body">
+                      <div class="rc-text"><span class="q">「</span>帮我修复页面按钮点击没反应并补测试<span class="q">」</span></div>
+                      <div class="rc-meta">
+                        <span class="chip ok-chip">✓ 已插入</span>
+                        <span class="chip">Cursor</span>
+                        <span class="chip pack-chip">编程 Agent Brief</span>
+                      </div>
+                    </div>
+                    <span class="rc-act">
+                      <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                    </span>
+                  </div>
+                  <div class="rc-row">
+                    <span class="rc-time">13:52</span>
+                    <div class="rc-body">
+                      <div class="rc-text"><span class="q">「</span>明天下午三点跟供应商对一下包装打样的事<span class="q">」</span></div>
+                      <div class="rc-meta">
+                        <span class="chip ok-chip">✓ 已插入</span>
+                        <span class="chip">微信</span>
+                      </div>
+                    </div>
+                    <span class="rc-act">
+                      <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                    </span>
+                  </div>
+                  <div class="rc-row">
+                    <span class="rc-time">11:36</span>
+                    <div class="rc-body">
+                      <div class="rc-text"><span class="q">「</span>这个方案的核心卖点是本地优先和可回退<span class="q">」</span></div>
+                      <div class="rc-meta">
+                        <span class="chip warn-chip">⤷ 复制兜底</span>
+                        <span class="chip">Notes</span>
+                        <span class="sep">·</span>
+                        <span>目标 App 拒绝直接插入，已复制到剪贴板</span>
+                      </div>
+                    </div>
+                    <span class="rc-act">
+                      <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                    </span>
+                  </div>
+                </div>
+                <div class="recent-foot">
+                  今日 47 条 · 已展示最近 3 条
+                  <span class="more">全部历史
+                    <svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- pipeline -->
+            <div class="pipe-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span class="sec-label">处理链路 · Pipeline</span>
+                <span style="font-family:var(--mono);font-size:10px;color:var(--txt-4);">RIGHTOPTION → CURSOR</span>
+              </div>
+              <div class="pipe-flow">
+                <div class="pipe-step p-acc">
+                  <span class="p-idx">01</span>
+                  <div><div class="p-t">按住说话</div><div class="p-s"><kbd class="acc" style="height:16px;font-size:9px;padding:0 5px;">RightOption</kbd></div></div>
+                </div>
+                <svg class="ic pipe-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                <div class="pipe-step">
+                  <span class="p-idx">02</span>
+                  <div><div class="p-t">ASR 转写</div><div class="p-s">火山引擎 · 流式</div></div>
+                </div>
+                <svg class="ic pipe-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                <div class="pipe-step">
+                  <span class="p-idx">03</span>
+                  <div><div class="p-t">本地词库纠错</div><div class="p-s">识别词库 · 本地执行</div></div>
+                </div>
+                <svg class="ic pipe-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                <div class="pipe-step">
+                  <span class="p-idx">04</span>
+                  <div><div class="p-t">专家包改写</div><div class="p-s">doubao-lite</div></div>
+                  <span class="p-opt">可选</span>
+                </div>
+                <svg class="ic pipe-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                <div class="pipe-step">
+                  <span class="p-idx">05</span>
+                  <div><div class="p-t">插入光标处</div><div class="p-s">任意 App · 复制兜底</div></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- cheatbar -->
+            <div class="cheatbar">
+              <span class="cb-tag">Shortcuts</span>
+              <span class="cb-item"><kbd class="acc">RightOption</kbd><span>按住听写</span></span>
+              <span class="cb-item"><span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>↩</kbd></span><span>采纳专家建议</span></span>
+              <span class="cb-item"><span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>0</kbd></span><span>原文后悔药</span></span>
+              <span class="cb-item"><span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>1</kbd><span class="plus">–</span><kbd>7</kbd></span><span>输出长度</span></span>
+              <span class="cb-item"><span class="kbd-seq"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>;</kbd></span><span>划词问答</span></span>
+              <span class="cb-right"><kbd>⌘</kbd><kbd>,</kbd><span style="color:var(--txt-4);">设置</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="board-foot">
+    <span>Stype · Variant B — Precision Console</span>
+    <span class="r">IBM Plex Sans / Mono · Zinc #18181B · Accent #2563EB</span>
+  </footer>
+
+</div>
+</body>
+</html>
