@@ -1356,8 +1356,12 @@ pub(crate) fn shared_http_client(base_url: &str, timeout_secs: u64) -> reqwest::
 }
 
 #[cfg(test)]
-fn shared_http_pool_len_for_tests() -> usize {
-    http_client_pool().lock().len()
+fn shared_http_pool_count_for_timeout_for_tests(timeout_secs: u64) -> usize {
+    http_client_pool()
+        .lock()
+        .iter()
+        .filter(|((_, t), _)| *t == timeout_secs)
+        .count()
 }
 
 pub(crate) fn should_bypass_proxy_for_base_url(base_url: &str) -> bool {
@@ -3502,12 +3506,17 @@ mod tests {
 
     #[test]
     fn shared_http_client_reuses_pool_for_matching_proxy_mode_and_timeout() {
-        let _first = shared_http_client("https://ark.cn-beijing.volces.com/api/v3", 31);
-        let len_after_first = shared_http_pool_len_for_tests();
-        let _second = shared_http_client("https://api.openai.com/v1", 31);
-        assert_eq!(shared_http_pool_len_for_tests(), len_after_first);
+        let test_timeout = 31_999;
+        let _overseas_a = shared_http_client("https://api.openai.com/v1", test_timeout);
+        assert_eq!(shared_http_pool_count_for_timeout_for_tests(test_timeout), 1);
+        let _overseas_b =
+            shared_http_client("https://generativelanguage.googleapis.com/v1beta", test_timeout);
+        assert_eq!(shared_http_pool_count_for_timeout_for_tests(test_timeout), 1);
 
-        let _local = shared_http_client("http://127.0.0.1:8765/v1", 31);
-        assert_eq!(shared_http_pool_len_for_tests(), len_after_first + 1);
+        // Domestic endpoints and loopback endpoints share the direct `no_proxy` pool.
+        let _domestic = shared_http_client("https://ark.cn-beijing.volces.com/api/v3", test_timeout);
+        assert_eq!(shared_http_pool_count_for_timeout_for_tests(test_timeout), 2);
+        let _local = shared_http_client("http://127.0.0.1:8765/v1", test_timeout);
+        assert_eq!(shared_http_pool_count_for_timeout_for_tests(test_timeout), 2);
     }
 }

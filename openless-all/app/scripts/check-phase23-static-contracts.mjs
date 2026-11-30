@@ -378,13 +378,28 @@ requireIncludes('openless-all/app/src/pages/Translation.tsx', [
 ]);
 
 requireIncludes('openless-all/app/src/pages/StyleMemory.tsx', [
-  "candidate.kind === 'styleMemory'",
-  'generateDraft',
+  'organizeStyleMemoryInstruction',
+  'addCorrectionRule',
   'saveStyleMemory',
   'clearStyleMemory',
-  'candidate.safetySummary',
-  'listHistory',
-  'listSnippets',
+  'getStyleMemory',
+  'appSummaries',
+  'blockedExpressions',
+]);
+
+requireIncludes('openless-all/app/src-tauri/src/network_doctor.rs', [
+  'pub async fn run_speed_doctor',
+  'summarize_dictation_waterfall',
+  'is_fake_ip_addr',
+]);
+
+requireIncludes('openless-all/app/src-tauri/src/style_diff_learner.rs', [
+  'pub fn analyze_user_edit_diff',
+]);
+
+requireIncludes('openless-all/app/src-tauri/src/live_clipboard.rs', [
+  'pub fn sanitize_live_clipboard_reference',
+  'pub fn append_live_clipboard_reference_to_style_prompt',
 ]);
 
 const resultsText = read('docs/superpowers/reports/2026-06-06-stype-reusable-input-layer-human-smoke-results.zh-CN.md') ?? '';

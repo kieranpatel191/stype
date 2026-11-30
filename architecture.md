@@ -1,8 +1,8 @@
-# Stype 1.3.22 架构
+# Stype 1.4.0 架构
 
 2026-11-30 按当前工作树核对。Stype 是运行在菜单栏或系统托盘的语音输入工具。用户在目标应用保持光标，触发热键、说话并结束录音，Stype 将识别结果插回目标。划词问答、翻译、朗读、截图标注和语音助手各有独立入口。
 
-源码根目录为 `openless-all/app/`。下文代码路径相对这个目录。产品名为 Stype，Rust crate 为 `openless`，bundle ID 和凭据服务名均为 `com.openless.app`。这些历史标识关系到已有用户的权限和数据。五处版本源为 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`。此次核对覆盖了 Git 基线 `18e48fe` 上的未提交修改，其中包括 morewater ASR 接入。
+源码根目录为 `openless-all/app/`。下文代码路径相对这个目录。产品名为 Stype，Rust crate 为 `openless`，bundle ID 和凭据服务名均为 `com.openless.app`。这些历史标识关系到已有用户的权限和数据。五处版本源为 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`。
 
 ## 进程、窗口和接口
 
@@ -26,9 +26,9 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 `coordinator.rs` 组织系统资源，`coordinator_state.rs` 保存可脱离 UI 测试的状态转换，`coordinator/dictation.rs` 编排实际工作，`coordinator/resources.rs` 管理会话资源。以下 Rust 模块均在 `src-tauri/src/`。
 
 1. **捕获目标并启动。** 监听器或 CLI 将请求交给 Coordinator。状态从 `Idle` 进入 `Starting`，记录会话 UUID、原前台应用和可获取的焦点目标。热键支持切换和按住说话。云识别所需配置或麦克风权限缺失时，应用显示错误并释放本次资源。启动期间提前松键或再次按键会设置 `pending_stop`，就绪后立即停止。
-2. **采音和识别。** `recorder.rs` 用 CPAL 生成 16 kHz 单声道 16 位 PCM，同时报告音量。按所选提供商，音频经缓冲后送到 WebSocket、收齐后经 HTTP 上传，或交给本机引擎。录音就绪后显示胶囊。结束录音进入 `Processing`，取得识别文本；空结果会留下 `emptyTranscript` 错误记录。UUID 用于忽略已取消或上一次会话的迟到回调。
-3. **保留原文并处理。** 历史的 `rawTranscript` 在个人词条和纠错前复制。启用的词条可按应用匹配，`personal_terms.rs` 与 `correction.rs` 对工作副本处理。随后匹配常用片段，按配置直接插入或在胶囊等用户确认。普通路径读取当前风格包、翻译键状态和场景规则，决定本次输出方式。
-4. **生成最终文本。** 内置原文路径可在没有 LLM 时工作。带特定提示的自定义 Raw 包可使用 LLM。润色、专家包、翻译有各自的提示和上下文策略。调用失败由协调器处理回退并记录错误，避免识别所得文本丢失。经适用的最终纠错、文字转换和格式检查后得到 `finalText`。
+2. **采音、剪贴板锚定和识别。** `recorder.rs` 用 CPAL 生成 16 kHz 单声道 16 位 PCM，同时报告音量。开启录音期剪贴板参考时，`live_clipboard.rs` 仅记录启动基线指纹（旧剪贴板绝不上传），只捕获录音期间用户新按 `Cmd+C`/`Ctrl+C` 复制的文本，完成本地密钥脱敏并在胶囊提示关联状态。按所选提供商，音频经缓冲后送到 WebSocket、收齐后经 HTTP 上传，或交给本机引擎。录音就绪后按 `CapsuleMonitorPolicy` 在鼠标所在屏幕或主屏底部居中显示胶囊。结束录音进入 `Processing`；若前一句仍在后台润色，协调器通过 `detach_processing_for_rapid_next_session_state` 摘离旧会话并立即开启下一句录音，最终上屏由 `FinalizeOrderGuard` 严格保序（FIFO）。
+3. **保留原文并处理。** 历史的 `rawTranscript` 在个人词条和纠错前复制。启用的词条可按应用匹配，`personal_terms.rs` 与 `correction.rs` 对工作副本处理。随后匹配常用片段，按配置直接插入或在胶囊等用户确认。普通路径读取当前风格包、翻译键状态和场景规则，决定本次输出方式。对于 Light 模式下干净无口癖的超短句（默认 `≤ 6` 字且未挂载新复制参考），可直接走短句直通旁路（`shortUtterance`）省去云端往返。
+4. **生成最终文本与前缀缓存对齐。** 内置原文路径可在没有 LLM 时工作。带特定提示的自定义 Raw 包可使用 LLM。`polish.rs` 将静态角色、规则与示例固定在 `system_prompt` 的 Byte 0，将热词、跨会话风格记忆、`live_clipboard` 参考与当前前台应用语境追加在尾部，跨应用切换自动命中 LLM Prefix KV-Cache。调用失败由协调器处理回退并记录错误，避免识别所得文本丢失。经适用的最终纠错、文字转换和格式检查后得到 `finalText`。
 5. **插入并留证据。** 一次性写入进入 `Inserting` 后拒绝新的取消请求，避免发出粘贴和显示取消同时发生。满足条件的流式路径已把文本逐段送入光标，会跳过整段重复插入。结束记录含原文、最终文本、插入结果、耗时、词条处理、风格包与场景快照，再回到 `Idle`。历史重用、重新润色以及恢复原文都可以从该记录开始。
 
 ### 风格、场景和输出顺序
@@ -37,7 +37,7 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 `scene_recognition.rs` 根据前台应用、文本触发词、排除词、用户规则与启用的风格包确定候选。关闭、建议、自动三种模式分别控制是否参与选择；建议可以稍后采纳，自动应用只替换此次所用包。激活翻译时跳过场景路由。用于润色的前台应用语境可以独立提供，专家输出长度由用户设置及当次快捷键调整。个人表达偏好和近期上下文按路径选择，翻译和基础原文不会自动沿用普通润色的多轮上下文。
 
-`StylePackExecutionPlan` 组织专家通道、长度和必需标题，`ProjectContextCapsule` 承载背景摘要。格式检查会记录缺失项；确定性修复仅整理已有内容的标题等格式，结果随会话保存。诊断这类问题时依次查看会话的风格快照、场景是否实际应用、输出长度和格式结果。
+轻量 `StylePackExecutionPlan / ProjectContextCapsule / FormatValidator` 组织专家通道、长度和必需标题，承载背景摘要并做结构校验，而非引入高延迟的完整自修复专家引擎。格式检查会记录缺失项；确定性 `format-only repair` 仅整理已有内容的标题等格式，结果随会话保存并在 `Result Card/History` 可观测。`style_diff_learner.rs` 支持用户在历史页原位修订上屏文本后，本地零云端耗时提取词条替换、禁用套话或应用专属表达习惯，经用户一键确认后写入词库或 `StyleMemory`。诊断这类问题时依次查看会话的风格快照、风格记忆命中数、场景是否实际应用、输出长度和格式结果。
 
 ## 识别、模型和附属功能
 
@@ -76,9 +76,9 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 | 助手 | `assistant/sessions/`、`assistant/skills/`、`assistant/persona.md`、`assistant/MEMORY.md`、`assistant/USER.md`。与听写历史分别维护。 |
 | 模型与录音路径 | `models/qwen3-asr/` 或 Windows 的 `models/foundry-local/`。录音查询接口会查找 `recordings/<session-id>.wav`，只有实际存在的文件才能读取。 |
 
-凭据由 `CredentialsVault` 写入系统凭据库，兼容旧明文配置的一次性迁移，成功写入后移除旧文件。Codex OAuth 复用本机身份。听写历史和助手会话包含用户正文，诊断时优先使用插入状态、模型 ID、错误分类、耗时和字符数。默认 ASR / 润色日志应避免记录原文、响应正文和密钥。macOS 日志为 `~/Library/Logs/OpenLess/openless.log`，Windows 为 `%LOCALAPPDATA%\OpenLess\Logs\openless.log`。
+凭据由 `CredentialsVault` 写入系统凭据库并在进程启动后台预热内存缓存（`warm_cache`），兼容旧明文配置的一次性迁移，成功写入后移除旧文件；`DictionaryStore`、`CorrectionRuleStore`、`SnippetStore` 与 `StyleMemoryStore` 均采用写透内存缓存消除热路径同步磁盘解析。Codex OAuth 复用本机身份。听写历史和助手会话包含用户正文，诊断时优先使用插入状态、模型 ID、错误分类、耗时和字符数。默认 ASR / 润色日志应避免记录原文、响应正文和密钥。macOS 日志为 `~/Library/Logs/OpenLess/openless.log`，Windows 为 `%LOCALAPPDATA%\OpenLess\Logs\openless.log`。
 
-首页 Doctor 从 `commands.rs::get_stype_doctor_status` 聚合状态。麦克风与辅助功能取系统检查，热键取监听器状态，历史与词库取实际读取结果。ASR 连接状态来自所选配置及最近会话；LLM 可调用状态需要匹配当前提供商和模型的主动验证结果。拉到模型清单、完成基础原文听写和验证模型响应分别是三种不同证据。目标插入状态取最近历史记录。
+首页 Doctor 从 `commands.rs::get_stype_doctor_status` 聚合状态；上屏速度与网络/代理智能体检仪由 `network_doctor.rs` 与 `src/components/SpeedDoctorPanel.tsx` 实现，执行系统代理/TUN/Fake-IP（`198.18.0.0/15`）检测、直连 vs 系统代理双路并发竞速、真实流式首字（TTFT）与推理思考 Token 探针，以及最近听写四段式 P50/P90 瀑布聚合，提供一键关闭隐式推理或复制代理分流规则等自愈动作。麦克风与辅助功能取系统检查，热键取监听器状态，历史与词库取实际读取结果。ASR 连接状态来自所选配置及最近会话；LLM 可调用状态需要匹配当前提供商和模型的主动验证结果。拉到模型清单、完成基础原文听写和验证模型响应分别是三种不同证据。目标插入状态取最近历史记录。
 
 ## 构建、发行与回归入口
 

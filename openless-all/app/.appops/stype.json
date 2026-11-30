@@ -27,7 +27,7 @@
     "xcrun stapler validate src-tauri/target/release/bundle/dmg/Stype_{version}_aarch64.dmg",
     "scripts/check-macos-app-launch-smoke.sh src-tauri/target/release/local-bundle/macos/Stype.app 3"
   ],
-  "releaseNotesCommand": "printf '1. 统一划词问答与语音助手至全供应商 ActiveAsr，补齐本地 Qwen3-ASR 热词与语种约束；2. 新增 macOS 富媒体剪贴板无损恢复与缓冲流式润色实时预览；3. 内置火山方舟极速关思考控制、国内接口免代理直连与全局 HTTP 连接池复用；4. 热键守护线程收敛为事件驱动零轮询注册器，前端多窗口入口包体积缩减 67%%。'",
+  "releaseNotesCommand": "printf '1. 新增网络/代理与上屏速度智能体检仪：自动诊断系统代理绕行、TUN Fake-IP 劫持与大模型隐式推理延迟，支持双路竞速、四段式 P50/P90 耗时瀑布与一键自愈；2. 升级无感跨会话风格记忆 2.0 与 Prefix KV-Cache 对齐：支持历史页原位修订一键提炼本地词条/禁词/应用习惯，静态提示词置顶大幅加速多应用切换首字响应；3. 实现超短句极速直通、连续抢话后台润色 FIFO 保序队列与多显示器光标屏幕跟随胶囊；4. 新增录音期新复制剪贴板参考素材锚定（含本地密钥自动脱敏）及热路径写透内存缓存与启动期 Keychain 预热。'",
   "artifacts": [
     {
       "glob": "src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",
