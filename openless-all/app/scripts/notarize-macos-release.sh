@@ -48,12 +48,12 @@ DMG_SUBMIT="${NOTARY_DIR}/dmg-submit.json"
 DMG_INFO="${NOTARY_DIR}/dmg-info.json"
 SUBMISSION_ID=""
 
-for attempt in 1 2 3 4; do
-  S3_FLAG="--s3-acceleration"
-  if [ "$attempt" -ge 3 ]; then
-    S3_FLAG="--no-s3-acceleration"
+for attempt in 1 2 3 4 5 6; do
+  S3_FLAG="--no-s3-acceleration"
+  if [ "$attempt" -eq 6 ]; then
+    S3_FLAG="--s3-acceleration"
   fi
-  echo "[notarize] uploading $(basename "$DMG") (attempt ${attempt}/4, ${S3_FLAG})..." >&2
+  echo "[notarize] uploading $(basename "$DMG") (attempt ${attempt}/6, ${S3_FLAG})..." >&2
   rm -f "$DMG_SUBMIT"
   if xcrun notarytool submit "$DMG" \
     --keychain-profile "$PROFILE" \
@@ -69,7 +69,7 @@ for attempt in 1 2 3 4; do
 done
 
 if [ -z "$SUBMISSION_ID" ]; then
-  echo "Apple notarization upload failed after 4 attempts" >&2
+  echo "Apple notarization upload failed after 6 attempts" >&2
   [ -f "$DMG_SUBMIT" ] && cat "$DMG_SUBMIT" >&2 || true
   exit 3
 fi
