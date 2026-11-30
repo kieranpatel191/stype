@@ -10,11 +10,7 @@
 
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { en } from './en';
-import { ja } from './ja';
-import { ko } from './ko';
 import { zhCN } from './zh-CN';
-import { zhTW } from './zh-TW';
 import type { UserPreferences } from '../lib/types';
 
 export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
@@ -48,15 +44,39 @@ function getStoredLocale(): SupportedLocale | null {
 
 const initialLng: SupportedLocale = getStoredLocale() ?? detectSystemLocale();
 
+async function ensureLocaleLoaded(locale: SupportedLocale): Promise<void> {
+  if (locale === 'zh-CN' || i18n.hasResourceBundle(locale, 'translation')) {
+    return;
+  }
+  switch (locale) {
+    case 'zh-TW': {
+      const { zhTW } = await import('./zh-TW');
+      i18n.addResourceBundle('zh-TW', 'translation', zhTW, true, true);
+      break;
+    }
+    case 'en': {
+      const { en } = await import('./en');
+      i18n.addResourceBundle('en', 'translation', en, true, true);
+      break;
+    }
+    case 'ja': {
+      const { ja } = await import('./ja');
+      i18n.addResourceBundle('ja', 'translation', ja, true, true);
+      break;
+    }
+    case 'ko': {
+      const { ko } = await import('./ko');
+      i18n.addResourceBundle('ko', 'translation', ko, true, true);
+      break;
+    }
+  }
+}
+
 void i18n.use(initReactI18next).init({
   resources: {
     'zh-CN': { translation: zhCN },
-    'zh-TW': { translation: zhTW },
-    en: { translation: en },
-    ja: { translation: ja },
-    ko: { translation: ko },
   },
-  lng: initialLng,
+  lng: 'zh-CN',
   fallbackLng: 'zh-CN',
   supportedLngs: SUPPORTED_LOCALES as unknown as string[],
   initAsync: false,
@@ -64,6 +84,10 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   react: { useSuspense: false }, // 不悬挂；首次渲染必须能拿到译文（无 backend 时 init 同步完成）
 });
+
+if (initialLng !== 'zh-CN') {
+  void ensureLocaleLoaded(initialLng).then(() => i18n.changeLanguage(initialLng));
+}
 
 export default i18n;
 
@@ -88,6 +112,7 @@ export async function setLocalePreference(
   } else {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, pref);
   }
+  await ensureLocaleLoaded(resolved);
   await i18n.changeLanguage(resolved);
   return resolved;
 }

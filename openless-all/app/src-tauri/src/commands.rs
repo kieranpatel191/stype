@@ -2857,11 +2857,11 @@ pub fn read_aloud_status() -> serde_json::Value {
     })
 }
 
-/// 朗读文本(划词问答「发音」):按设置选音色来源,豆包失败降级系统音色。
+/// 朗读文本(划词问答「发音」):按设置选音色来源,失败时依次降级本地模型与系统音色。
 #[tauri::command]
 pub async fn qa_speak_text(coord: CoordinatorState<'_>, text: String) -> Result<(), String> {
     let prefs = coord.prefs().get();
-    crate::speech::speak(&text, &prefs.tts_voice).await
+    crate::speech::speak(&text, &prefs.tts_provider, &prefs.tts_voice).await
 }
 
 #[tauri::command]

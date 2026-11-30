@@ -32,3 +32,27 @@ assertIncludes(safeQueryLink, 'href="https://example.com?a=1&amp;b=2"', 'safe qu
 const codeSnippet = renderQaMarkdown('`<div class=\"x\">`');
 assertIncludes(codeSnippet, '&lt;div class=&quot;x&quot;&gt;', 'inline code should stay single-escaped');
 assertNotIncludes(codeSnippet, '&amp;lt;', 'inline code should not be double-escaped');
+
+const termInAttrAndBody = renderQaMarkdown(
+  '请看 [参考文档](https://example.com/wiki/[[Sandbox]] "[[沙箱]]") 以及正文里的 [[R&D]] 与 `[[CodeTerm]]`。',
+);
+assertIncludes(
+  termInAttrAndBody,
+  'href="https://example.com/wiki/[[Sandbox]]"',
+  'term syntax inside href attribute must not be corrupted by button html',
+);
+assertIncludes(
+  termInAttrAndBody,
+  'title="[[沙箱]]"',
+  'term syntax inside title attribute must not be corrupted by button html',
+);
+assertIncludes(
+  termInAttrAndBody,
+  '<button type="button" class="qa-term" data-term="R&amp;D">R&amp;D</button>',
+  'body term should render single-escaped button',
+);
+assertIncludes(
+  termInAttrAndBody,
+  '<code>[[CodeTerm]]</code>',
+  'code span term must stay untouched',
+);

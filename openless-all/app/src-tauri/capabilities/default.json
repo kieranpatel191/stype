@@ -1,14 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for OpenLess windows",
+  "description": "Capabilities for the main Stype console window",
   "windows": [
-    "main",
-    "capsule",
-    "qa",
-    "assistant",
-    "panel",
-    "annotate"
+    "main"
   ],
   "permissions": [
     "core:default",

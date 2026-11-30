@@ -6,60 +6,93 @@
 //! 接口文档:volcengine.com/docs/6561/1598757(2026-07 调研核实)。
 //! 同一时刻只保留一个播放进程(say 或 afplay):新朗读先杀旧的,`stop` 显式停。
 
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::Mutex;
 
-/// 当前播放进程(say 或 afplay)。std Mutex 足够:锁内只有 kill/spawn,无跨 await。
-static SPEAKING: Mutex<Option<Child>> = Mutex::new(None);
+struct SpeakingHandle {
+    child: Child,
+    temp_file: Option<PathBuf>,
+}
+
+/// 当前播放进程(say 或 afplay)及其待清理的临时音频文件。std Mutex 足够:锁内只有 kill/spawn,无跨 await。
+static SPEAKING: Mutex<Option<SpeakingHandle>> = Mutex::new(None);
+static SPEECH_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 朗读文本限长:发音场景是词/短语/句子,超长说明调用方传错了东西。
 const MAX_SPEAK_CHARS: usize = 600;
 
-/// 发音(单词/短语/试听):走「标准优先」链,与朗读的来源选择解耦——
-/// 用户明确要求学发音必须专业标准:豆包(凭证在即试)→ 本地模型(韵律拼接)
-/// → 系统 say。tts_provider 只路由朗读,不影响发音。
-pub async fn speak(text: &str, voice: &str) -> Result<(), String> {
+fn normalize_tts_provider(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "volcengine" => "volcengine",
+        "system" => "system",
+        _ => "local",
+    }
+}
+
+/// 发音(单词/短语/试听):尊重用户配置的 `tts_provider` 来源边界——
+/// - `volcengine`:豆包优先 → 本地神经模型 → 系统 `say`
+/// - `local`(默认):本地神经模型优先 → 系统 `say`(不静默外发云端)
+/// - `system`:直走系统 `say`
+pub async fn speak(text: &str, provider: &str, voice: &str) -> Result<(), String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err("朗读内容为空".to_string());
     }
     let clipped: String = trimmed.chars().take(MAX_SPEAK_CHARS).collect();
+    let route = normalize_tts_provider(provider);
     stop();
 
-    // ① 豆包:发音精准度最高。
-    if let Some((app_id, token)) = volcengine_credentials() {
-        match volcengine_tts(&clipped, &app_id, &token, voice).await {
-            Ok(mp3) => {
-                return play_file(&mp3);
-            }
-            Err(e) => {
-                log::warn!("[speech] 发音豆包失败,降级本地模型: {e}");
+    if route == "system" {
+        return speak_system(&clipped);
+    }
+
+    // ① 仅当用户显式选择豆包时才请求云端 TTS。
+    if route == "volcengine" {
+        if let Some((app_id, token)) = volcengine_credentials() {
+            match volcengine_tts(&clipped, &app_id, &token, voice).await {
+                Ok(mp3) => {
+                    return play_temp_file(mp3);
+                }
+                Err(e) => {
+                    log::warn!("[speech] 发音豆包失败,降级本地模型: {e}");
+                }
             }
         }
     }
+
     // ② 内置本地模型。
-    let wav = std::env::temp_dir().join(format!("openless-say-{}.wav", std::process::id()));
+    let seq = SPEECH_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let wav = std::env::temp_dir().join(format!(
+        "openless-say-{}-{}.wav",
+        std::process::id(),
+        seq
+    ));
     let units = prosody_units(&clipped);
     let out = wav.clone();
     let ok = tokio::task::spawn_blocking(move || synth_units_to_wav(&units, 1.0, &out))
         .await
         .unwrap_or(false);
     if ok {
-        return play_file(&wav);
+        return play_temp_file(wav);
     }
+    let _ = std::fs::remove_file(&wav);
     // ③ 系统兜底。
     log::warn!("[speech] 本地模型不可用,发音降级系统音色");
     speak_system(&clipped)
 }
 
 pub fn stop() {
-    if let Some(mut child) = SPEAKING
+    if let Some(mut handle) = SPEAKING
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take()
     {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = handle.child.kill();
+        let _ = handle.child.wait();
+        if let Some(temp_path) = handle.temp_file.take() {
+            let _ = std::fs::remove_file(temp_path);
+        }
     }
 }
 
@@ -148,7 +181,12 @@ async fn volcengine_tts(
     if audio.is_empty() {
         return Err(format!("HTTP {status} 未收到音频数据"));
     }
-    let path = std::env::temp_dir().join(format!("openless-tts-{}.mp3", std::process::id()));
+    let seq = SPEECH_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "openless-tts-{}-{}.mp3",
+        std::process::id(),
+        seq
+    ));
     std::fs::write(&path, &audio).map_err(|e| format!("音频落盘失败: {e}"))?;
     log::info!(
         "[speech] 豆包 TTS OK speaker={} ({} chars → {} bytes)",
@@ -159,6 +197,75 @@ async fn volcengine_tts(
     Ok(path)
 }
 
+fn install_speaking_handle(child: Child, temp_file: Option<PathBuf>) {
+    let previous = {
+        let mut guard = SPEAKING.lock().unwrap_or_else(|p| p.into_inner());
+        guard.replace(SpeakingHandle { child, temp_file })
+    };
+    if let Some(mut old) = previous {
+        let _ = old.child.kill();
+        let _ = old.child.wait();
+        if let Some(old_path) = old.temp_file.take() {
+            let _ = std::fs::remove_file(old_path);
+        }
+    }
+}
+
+fn spawn_temp_cleanup_watcher(expected_path: PathBuf) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            let finished_path = {
+                let mut guard = SPEAKING.lock().unwrap_or_else(|p| p.into_inner());
+                let same_file = guard
+                    .as_ref()
+                    .and_then(|h| h.temp_file.as_ref())
+                    .is_some_and(|p| p == &expected_path);
+                if !same_file {
+                    return;
+                }
+                let exited = guard
+                    .as_mut()
+                    .is_none_or(|h| !matches!(h.child.try_wait(), Ok(None)));
+                if exited {
+                    guard.take().and_then(|mut h| h.temp_file.take())
+                } else {
+                    None
+                }
+            };
+            if let Some(path) = finished_path {
+                let _ = std::fs::remove_file(path);
+                return;
+            }
+        }
+    });
+}
+
+fn play_temp_file(path: PathBuf) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let child = match std::process::Command::new("/usr/bin/afplay")
+            .arg(&path)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("播放启动失败: {e}"));
+            }
+        };
+        install_speaking_handle(child, Some(path.clone()));
+        spawn_temp_cleanup_watcher(path);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = std::fs::remove_file(&path);
+        log::warn!("[speech] 当前平台暂不支持播放");
+        Ok(())
+    }
+}
+
 fn play_file(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -166,7 +273,7 @@ fn play_file(path: &std::path::Path) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map_err(|e| format!("播放启动失败: {e}"))?;
-        *SPEAKING.lock().unwrap_or_else(|p| p.into_inner()) = Some(child);
+        install_speaking_handle(child, None);
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -197,7 +304,7 @@ fn speak_system(text: &str) -> Result<(), String> {
             text.chars().count(),
             voice.unwrap_or("default")
         );
-        *SPEAKING.lock().unwrap_or_else(|p| p.into_inner()) = Some(child);
+        install_speaking_handle(child, None);
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -460,7 +567,11 @@ pub async fn start_reading(text: String, provider: &str, voice: &str, speed: f32
         let mut played = if use_volc_short {
             match volcengine_credentials() {
                 Some((app_id, token)) => match volcengine_tts(&segment_text, &app_id, &token, voice).await {
-                    Ok(mp3) => play_file_and_wait(&mp3, gen).await,
+                    Ok(mp3) => {
+                        let ok = play_file_and_wait(&mp3, gen).await;
+                        let _ = std::fs::remove_file(&mp3);
+                        ok
+                    }
                     Err(e) => {
                         log::warn!("[speech] reading 豆包段失败,降级: {e}");
                         false
@@ -576,7 +687,7 @@ async fn speak_system_and_wait(text: &str, speed: f32, gen: u64) -> bool {
                 return false;
             }
         };
-        *SPEAKING.lock().unwrap_or_else(|p| p.into_inner()) = Some(child);
+        install_speaking_handle(child, None);
         READ_PHASE.store(2, Ordering::SeqCst);
         wait_current_playback(gen).await
     }
@@ -594,23 +705,22 @@ async fn wait_current_playback(gen: u64) -> bool {
             stop();
             return false;
         }
-        let done = {
+        let (done, temp_to_remove) = {
             let mut guard = SPEAKING.lock().unwrap_or_else(|p| p.into_inner());
             match guard.as_mut() {
-                None => true,
-                Some(child) => match child.try_wait() {
-                    Ok(Some(_)) => {
-                        *guard = None;
-                        true
+                None => (true, None),
+                Some(handle) => match handle.child.try_wait() {
+                    Ok(Some(_)) | Err(_) => {
+                        let temp = guard.take().and_then(|mut h| h.temp_file.take());
+                        (true, temp)
                     }
-                    Ok(None) => false,
-                    Err(_) => {
-                        *guard = None;
-                        true
-                    }
+                    Ok(None) => (false, None),
                 },
             }
         };
+        if let Some(path) = temp_to_remove {
+            let _ = std::fs::remove_file(path);
+        }
         if done {
             return READ_GEN.load(Ordering::SeqCst) == gen;
         }
@@ -951,5 +1061,13 @@ mod tests {
         assert_eq!(pick_voice("沙箱是一种隔离机制"), Some("Tingting"));
         // 中英混排:中文过两成即用中文音色(混排句由中文音色读更自然)。
         assert_eq!(pick_voice("这个 sandbox 很安全"), Some("Tingting"));
+    }
+
+    #[test]
+    fn normalize_tts_provider_defaults_unknown_to_local() {
+        assert_eq!(super::normalize_tts_provider("volcengine"), "volcengine");
+        assert_eq!(super::normalize_tts_provider("  SYSTEM "), "system");
+        assert_eq!(super::normalize_tts_provider("local"), "local");
+        assert_eq!(super::normalize_tts_provider(""), "local");
     }
 }

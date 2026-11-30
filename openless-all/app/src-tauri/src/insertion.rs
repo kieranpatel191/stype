@@ -34,9 +34,9 @@ impl TextInserter {
         Self
     }
 
-    /// Insert `text` at the current cursor position.
-    /// `restore_clipboard_after_paste` 仅在 Windows/Linux 路径下决定 paste 之后是否恢复
-    /// 用户原剪贴板。macOS 走 AX 直写，参数被忽略。详见 issue #111。
+    /// Insert `text` at the current cursor position on Windows/Linux via clipboard + synthetic paste.
+    /// `restore_clipboard_after_paste` 决定模拟粘贴之后是否异步恢复用户原剪贴板
+    /// （macOS 的同名分支同样支持多类型 NSPasteboard 快照恢复）。详见 issue #111。
     /// `paste_shortcut` 决定 Windows/Linux 上模拟按下的粘贴快捷键。详见 issue #360：
     /// kitty/alacritty 等终端只接受 Ctrl+Shift+V，硬编码 Ctrl+V 会被吞掉。
     #[cfg(not(target_os = "macos"))]

@@ -66,18 +66,20 @@ export function renderQaMarkdown(markdown: string): string {
 }
 
 /** 把 LLM 按约定标注的 [[关联词]] 转成可点击的下钻按钮。
- *  在 marked 渲染之后做:此时词内容已被转义,插入的按钮标签是我们自己的,安全。
- *  跳过 <pre>/<code> 段,避免把代码里的双方括号误伤。 */
+ *  在 marked 渲染之后做:跳过 <pre>/<code> 代码段以及任意 HTML 标签 `<...>` 内部属性,
+ *  避免链接 href / title / alt 属性中出现 `[[...]]` 时破坏 DOM 属性结构。 */
 export function linkifyTerms(html: string): string {
-  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/g);
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/g);
   return parts
     .map((part, index) => {
-      if (index % 2 === 1) return part; // 代码段原样
+      if (index % 2 === 1) return part; // 代码块或 HTML 标签原样保留
       return part.replace(
         /\[\[([^\[\]<>]{1,48}?)\]\]/g,
         (_m, term: string) => {
-          const clean = term.trim();
-          return `<button type="button" class="qa-term" data-term="${clean.replace(/"/g, '&quot;')}">${clean}</button>`;
+          const decoded = decodeHtmlEntities(term.trim());
+          if (!decoded) return _m;
+          const safe = escapeHtml(decoded);
+          return `<button type="button" class="qa-term" data-term="${safe}">${safe}</button>`;
         },
       );
     })

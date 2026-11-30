@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { FloatingShell } from './components/FloatingShell';
 import { detectOS } from './components/WindowChrome';
 import {
   checkAccessibilityPermission,
@@ -14,6 +13,9 @@ import {
 } from './lib/windowHotkeyFallback';
 import { HotkeySettingsProvider } from './state/HotkeySettingsContext';
 
+const FloatingShell = lazy(() =>
+  import('./components/FloatingShell').then(module => ({ default: module.FloatingShell })),
+);
 const Capsule = lazy(() => import('./components/Capsule').then(module => ({ default: module.Capsule })));
 const Onboarding = lazy(() => import('./components/Onboarding').then(module => ({ default: module.Onboarding })));
 const QaPanel = lazy(() => import('./pages/QaPanel').then(module => ({ default: module.QaPanel })));
@@ -189,11 +191,13 @@ export function App({ isCapsule, isQa, isAssistant, isPanel, isAnnotate }: AppPr
   }
   return (
     <HotkeySettingsProvider>
-      {gate === 'onboarding' ? (
-        <Suspense fallback={<StartupShell />}>
+      <Suspense fallback={<StartupShell />}>
+        {gate === 'onboarding' ? (
           <Onboarding onComplete={() => setGate('ready')} />
-        </Suspense>
-      ) : <FloatingShell />}
+        ) : (
+          <FloatingShell />
+        )}
+      </Suspense>
     </HotkeySettingsProvider>
   );
 }

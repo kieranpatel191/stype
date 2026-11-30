@@ -522,6 +522,131 @@ fn active_style_memory_entry_count(
 /// 4. 流结束 / 失败 / 取消 → drop mpsc 发送端 → typer 任务 drain 完剩余 delta 退出 →
 ///    `restore_input_source` 恢复用户原输入源（macOS 才有意义，其他平台 no-op）。
 /// 5. 返回 `(polished, polish_error, already_streamed)`：
+const BUFFERED_STREAM_PREVIEW_INTERVAL_MS: u64 = 140;
+
+struct BufferedStreamingPolishRequest<'a> {
+    raw: &'a RawTranscript,
+    mode: PolishMode,
+    hotwords: &'a [String],
+    style_system_prompt: &'a str,
+    working_languages: &'a [String],
+    chinese_script_preference: crate::types::ChineseScriptPreference,
+    output_language_preference: crate::types::OutputLanguagePreference,
+    llm_thinking_enabled: bool,
+    front_app: Option<&'a str>,
+    prior_turns: &'a [(String, String)],
+    elapsed_ms: u64,
+    processing_started_at: std::time::Instant,
+}
+
+fn format_buffered_stream_preview(accumulated: &str) -> Option<String> {
+    let normalized = accumulated
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(format!("生成中：{}", preview_text(&normalized, 28)))
+}
+
+/// 当 `StreamGuard` 因精准优先（个人词库 / 纠错规则 / 场景路由 / 专家包）禁用目标窗口直写流式时，
+/// 仍在内存中走 SSE 流式接收：
+/// 1. 真实采集 `llm_first_token_ms`（此前非直写分支恒为 `None`）；
+/// 2. 按 140ms 节流刷新胶囊 `生成中：…` 预览，缩短用户体感等待；
+/// 3. 用户按 Esc 取消时通过 `should_cancel` 立即中断 SSE 连接，避免继续消耗 token；
+/// 4. 完整结果拼齐后再交回调用方执行个人词库替换、纠错规则与专家包格式校验，最终一次性上屏。
+async fn run_buffered_streaming_polish(
+    inner: &Arc<Inner>,
+    req: BufferedStreamingPolishRequest<'_>,
+) -> (String, Option<String>, Option<u64>) {
+    let first_token_ms = Arc::new(AtomicU64::new(0));
+    let first_token_for_delta = Arc::clone(&first_token_ms);
+    let last_preview_ms = Arc::new(AtomicU64::new(0));
+    let preview_buffer = Arc::new(Mutex::new(String::new()));
+    let preview_buffer_for_delta = Arc::clone(&preview_buffer);
+    let inner_for_preview = Arc::clone(inner);
+    let inner_for_cancel = Arc::clone(inner);
+    let started_at = req.processing_started_at;
+    let elapsed_ms = req.elapsed_ms;
+
+    let outcome = super::polish_or_passthrough_streaming(
+        req.raw,
+        req.mode,
+        req.hotwords,
+        req.style_system_prompt,
+        req.working_languages,
+        req.chinese_script_preference,
+        req.output_language_preference,
+        req.llm_thinking_enabled,
+        req.front_app,
+        req.prior_turns,
+        move |delta: &str| {
+            let now_ms = elapsed_since(started_at).max(1);
+            first_token_for_delta
+                .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst)
+                .ok();
+            if delta.is_empty() {
+                return;
+            }
+            let maybe_preview = {
+                let mut acc = preview_buffer_for_delta.lock();
+                acc.push_str(delta);
+                let prev_ms = last_preview_ms.load(Ordering::Relaxed);
+                if prev_ms == 0 || now_ms.saturating_sub(prev_ms) >= BUFFERED_STREAM_PREVIEW_INTERVAL_MS {
+                    last_preview_ms.store(now_ms, Ordering::Relaxed);
+                    format_buffered_stream_preview(&acc)
+                } else {
+                    None
+                }
+            };
+            if let Some(msg) = maybe_preview {
+                if !inner_for_preview.state.lock().cancelled {
+                    emit_capsule(
+                        &inner_for_preview,
+                        CapsuleState::Polishing,
+                        0.0,
+                        elapsed_ms,
+                        Some(msg),
+                        None,
+                    );
+                }
+            }
+        },
+        move || inner_for_cancel.state.lock().cancelled,
+    )
+    .await;
+
+    let recorded_first_token_ms = match first_token_ms.load(Ordering::SeqCst) {
+        0 => None,
+        ms => Some(ms),
+    };
+
+    match outcome {
+        super::StreamingPolishOutcome::Streamed(text) => (text, None, recorded_first_token_ms),
+        super::StreamingPolishOutcome::UnsupportedFallback => {
+            let (polished, err) = polish_or_passthrough(
+                req.raw,
+                req.mode,
+                req.hotwords,
+                req.style_system_prompt,
+                req.working_languages,
+                req.chinese_script_preference,
+                req.output_language_preference,
+                req.llm_thinking_enabled,
+                req.front_app,
+                req.prior_turns,
+            )
+            .await;
+            (polished, err, None)
+        }
+        super::StreamingPolishOutcome::Failed(reason) => {
+            log::error!("[coord] buffered streaming polish failed, falling back to raw: {reason}");
+            (req.raw.text.clone(), Some(reason), recorded_first_token_ms)
+        }
+    }
+}
+
 ///    - 成功：`(text, None, true)` — 字符已经在屏幕上，调用方应当跳过 `inserter.insert`
 ///    - 失败：`(raw_text, Some(reason), false)` — 流式过程出错，调用方走 raw 一次性兜底
 ///    - 不支持：`run_streaming_polish` 内部直接调 `polish_or_passthrough` 透明降级
@@ -2478,20 +2603,25 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         )
         .await
     } else {
-        let (p, e) = polish_or_passthrough(
-            &raw,
-            mode,
-            &hotword_strs,
-            &style_system_prompt,
-            &working_languages,
-            chinese_script_preference,
-            output_language_preference,
-            llm_thinking_enabled,
-            front_app.as_deref(),
-            &prior_turns,
+        let (p, e, first_ms) = run_buffered_streaming_polish(
+            inner,
+            BufferedStreamingPolishRequest {
+                raw: &raw,
+                mode,
+                hotwords: &hotword_strs,
+                style_system_prompt: &style_system_prompt,
+                working_languages: &working_languages,
+                chinese_script_preference,
+                output_language_preference,
+                llm_thinking_enabled,
+                front_app: front_app.as_deref(),
+                prior_turns: &prior_turns,
+                elapsed_ms: elapsed,
+                processing_started_at,
+            },
         )
         .await;
-        (p, e, false, None)
+        (p, e, false, first_ms)
     };
     if let Some(ms) = llm_first_token_ms {
         latency.llm_first_token_ms = Some(ms);
@@ -3256,5 +3386,13 @@ mod tests {
         assert!(prompt.contains("在 Cursor 中优先输出工程推进口吻"));
         assert!(prompt.contains("需要补齐测试方式和 Done When"));
         assert!(prompt.contains("尽量避免这些表达：以下是"));
+    }
+
+    #[test]
+    fn buffered_stream_preview_collapses_whitespace_and_skips_blank() {
+        assert_eq!(super::format_buffered_stream_preview("   \n\t  "), None);
+        let preview = super::format_buffered_stream_preview("## 结论\n\n先把  ActiveAsr  统一落地")
+            .expect("non-empty preview");
+        assert_eq!(preview, "生成中：## 结论 先把 ActiveAsr 统一落地");
     }
 }
