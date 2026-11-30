@@ -48,6 +48,7 @@ import type {
   UpdateChannel,
   UpdateHistoryFinalTextResult,
   ObservedPostInsertEdit,
+  AppCatalogCategory,
   UsageSummary,
   UserPreferences,
   VocabPresetStore,
@@ -1468,6 +1469,41 @@ export function dismissPendingStyleLearning(id: string): Promise<boolean> {
 
 export function clearPendingStyleLearning(): Promise<void> {
   return invokeOrMock('clear_pending_style_learning', {}, () => undefined);
+}
+
+export function listAppCatalog(): Promise<AppCatalogCategory[]> {
+  return invokeOrMock('list_app_catalog', {}, () => [
+    {
+      id: 'coding_ide',
+      matchers: ['cursor', 'com.todesktop.230313mzl4w4u92', 'visual studio code', 'xcode', 'terminal', 'iterm', 'warp'],
+      apps: [{ name: 'Cursor', matcher: 'com.todesktop.230313mzl4w4u92' }, { name: 'VS Code', matcher: 'com.microsoft.VSCode' }],
+    },
+    {
+      id: 'instant_messaging',
+      matchers: ['微信', 'wechat', '飞书', 'feishu', 'lark', '钉钉', 'slack', 'discord', 'telegram'],
+      apps: [{ name: 'WeChat', matcher: 'com.tencent.xinWeChat' }, { name: 'Feishu', matcher: 'com.electron.lark' }],
+    },
+    {
+      id: 'email_client',
+      matchers: ['mail', 'com.apple.mail', 'outlook', 'spark', 'thunderbird'],
+      apps: [{ name: 'Apple Mail', matcher: 'com.apple.mail' }, { name: 'Outlook', matcher: 'com.microsoft.Outlook' }],
+    },
+    {
+      id: 'notes_knowledge',
+      matchers: ['notion', 'obsidian', 'notes', '备忘录', 'craft', 'typora'],
+      apps: [{ name: 'Notion', matcher: 'notion.id' }, { name: 'Obsidian', matcher: 'md.obsidian' }],
+    },
+    {
+      id: 'docs_collab',
+      matchers: ['word', 'wps', 'pages', 'linear', 'figma'],
+      apps: [{ name: 'Linear', matcher: 'com.linear' }, { name: 'Figma', matcher: 'com.figma.Desktop' }],
+    },
+    {
+      id: 'web_browser',
+      matchers: ['google chrome', 'arc', 'safari', 'microsoft edge', 'firefox'],
+      apps: [{ name: 'Chrome', matcher: 'com.google.Chrome' }, { name: 'Safari', matcher: 'com.apple.Safari' }],
+    },
+  ]);
 }
 
 export function insertText(text: string): Promise<InsertStatus> {

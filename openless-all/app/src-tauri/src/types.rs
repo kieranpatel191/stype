@@ -3825,6 +3825,21 @@ pub struct ObservedPostInsertEdit {
     pub candidate: StyleEditLearningCandidate,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCatalogEntry {
+    pub name: String,
+    pub matcher: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCatalogCategory {
+    pub id: String,
+    pub matchers: Vec<String>,
+    pub apps: Vec<AppCatalogEntry>,
+}
+
 /// Snapshot of credentials read from vault — only what the UI needs to know
 /// (whether keys are set; never the values themselves).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -189,6 +189,7 @@ struct Inner {
     screenshot_area_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     screenshot_full_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     output_length_override_level: Mutex<Option<u8>>,
+    skip_scene_recognition_once: AtomicBool,
     /// 翻译模式触发标志。每次 begin_session 重置为 false；modifier-only 翻译键
     /// 在会话早期阶段 toggle 这个 flag；end_session 在调 polish/translate 前读
     /// 这个 flag + translation_target_language 决定走哪条管线。详见 issue #4。
@@ -326,6 +327,7 @@ impl Coordinator {
                     screenshot_area_hotkey: Mutex::new(None),
                     screenshot_full_hotkey: Mutex::new(None),
                     output_length_override_level: Mutex::new(None),
+                skip_scene_recognition_once: AtomicBool::new(false),
                     translation_modifier_seen: AtomicBool::new(false),
                     translation_modifier_pending_at: Mutex::new(None),
                     translation_hotkey_session_active: AtomicBool::new(false),
@@ -407,6 +409,7 @@ impl Coordinator {
                 screenshot_area_hotkey: Mutex::new(None),
                 screenshot_full_hotkey: Mutex::new(None),
                 output_length_override_level: Mutex::new(None),
+                skip_scene_recognition_once: AtomicBool::new(false),
                 translation_modifier_seen: AtomicBool::new(false),
                 translation_modifier_pending_at: Mutex::new(None),
                 translation_hotkey_session_active: AtomicBool::new(false),

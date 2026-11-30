@@ -2012,4 +2012,13 @@ export const zhTW: typeof zhCN = {
     capsuleBgPolishing: '上一句潤色上屏中 ({{count}})',
     capsuleClipboardAttached: '已關聯新複製文字',
   },
+  appCatalog: {
+    presetsLabel: '一鍵綁定主流軟體分類（免查 Bundle ID · 留空觸發詞即進入該類軟體自動切風格）',
+    coding_ide: '程式與終端 IDE',
+    instant_messaging: '即時通訊聊天',
+    email_client: '郵件用戶端',
+    notes_knowledge: '筆記與知識庫',
+    docs_collab: '協同與文件辦公',
+    web_browser: '主流瀏覽器',
+  },
 };

@@ -1223,6 +1223,9 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
     // 翻译模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
     reset_translation_modifier_for_new_session(inner);
     inner
+        .skip_scene_recognition_once
+        .store(false, Ordering::SeqCst);
+    inner
         .active_live_clipboard_attached
         .store(false, Ordering::SeqCst);
     if inner.prefs.get().live_clipboard_context_enabled {
@@ -2549,7 +2552,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let translation_active =
         inner.translation_modifier_seen.load(Ordering::SeqCst) && !translation_target.is_empty();
     let scene_route_started_at = std::time::Instant::now();
+    let skip_scene_once = inner.skip_scene_recognition_once.swap(false, Ordering::SeqCst);
     let scene_recognition_enabled = !translation_active
+        && !skip_scene_once
         && prefs.scene_recognition.global_mode != crate::types::SceneRecognitionMode::Off;
     let (enabled_style_packs, scene_recognition_route) = if scene_recognition_enabled {
         let available_style_packs = match inner.style_packs.list() {

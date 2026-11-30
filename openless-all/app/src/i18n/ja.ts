@@ -1771,4 +1771,13 @@ export const ja: typeof zhCN = {
     capsuleBgPolishing: '前の文を整形中 ({{count}})',
     capsuleClipboardAttached: 'コピー内容を連携済',
   },
+  appCatalog: {
+    presetsLabel: '定番アプリ分類をワンクリック紐付け（トリガー語を空欄にすると該当アプリ起動時に自動適用）',
+    coding_ide: '開発・ターミナル IDE',
+    instant_messaging: 'チャット・メッセンジャー',
+    email_client: 'メールクライアント',
+    notes_knowledge: 'ノート・ナレッジ',
+    docs_collab: 'ドキュメント・協業',
+    web_browser: 'Webブラウザ',
+  },
 };

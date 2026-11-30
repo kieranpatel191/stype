@@ -2012,4 +2012,13 @@ export const en: typeof zhCN = {
     capsuleBgPolishing: 'Polishing previous ({{count}})',
     capsuleClipboardAttached: 'Copied text attached',
   },
+  appCatalog: {
+    presetsLabel: '1-Click App Category Bindings (leave trigger phrases empty to auto-switch whenever inside these apps)',
+    coding_ide: 'Coding & Terminals',
+    instant_messaging: 'Instant Messaging',
+    email_client: 'Email Clients',
+    notes_knowledge: 'Notes & Wiki',
+    docs_collab: 'Docs & Collaboration',
+    web_browser: 'Web Browsers',
+  },
 };

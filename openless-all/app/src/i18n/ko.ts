@@ -1771,4 +1771,13 @@ export const ko: typeof zhCN = {
     capsuleBgPolishing: '이전 문장 다듬는 중 ({{count}})',
     capsuleClipboardAttached: '복사한 텍스트 연결됨',
   },
+  appCatalog: {
+    presetsLabel: '주요 앱 카테고리 원클릭 연결 (트리거 문구를 비워두면 해당 앱에서 자동으로 스타일 전환)',
+    coding_ide: '코딩 및 터미널 IDE',
+    instant_messaging: '메신저 채팅',
+    email_client: '이메일 클라이언트',
+    notes_knowledge: '노트 및 위키',
+    docs_collab: '문서 및 협업 도구',
+    web_browser: '웹 브라우저',
+  },
 };

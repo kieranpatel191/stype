@@ -111,22 +111,37 @@ fn evaluate_rule(
         return None;
     }
 
-    let matched_triggers = matched_needles(&rule.trigger_phrases, normalized_text);
-    if matched_triggers.is_empty() {
-        return None;
-    }
     let matched_apps = matched_needles(&rule.app_matchers, normalized_app);
-    let app_count_for_score = scoreable_app_count(&matched_triggers, &matched_apps);
-    let confidence = score_confidence(matched_triggers.len(), app_count_for_score);
+    let (matched_triggers, app_count_for_score, confidence, reasons) =
+        if rule.trigger_phrases.is_empty() {
+            if matched_apps.is_empty() {
+                return None;
+            }
+            let app_score_count = matched_apps.len().max(1);
+            let conf = 76_u8;
+            (
+                Vec::new(),
+                app_score_count,
+                conf,
+                vec![format!("应用分类绑定：{}", matched_apps.join("、"))],
+            )
+        } else {
+            let matched_triggers = matched_needles(&rule.trigger_phrases, normalized_text);
+            if matched_triggers.is_empty() {
+                return None;
+            }
+            let app_count_for_score = scoreable_app_count(&matched_triggers, &matched_apps);
+            let conf = score_confidence(matched_triggers.len(), app_count_for_score);
+            let mut reasons = Vec::new();
+            if !matched_apps.is_empty() {
+                reasons.push(format!("应用匹配：{}", matched_apps.join("、")));
+            }
+            reasons.push(format!("触发词：{}", matched_triggers.join("、")));
+            (matched_triggers, app_count_for_score, conf, reasons)
+        };
     if confidence < rule.min_confidence.clamp(1, 100) {
         return None;
     }
-
-    let mut reasons = Vec::new();
-    if !matched_apps.is_empty() {
-        reasons.push(format!("应用匹配：{}", matched_apps.join("、")));
-    }
-    reasons.push(format!("触发词：{}", matched_triggers.join("、")));
 
     Some(SceneRecognitionCandidate {
         route: SceneRecognitionRouteSnapshot {
@@ -179,7 +194,8 @@ fn coding_context_guard(
     started_at: Instant,
     best: &SceneRecognitionCandidate,
 ) -> Option<SceneRecognitionCandidate> {
-    if !is_coding_context(normalized_app)
+    if best.matched_triggers.is_empty()
+        || !is_coding_context(normalized_app)
         || !is_design_like_pack(&best.route.selected_style_pack_id)
         || best.route.selected_style_pack_id == BUILTIN_STYLE_PACK_EXPERT_CODING_AGENT_ID
         || input.base_style_pack_id == BUILTIN_STYLE_PACK_EXPERT_CODING_AGENT_ID
@@ -824,6 +840,78 @@ mod tests {
         .expect("route should match both rules");
         assert_eq!(
             route.selected_style_pack_id,
+            BUILTIN_STYLE_PACK_EXPERT_CODING_AGENT_ID
+        );
+    }
+
+    #[test]
+    fn app_only_rule_matches_without_spoken_triggers_and_yields_to_higher_trigger_match() {
+        let prefs = SceneRecognitionPrefs {
+            global_mode: SceneRecognitionMode::Auto,
+            rules: vec![
+                SceneRecognitionRule {
+                    id: "app.only.chat".into(),
+                    label: "Chat Light".into(),
+                    style_pack_id: BUILTIN_STYLE_PACK_EXPERT_WEB_DESIGN_ID.into(),
+                    trigger_phrases: Vec::new(),
+                    app_matchers: vec!["cursor".into(), "com.todesktop.230313mzl4w4u92".into()],
+                    exclude_phrases: vec!["原样输入".into()],
+                    min_confidence: 70,
+                    ..SceneRecognitionRule::default()
+                },
+                SceneRecognitionRule {
+                    id: "specific.coding".into(),
+                    label: "Coding Specific".into(),
+                    style_pack_id: BUILTIN_STYLE_PACK_EXPERT_CODING_AGENT_ID.into(),
+                    trigger_phrases: vec!["重构".into(), "接口".into(), "测试".into()],
+                    app_matchers: vec!["cursor".into()],
+                    min_confidence: 70,
+                    ..SceneRecognitionRule::default()
+                },
+            ],
+            use_window_title: false,
+        };
+
+        // Plain sentence without trigger words matches the pure App-bound rule in Cursor
+        let app_route = route_scene_recognition(SceneRecognitionInput {
+            prefs: &prefs,
+            base_style_pack_id: "builtin.light",
+            raw_text: "今天先把这一块整理干净",
+            front_app: Some("Cursor (com.todesktop.230313mzl4w4u92)"),
+            app_profile_id: None,
+            enabled_packs: &packs(),
+        })
+        .expect("app-only rule should match Cursor");
+        assert_eq!(
+            app_route.selected_style_pack_id,
+            BUILTIN_STYLE_PACK_EXPERT_WEB_DESIGN_ID
+        );
+        assert!(app_route.applied);
+        assert!(app_route.reasons[0].contains("应用分类绑定"));
+
+        // Non-matching app does NOT trigger the app-only rule
+        assert!(route_scene_recognition(SceneRecognitionInput {
+            prefs: &prefs,
+            base_style_pack_id: "builtin.light",
+            raw_text: "今天先把这一块整理干净",
+            front_app: Some("Safari (com.apple.Safari)"),
+            app_profile_id: None,
+            enabled_packs: &packs(),
+        })
+        .is_none());
+
+        // Specific multi-trigger + app rule (confidence > 90) wins over pure app rule
+        let specific_route = route_scene_recognition(SceneRecognitionInput {
+            prefs: &prefs,
+            base_style_pack_id: "builtin.light",
+            raw_text: "请帮我重构这个接口并补齐测试",
+            front_app: Some("Cursor"),
+            app_profile_id: None,
+            enabled_packs: &packs(),
+        })
+        .expect("specific trigger+app rule should win");
+        assert_eq!(
+            specific_route.selected_style_pack_id,
             BUILTIN_STYLE_PACK_EXPERT_CODING_AGENT_ID
         );
     }

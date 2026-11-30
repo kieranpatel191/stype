@@ -14,6 +14,7 @@
 //! - coordinator: dictation state machine glue
 //! - commands: Tauri IPC surface
 
+mod app_catalog;
 mod asr;
 mod assistant;
 mod assistant_hotkey;
@@ -410,6 +411,7 @@ pub fn run() {
             commands::list_pending_style_learning,
             commands::dismiss_pending_style_learning,
             commands::clear_pending_style_learning,
+            commands::list_app_catalog,
             commands::insert_text,
             commands::insert_snippet,
             commands::confirm_pending_snippet,

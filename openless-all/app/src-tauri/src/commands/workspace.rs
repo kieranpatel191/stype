@@ -94,6 +94,11 @@ pub fn clear_pending_style_learning(coord: CoordinatorState<'_>) {
 }
 
 #[tauri::command]
+pub fn list_app_catalog() -> Vec<crate::types::AppCatalogCategory> {
+    crate::app_catalog::builtin_app_catalog()
+}
+
+#[tauri::command]
 pub fn insert_text(coord: CoordinatorState<'_>, text: String) -> Result<InsertStatus, String> {
     coord.insert_reusable_text(text)
 }

@@ -957,3 +957,14 @@ export interface ObservedPostInsertEdit {
   editedSpan: string;
   candidate: StyleEditLearningCandidate;
 }
+
+export interface AppCatalogEntry {
+  name: string;
+  matcher: string;
+}
+
+export interface AppCatalogCategory {
+  id: string;
+  matchers: string[];
+  apps: AppCatalogEntry[];
+}

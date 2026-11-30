@@ -984,6 +984,36 @@ pub(super) fn scene_recognition_hotkey_target_mode(current: SceneRecognitionMode
 }
 
 pub(super) fn cycle_scene_recognition_mode(inner: &Arc<Inner>) {
+    let active_recording = {
+        let st = inner.state.lock();
+        matches!(
+            st.phase,
+            SessionPhase::Starting | SessionPhase::Listening
+        )
+            .then(|| st.started_at.elapsed().as_millis() as u64)
+    };
+    if let Some(elapsed_ms) = active_recording {
+        let prev = inner
+            .skip_scene_recognition_once
+            .fetch_xor(true, Ordering::SeqCst);
+        let now_skipping = !prev;
+        log::info!("[coord] scene recognition single-session bypass toggled: {now_skipping}");
+        let msg = if now_skipping {
+            "本次跳过自动风格"
+        } else {
+            "已恢复自动风格"
+        };
+        emit_capsule(
+            inner,
+            CapsuleState::Recording,
+            0.0,
+            elapsed_ms,
+            Some(msg.to_string()),
+            None,
+        );
+        return;
+    }
+
     let prefs = match inner.prefs.update(|prefs| {
         prefs.scene_recognition.global_mode =
             scene_recognition_hotkey_target_mode(prefs.scene_recognition.global_mode);

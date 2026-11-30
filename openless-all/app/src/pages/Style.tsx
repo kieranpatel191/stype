@@ -7,6 +7,7 @@ import {
   getSettings,
   importStylePackFromZip,
   isTauri,
+  listAppCatalog,
   listStylePacks,
   previewStylePackRuntime,
   resetBuiltinStylePack,
@@ -17,6 +18,7 @@ import {
   upsertSceneRecognitionRule,
 } from '../lib/ipc';
 import type {
+  AppCatalogCategory,
   ExpertProfile,
   ExpertProfileKind,
   PolishMode,
@@ -430,8 +432,11 @@ export function Style() {
     }
   };
 
+  const [appCatalog, setAppCatalog] = useState<AppCatalogCategory[]>([]);
+
   useEffect(() => {
     void loadPacks();
+    void listAppCatalog().then(setAppCatalog).catch(() => setAppCatalog([]));
   }, []);
 
   useEffect(() => {
@@ -1743,6 +1748,48 @@ export function Style() {
                           />
                         </label>
                       </div>
+
+                      {appCatalog.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <span style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>
+                            {t('appCatalog.presetsLabel')}
+                          </span>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {appCatalog.map(category => {
+                              const currentSet = new Set(sceneRule.appMatchers.map(item => item.toLowerCase()));
+                              const isBound = category.matchers.slice(0, 3).every(m => currentSet.has(m.toLowerCase()));
+                              return (
+                                <button
+                                  key={category.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const next = isBound
+                                      ? sceneRule.appMatchers.filter(
+                                          item => !category.matchers.some(m => m.toLowerCase() === item.toLowerCase()),
+                                        )
+                                      : Array.from(new Set([...sceneRule.appMatchers, ...category.matchers]));
+                                    void updateSceneRuleForDraft({ appMatchers: next });
+                                  }}
+                                  style={{
+                                    padding: '4px 10px',
+                                    borderRadius: 'var(--ol-r-pill)',
+                                    border: `0.5px solid ${isBound ? 'var(--ol-blue)' : 'var(--ol-line-strong)'}`,
+                                    background: isBound ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
+                                    color: isBound ? 'var(--ol-blue)' : 'var(--ol-ink-2)',
+                                    fontSize: 11.5,
+                                    fontWeight: isBound ? 600 : 500,
+                                    fontFamily: 'inherit',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {isBound ? '✓ ' : '+ '}
+                                  {t(`appCatalog.${category.id}`)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
                         <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

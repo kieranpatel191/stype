@@ -2010,4 +2010,13 @@ export const zhCN = {
     capsuleBgPolishing: '上一句润色上屏中 ({{count}})',
     capsuleClipboardAttached: '已关联新复制文本',
   },
+  appCatalog: {
+    presetsLabel: '一键绑定主流软件分类（免查 Bundle ID · 留空触发词即进入该类软件自动切风格）',
+    coding_ide: '编程与终端 IDE',
+    instant_messaging: '即时通讯聊天',
+    email_client: '邮件客户端',
+    notes_knowledge: '笔记与知识库',
+    docs_collab: '协同与文档办公',
+    web_browser: '主流浏览器',
+  },
 };
