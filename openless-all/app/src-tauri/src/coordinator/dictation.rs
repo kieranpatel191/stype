@@ -193,8 +193,9 @@ fn build_context_evidence(
     ContextEvidenceSnapshot {
         history_turn_count: prior_turn_count.min(u32::MAX as usize) as u32,
         history_window_minutes,
-        matched_term_count: matched_term_count.min(u32::MAX as u64) as u32,
+        matched_term_count: matched_term_count.min(u64::from(u32::MAX)) as u32,
         applied_correction_count: applied_correction_count.min(u32::MAX as usize) as u32,
+        applied_style_memory_count: 0,
     }
 }
 
@@ -2836,6 +2837,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         used_personal_terms: personal_term_correction_count > 0,
         used_style_pack: mode != PolishMode::Raw || raw_uses_llm,
         used_scene_recognition: scene_recognition_route.is_some(),
+        used_style_memory: false,
     };
     let context_evidence = build_context_evidence(
         history_context_count,

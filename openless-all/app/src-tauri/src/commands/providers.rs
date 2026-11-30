@@ -255,6 +255,20 @@ pub fn get_stype_doctor_status(coord: CoordinatorState<'_>) -> StypeDoctorStatus
     }
 }
 
+#[tauri::command]
+pub async fn get_speed_doctor_snapshot(
+    coord: CoordinatorState<'_>,
+) -> Result<SpeedDoctorReport, String> {
+    Ok(coord.run_speed_doctor(false).await)
+}
+
+#[tauri::command]
+pub async fn run_speed_doctor_probe(
+    coord: CoordinatorState<'_>,
+) -> Result<SpeedDoctorReport, String> {
+    Ok(coord.run_speed_doctor(true).await)
+}
+
 pub(super) fn doctor_check(
     id: &str,
     label: &str,

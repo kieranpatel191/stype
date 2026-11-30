@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
+import { SpeedDoctorPanel } from '../components/SpeedDoctorPanel';
 import { ShortcutRecorder } from '../components/ShortcutRecorder';
 import { detectOS } from '../components/WindowChrome';
 import { isHotkeyModeMigrationNoticeActive } from '../lib/hotkeyMigration';
@@ -199,6 +200,7 @@ export function Settings({ embedded = false, initialSection = 'recording' }: Set
           {section === 'recording' && <RecordingSection />}
           {section === 'providers' && (
             <>
+              <SpeedDoctorPanel onOpenRecording={() => setSection('recording')} />
               <ProvidersSection onOpenSection={setSection} />
               <TtsCard />
             </>

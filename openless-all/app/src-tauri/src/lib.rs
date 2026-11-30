@@ -30,6 +30,7 @@ mod insertion;
 mod llm_gemini;
 #[cfg(target_os = "macos")]
 mod mac_side_combo_hotkey;
+mod network_doctor;
 mod permissions;
 mod persistence;
 mod personal_terms;
@@ -384,6 +385,8 @@ pub fn run() {
             commands::stop_microphone_level_monitor,
             commands::get_credentials,
             commands::get_stype_doctor_status,
+            commands::get_speed_doctor_snapshot,
+            commands::run_speed_doctor_probe,
             commands::set_credential,
             commands::list_history,
             commands::delete_history_entry,

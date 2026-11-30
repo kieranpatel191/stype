@@ -42,8 +42,8 @@ use crate::types::{
     OutputLanguagePreference, PolishMode, RepolishStrategy, SceneRecognitionMode,
     SceneRecognitionPrefs, SceneRecognitionRule, ShortcutBinding, Snippet, SnippetMatch,
     StyleMemoryProfile, StylePack, StylePackKind, StylePackRuntimeDiagnostics, StyleSystemPrompts,
-    StypeDoctorCheck, StypeDoctorCheckStatus, StypeDoctorStatus, TermPriority, UpdateChannel,
-    UserPreferences, VocabPresetStore, WindowsImeStatus,
+    SpeedDoctorReport, StypeDoctorCheck, StypeDoctorCheckStatus, StypeDoctorStatus, TermPriority,
+    UpdateChannel, UserPreferences, VocabPresetStore, WindowsImeStatus,
 };
 
 type CoordinatorState<'a> = State<'a, Arc<Coordinator>>;

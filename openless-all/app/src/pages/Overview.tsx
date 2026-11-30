@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
+import { SpeedDoctorBadge, SpeedDoctorPanel } from '../components/SpeedDoctorPanel';
 import { KbdCap } from '../components/ui/KbdCap';
 import { Waveform } from '../components/ui/Waveform';
 import { formatComboLabel } from '../lib/hotkey';
@@ -88,6 +89,7 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
   const [capsule, setCapsule] = useState<CapsulePayload | null>(null);
   // 极简首页(L 稿构图)里,能力地图/首次测试/自检默认收起,这里是手动展开开关(仅本次会话)。
   const [showToolkit, setShowToolkit] = useState(false);
+  const [showSpeedDoctor, setShowSpeedDoctor] = useState(false);
   // 凭证是否已从后端加载过一次:避免用占位 false 误判"未配置"而闪一下引导版首页。
   const [credsLoaded, setCredsLoaded] = useState(false);
   const [creds, setCreds] = useState<CredentialsStatus>({
@@ -323,12 +325,26 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
           {permissionOk(permissions.accessibility) && (
             <ProviderCard name={t('overview.a11yName')} status="configured" configuredText={t('overview.a11yGranted')} />
           )}
+          <SpeedDoctorBadge
+            open={showSpeedDoctor}
+            onToggle={() => setShowSpeedDoctor(v => !v)}
+            refreshToken={history.length}
+          />
           <div style={{ marginLeft: 'auto' }}>
             <Btn size="sm" variant="ghost" onClick={() => setShowToolkit(v => !v)}>
               {showToolkit ? t('overview.toolkitHide') : t('overview.toolkitShow')}
             </Btn>
           </div>
         </div>
+
+        {showSpeedDoctor && (
+          <SpeedDoctorPanel
+            refreshToken={history.length}
+            onOpenProviders={() => onOpenSettings?.('providers')}
+            onOpenRecording={() => onOpenSettings?.()}
+            style={{ marginBottom: 18 }}
+          />
+        )}
 
         {showToolkit && guidanceStack}
 
@@ -353,9 +369,23 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
       {/* Soft Current hero:问候(签名 serif)+ slogan + 装饰声纹。数据逻辑不变,只是重排。 */}
       <OverviewHero />
 
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 18 }}>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 18 }}>
         {statusPills}
+        <SpeedDoctorBadge
+          open={showSpeedDoctor}
+          onToggle={() => setShowSpeedDoctor(v => !v)}
+          refreshToken={history.length}
+        />
       </div>
+
+      {showSpeedDoctor && (
+        <SpeedDoctorPanel
+          refreshToken={history.length}
+          onOpenProviders={() => onOpenSettings?.('providers')}
+          onOpenRecording={() => onOpenSettings?.()}
+          style={{ marginBottom: 18 }}
+        />
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 18 }}>
         <Metric icon="hash" label={t('overview.metricChars')} value={historyError ? '—' : metrics.charsToday.toLocaleString()} trend={historyError ? t('overview.historyLoadError') : t('overview.metricSegments', { count: metrics.segmentsToday })} />

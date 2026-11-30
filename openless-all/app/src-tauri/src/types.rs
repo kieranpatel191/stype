@@ -108,6 +108,10 @@ pub struct DictationLatency {
     pub stream_guard_reason: Option<String>,
     #[serde(default)]
     pub correction_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_bypass_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u32>,
 }
 
 impl Default for DictationLatency {
@@ -127,6 +131,8 @@ impl Default for DictationLatency {
             total_ms: None,
             stream_guard_reason: None,
             correction_outcome: None,
+            fast_bypass_reason: None,
+            cached_prompt_tokens: None,
         }
     }
 }
@@ -276,6 +282,8 @@ pub struct ContextUsageSnapshot {
     pub used_style_pack: bool,
     #[serde(default)]
     pub used_scene_recognition: bool,
+    #[serde(default)]
+    pub used_style_memory: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -285,6 +293,8 @@ pub struct ContextEvidenceSnapshot {
     pub history_window_minutes: u32,
     pub matched_term_count: u32,
     pub applied_correction_count: u32,
+    #[serde(default)]
+    pub applied_style_memory_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2178,6 +2188,30 @@ pub struct UserPreferences {
     /// 默认 true（更接近用户习惯）。
     #[serde(default = "default_true")]
     pub streaming_insert_save_clipboard: bool,
+    /// 短句免润色极速直通：Light 模式下无口头赘词的超短句直接跳过云端 LLM 毫秒级上屏。
+    #[serde(default = "default_true")]
+    pub short_utterance_bypass: bool,
+    /// 短句极速直通最大字符数阈值（默认 6，有效范围 2..=20）。
+    #[serde(default = "default_short_utterance_max_chars")]
+    pub short_utterance_max_chars: u32,
+    /// 录音期间监听剪贴板新增文本并作为上下文素材交给润色/专家包（默认开启）。
+    #[serde(default = "default_true")]
+    pub live_clipboard_context_enabled: bool,
+    /// 多显示器胶囊定位策略：activeCursor（跟随当前鼠标所在屏幕）| primary（固定主屏）。
+    #[serde(default)]
+    pub capsule_monitor_policy: CapsuleMonitorPolicy,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CapsuleMonitorPolicy {
+    #[default]
+    ActiveCursor,
+    Primary,
+}
+
+fn default_short_utterance_max_chars() -> u32 {
+    6
 }
 
 fn default_local_asr_model() -> String {
@@ -2330,6 +2364,14 @@ struct UserPreferencesWire {
     streaming_insert: Option<bool>,
     #[serde(default = "default_true")]
     streaming_insert_save_clipboard: bool,
+    #[serde(default = "default_true")]
+    short_utterance_bypass: bool,
+    #[serde(default = "default_short_utterance_max_chars")]
+    short_utterance_max_chars: u32,
+    #[serde(default = "default_true")]
+    live_clipboard_context_enabled: bool,
+    #[serde(default)]
+    capsule_monitor_policy: CapsuleMonitorPolicy,
 }
 
 impl Default for UserPreferencesWire {
@@ -2406,6 +2448,10 @@ impl Default for UserPreferencesWire {
             start_minimized: prefs.start_minimized,
             streaming_insert: None,
             streaming_insert_save_clipboard: prefs.streaming_insert_save_clipboard,
+            short_utterance_bypass: prefs.short_utterance_bypass,
+            short_utterance_max_chars: prefs.short_utterance_max_chars,
+            live_clipboard_context_enabled: prefs.live_clipboard_context_enabled,
+            capsule_monitor_policy: prefs.capsule_monitor_policy,
         }
     }
 }
@@ -2523,6 +2569,10 @@ impl<'de> Deserialize<'de> for UserPreferences {
             start_minimized: wire.start_minimized,
             streaming_insert: wire.streaming_insert.unwrap_or(true),
             streaming_insert_save_clipboard: wire.streaming_insert_save_clipboard,
+            short_utterance_bypass: wire.short_utterance_bypass,
+            short_utterance_max_chars: wire.short_utterance_max_chars.clamp(2, 20),
+            live_clipboard_context_enabled: wire.live_clipboard_context_enabled,
+            capsule_monitor_policy: wire.capsule_monitor_policy,
         })
     }
 }
@@ -3025,6 +3075,10 @@ impl Default for UserPreferences {
             start_minimized: false,
             streaming_insert: true,
             streaming_insert_save_clipboard: true,
+            short_utterance_bypass: true,
+            short_utterance_max_chars: default_short_utterance_max_chars(),
+            live_clipboard_context_enabled: true,
+            capsule_monitor_policy: CapsuleMonitorPolicy::ActiveCursor,
         }
     }
 }
@@ -3554,6 +3608,170 @@ pub struct CapsulePayload {
     /// 当前 session 是否处于翻译模式（用户按过 Shift）。前端用它在胶囊顶部
     /// 渲染"正在翻译"标签，让用户立刻知道这次输出会走翻译管线。详见 issue #4。
     pub translation: bool,
+    #[serde(default)]
+    pub background_polishing_count: u32,
+    #[serde(default)]
+    pub live_clipboard_attached: bool,
+}
+
+/// 判断给定域名是否属于国内云厂商/网关直连白名单（默认绕过系统代理以避免绕行海外节点）。
+pub fn is_domestic_direct_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h.ends_with(".volces.com")
+        || h.ends_with(".bytedance.com")
+        || h == "dashscope.aliyuncs.com"
+        || h.ends_with(".aliyuncs.com")
+        || h.ends_with(".siliconflow.cn")
+        || h.ends_with(".bigmodel.cn")
+        || h.ends_with(".deepseek.com")
+        || h.ends_with(".moonshot.cn")
+        || h.ends_with(".minimaxi.com")
+        || h.ends_with(".xiaomimimo.com")
+        || h.ends_with(".morewater.vip")
+}
+
+/// 判断给定域名是否为本机回环地址。
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h == "localhost" {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedHealthGrade {
+    Excellent,
+    Good,
+    Slow,
+    Bottleneck,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedBottleneckKind {
+    HealthyFast,
+    ProxyDetourDomestic,
+    TunFakeIpHijack,
+    MissingProxyOverseas,
+    LlmHiddenThinking,
+    MicWakeSlow,
+    AsrEndpointSlow,
+    LlmEndpointSlow,
+    Unconfigured,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeedRemedyActionKind {
+    DisableLlmThinking,
+    CopyClashDirectRules,
+    EnableShortUtteranceBypass,
+    OpenProviderSettings,
+    SwitchToBuiltInMicrophone,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedRemedyAction {
+    pub kind: SpeedRemedyActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyEnvironmentProbe {
+    pub env_proxy_configured: bool,
+    pub system_http_proxy_enabled: bool,
+    pub system_socks_proxy_enabled: bool,
+    pub tun_interface_detected: bool,
+    pub tun_interface_names: Vec<String>,
+    pub fake_ip_hijacked: bool,
+    pub resolved_ips: Vec<String>,
+    pub loopback_accelerator_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointRouteRace {
+    pub target_label: String,
+    pub host: String,
+    pub is_domestic: bool,
+    pub is_local: bool,
+    pub stype_bypasses_system_proxy: bool,
+    pub direct_ms: Option<u64>,
+    pub direct_error: Option<String>,
+    pub proxy_ms: Option<u64>,
+    pub proxy_error: Option<String>,
+    pub detour_slowdown_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmStreamingProbeResult {
+    pub probed: bool,
+    pub provider_id: String,
+    pub model: String,
+    pub connect_and_headers_ms: Option<u64>,
+    pub ttft_ms: Option<u64>,
+    pub total_ms: Option<u64>,
+    pub reasoning_tokens: Option<u32>,
+    pub cached_prompt_tokens: Option<u32>,
+    pub suspected_thinking_stall_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationWaterfallSummary {
+    pub sample_count: usize,
+    pub median_total_ms: Option<u64>,
+    pub p90_total_ms: Option<u64>,
+    pub avg_mic_ready_ms: Option<u64>,
+    pub avg_asr_final_ms: Option<u64>,
+    pub avg_llm_first_token_ms: Option<u64>,
+    pub avg_llm_done_ms: Option<u64>,
+    pub avg_insert_ms: Option<u64>,
+    pub fast_bypass_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpeedDoctorInput {
+    pub active_asr_provider: String,
+    pub asr_configured: bool,
+    pub asr_probe_url: Option<String>,
+    pub asr_is_local: bool,
+    pub asr_bypasses_system_proxy: bool,
+    pub active_llm_provider: String,
+    pub llm_configured: bool,
+    pub llm_base_url: Option<String>,
+    pub llm_upstream_probe_url: Option<String>,
+    pub llm_api_key: Option<String>,
+    pub llm_model: String,
+    pub llm_thinking_enabled: bool,
+    pub llm_bypasses_system_proxy: bool,
+    pub short_utterance_bypass_enabled: bool,
+    pub include_live_network_probe: bool,
+    pub recent_sessions: Vec<DictationSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedDoctorReport {
+    pub generated_at: String,
+    pub grade: SpeedHealthGrade,
+    pub primary_bottleneck: SpeedBottleneckKind,
+    pub estimated_end_to_end_ms: Option<u64>,
+    pub potential_savings_ms: Option<u64>,
+    pub proxy_env: ProxyEnvironmentProbe,
+    pub asr_race: EndpointRouteRace,
+    pub llm_race: EndpointRouteRace,
+    pub llm_probe: LlmStreamingProbeResult,
+    pub waterfall: DictationWaterfallSummary,
+    pub remedies: Vec<SpeedRemedyAction>,
 }
 
 /// Snapshot of credentials read from vault — only what the UI needs to know
@@ -3672,6 +3890,7 @@ mod tests {
             history_window_minutes: 5,
             matched_term_count: 2,
             applied_correction_count: 1,
+            applied_style_memory_count: 0,
         };
 
         let json = serde_json::to_string(&evidence).unwrap();

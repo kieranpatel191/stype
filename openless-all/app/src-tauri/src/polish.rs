@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1366,23 +1365,14 @@ fn shared_http_pool_len_for_tests() -> usize {
     http_client_pool().lock().len()
 }
 
-fn should_bypass_proxy_for_base_url(base_url: &str) -> bool {
+pub(crate) fn should_bypass_proxy_for_base_url(base_url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
         return false;
     };
     let Some(host) = url.host_str() else {
         return false;
     };
-    let host_lower = host.to_ascii_lowercase();
-    if host_lower == "localhost"
-        || host_lower.ends_with(".volces.com")
-        || host_lower.ends_with(".bytedance.com")
-        || host_lower == "dashscope.aliyuncs.com"
-        || host_lower.ends_with(".dashscope.aliyuncs.com")
-    {
-        return true;
-    }
-    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    crate::types::is_loopback_host(host) || crate::types::is_domestic_direct_host(host)
 }
 
 fn should_retry_chat_request_error(error: &LLMError) -> bool {

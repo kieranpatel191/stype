@@ -21,6 +21,8 @@ export interface DictationLatency {
   totalMs?: number | null;
   streamGuardReason?: string | null;
   correctionOutcome?: string | null;
+  fastBypassReason?: string | null;
+  cachedPromptTokens?: number | null;
 }
 
 export interface PersonalTermCorrection {
@@ -84,6 +86,7 @@ export interface ContextUsageSnapshot {
   usedPersonalTerms: boolean;
   usedStylePack: boolean;
   usedSceneRecognition?: boolean;
+  usedStyleMemory?: boolean;
 }
 
 export interface ContextEvidenceSnapshot {
@@ -91,6 +94,7 @@ export interface ContextEvidenceSnapshot {
   historyWindowMinutes: number;
   matchedTermCount: number;
   appliedCorrectionCount: number;
+  appliedStyleMemoryCount?: number;
 }
 
 export interface DictationResultCardPayload {
@@ -571,7 +575,13 @@ export interface UserPreferences {
   /** 托盘左键是否弹出自绘快捷面板。false = 旧行为：左键直接打开主窗口。默认 true。
    *  右键始终是原生托盘菜单，不受此开关影响。 */
   trayLeftClickOpensPanel: boolean;
+  shortUtteranceBypass?: boolean;
+  shortUtteranceMaxChars?: number;
+  liveClipboardContextEnabled?: boolean;
+  capsuleMonitorPolicy?: CapsuleMonitorPolicy;
 }
+
+export type CapsuleMonitorPolicy = 'activeCursor' | 'primary';
 
 export interface MicrophoneDevice {
   name: string;
@@ -765,6 +775,8 @@ export interface CapsulePayload {
   insertedChars: number | null;
   /** 当前 session 是否处于翻译模式（用户已按过 Shift）。详见 issue #4。 */
   translation: boolean;
+  backgroundPolishingCount?: number;
+  liveClipboardAttached?: boolean;
 }
 
 export interface CredentialsStatus {
@@ -830,3 +842,91 @@ export type PermissionStatus =
   | 'notDetermined'
   | 'restricted'
   | 'notApplicable';
+
+export type SpeedHealthGrade = 'excellent' | 'good' | 'slow' | 'bottleneck';
+
+export type SpeedBottleneckKind =
+  | 'healthyFast'
+  | 'proxyDetourDomestic'
+  | 'tunFakeIpHijack'
+  | 'missingProxyOverseas'
+  | 'llmHiddenThinking'
+  | 'micWakeSlow'
+  | 'asrEndpointSlow'
+  | 'llmEndpointSlow'
+  | 'unconfigured';
+
+export type SpeedRemedyActionKind =
+  | 'disableLlmThinking'
+  | 'copyClashDirectRules'
+  | 'enableShortUtteranceBypass'
+  | 'openProviderSettings'
+  | 'switchToBuiltInMicrophone';
+
+export interface SpeedRemedyAction {
+  kind: SpeedRemedyActionKind;
+  payload?: string | null;
+}
+
+export interface ProxyEnvironmentProbe {
+  envProxyConfigured: boolean;
+  systemHttpProxyEnabled: boolean;
+  systemSocksProxyEnabled: boolean;
+  tunInterfaceDetected: boolean;
+  tunInterfaceNames: string[];
+  fakeIpHijacked: boolean;
+  resolvedIps: string[];
+  loopbackAcceleratorActive: boolean;
+}
+
+export interface EndpointRouteRace {
+  targetLabel: string;
+  host: string;
+  isDomestic: boolean;
+  isLocal: boolean;
+  stypeBypassesSystemProxy: boolean;
+  directMs: number | null;
+  directError: string | null;
+  proxyMs: number | null;
+  proxyError: string | null;
+  detourSlowdownRatio: number | null;
+}
+
+export interface LlmStreamingProbeResult {
+  probed: boolean;
+  providerId: string;
+  model: string;
+  connectAndHeadersMs: number | null;
+  ttftMs: number | null;
+  totalMs: number | null;
+  reasoningTokens: number | null;
+  cachedPromptTokens: number | null;
+  suspectedThinkingStallMs: number | null;
+  error: string | null;
+}
+
+export interface DictationWaterfallSummary {
+  sampleCount: number;
+  medianTotalMs: number | null;
+  p90TotalMs: number | null;
+  avgMicReadyMs: number | null;
+  avgAsrFinalMs: number | null;
+  avgLlmFirstTokenMs: number | null;
+  avgLlmDoneMs: number | null;
+  avgInsertMs: number | null;
+  fastBypassCount: number;
+}
+
+export interface SpeedDoctorReport {
+  generatedAt: string;
+  grade: SpeedHealthGrade;
+  primaryBottleneck: SpeedBottleneckKind;
+  estimatedEndToEndMs: number | null;
+  potentialSavingsMs: number | null;
+  proxyEnv: ProxyEnvironmentProbe;
+  asrRace: EndpointRouteRace;
+  llmRace: EndpointRouteRace;
+  llmProbe: LlmStreamingProbeResult;
+  waterfall: DictationWaterfallSummary;
+  remedies: SpeedRemedyAction[];
+}

@@ -1125,6 +1125,127 @@ impl Coordinator {
         &self.inner.style_memory
     }
 
+    pub async fn run_speed_doctor(&self, include_live_network_probe: bool) -> crate::types::SpeedDoctorReport {
+        let prefs = self.prefs().get();
+        let active_asr = CredentialsVault::get_active_asr();
+        let active_llm = CredentialsVault::get_active_llm();
+        let snap = CredentialsVault::snapshot();
+
+        let asr_is_local = crate::asr::local::is_local_qwen3(&active_asr)
+            || crate::asr::local::foundry::is_foundry_local_whisper(&active_asr);
+
+        let asr_probe_url = if asr_is_local {
+            None
+        } else if active_asr == crate::asr::bailian::PROVIDER_ID {
+            Some(read_bailian_credentials().endpoint)
+        } else if is_whisper_compatible_provider(&active_asr) {
+            let (_, base_url, _) = read_whisper_credentials();
+            let resolved = if !base_url.trim().is_empty() {
+                base_url
+            } else {
+                match active_asr.as_str() {
+                    "siliconflow" => "https://api.siliconflow.cn/v1".to_string(),
+                    "zhipu" => "https://open.bigmodel.cn/api/paas/v4".to_string(),
+                    "groq" => "https://api.groq.com/openai/v1".to_string(),
+                    _ => "https://api.openai.com/v1".to_string(),
+                }
+            };
+            Some(resolved)
+        } else {
+            Some(read_volc_credentials().endpoint().to_string())
+        };
+
+        let asr_bypasses_system_proxy = if asr_is_local {
+            true
+        } else if is_whisper_compatible_provider(&active_asr) {
+            asr_probe_url
+                .as_deref()
+                .is_some_and(crate::polish::should_bypass_proxy_for_base_url)
+        } else {
+            // tokio-tungstenite WebSocket 连接直走 OS TCP，不读取 HTTP_PROXY 环境变量
+            true
+        };
+
+        let llm_api_key = snap.ark_api_key.clone().filter(|s| !s.trim().is_empty());
+        let llm_model = snap
+            .ark_model_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if active_llm == "ark" {
+                    ARK_DEFAULT_LLM_MODEL.to_string()
+                } else if active_llm == "gemini" {
+                    "gemini-2.5-flash".to_string()
+                } else if active_llm == CODEX_OAUTH_PROVIDER_ID {
+                    CODEX_DEFAULT_MODEL.to_string()
+                } else {
+                    "deepseek-v3-2".to_string()
+                }
+            });
+
+        let llm_base_url = if active_llm == "gemini" {
+            Some(
+                snap.ark_endpoint
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta".into()),
+            )
+        } else if active_llm == CODEX_OAUTH_PROVIDER_ID {
+            Some(crate::polish::CODEX_DEFAULT_BASE_URL.to_string())
+        } else {
+            resolve_ark_endpoint_with_policy(
+                llm_api_key.as_deref().unwrap_or(""),
+                snap.ark_endpoint.clone().filter(|s| !s.trim().is_empty()),
+            )
+            .ok()
+        };
+
+        let llm_upstream_probe_url = llm_base_url.as_deref().and_then(|url| {
+            let is_loop = crate::network_doctor::normalize_probe_http_url(url)
+                .is_some_and(|(_, h)| crate::types::is_loopback_host(&h));
+            if is_loop && active_llm == "ark" {
+                Some("https://ark.cn-beijing.volces.com/api/v3".to_string())
+            } else {
+                None
+            }
+        });
+
+        let llm_bypasses_system_proxy = llm_base_url
+            .as_deref()
+            .is_some_and(crate::polish::should_bypass_proxy_for_base_url);
+
+        let asr_configured = asr_is_local
+            || snap.asr_api_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || (snap.volcengine_app_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+                && snap.volcengine_access_key.as_deref().is_some_and(|s| !s.trim().is_empty()));
+        let llm_configured = active_llm == CODEX_OAUTH_PROVIDER_ID
+            || llm_api_key.is_some()
+            || llm_upstream_probe_url.is_some();
+
+        let recent_sessions = self.history().list().unwrap_or_default();
+
+        let input = crate::types::SpeedDoctorInput {
+            active_asr_provider: active_asr,
+            asr_configured,
+            asr_probe_url,
+            asr_is_local,
+            asr_bypasses_system_proxy,
+            active_llm_provider: active_llm,
+            llm_configured,
+            llm_base_url,
+            llm_upstream_probe_url,
+            llm_api_key,
+            llm_model,
+            llm_thinking_enabled: prefs.llm_thinking_enabled,
+            llm_bypasses_system_proxy,
+            short_utterance_bypass_enabled: prefs.short_utterance_bypass,
+            include_live_network_probe,
+            recent_sessions,
+        };
+
+        crate::network_doctor::run_speed_doctor(input).await
+    }
+
     /// 语音叮嘱 → LLM 整理成候选条目(不落库,前端确认后再写)。
     pub async fn organize_style_memory_instruction(
         &self,
@@ -3593,6 +3714,8 @@ fn emit_capsule(
         message,
         inserted_chars,
         translation,
+        background_polishing_count: 0,
+        live_clipboard_attached: false,
     };
 
     // visible / translation 是「这一帧 capsule:state event 的 payload」内容 ——
