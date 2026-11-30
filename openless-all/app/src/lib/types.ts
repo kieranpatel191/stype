@@ -579,6 +579,7 @@ export interface UserPreferences {
   shortUtteranceMaxChars?: number;
   liveClipboardContextEnabled?: boolean;
   postInsertEditLearningEnabled?: boolean;
+  macosAxDirectInsertEnabled?: boolean;
   capsuleMonitorPolicy?: CapsuleMonitorPolicy;
 }
 
@@ -780,6 +781,7 @@ export interface CapsulePayload {
   translation: boolean;
   backgroundPolishingCount?: number;
   liveClipboardAttached?: boolean;
+  liveClipboardImageAttached?: boolean;
 }
 
 export interface CredentialsStatus {

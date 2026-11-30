@@ -85,10 +85,43 @@ impl TextInserter {
         &self,
         text: &str,
         restore_clipboard_after_paste: bool,
+        paste_shortcut: PasteShortcut,
+    ) -> InsertStatus {
+        self.insert_macos_with_ax_preference(
+            text,
+            restore_clipboard_after_paste,
+            false,
+            None,
+            paste_shortcut,
+        )
+    }
+
+    /// Insert `text` on macOS, optionally attempting verified native Cocoa `AXSelectedText`
+    /// direct write first (`< 2ms`, zero clipboard touch) and falling back seamlessly to
+    /// `NSPasteboard snapshot + Cmd+V + lossless restore` whenever the target is Electron/Web
+    /// or fails read-after-write verification.
+    #[cfg(target_os = "macos")]
+    pub fn insert_macos_with_ax_preference(
+        &self,
+        text: &str,
+        restore_clipboard_after_paste: bool,
+        prefer_ax_direct: bool,
+        front_app_bundle_id: Option<&str>,
         _paste_shortcut: PasteShortcut,
     ) -> InsertStatus {
         if text.is_empty() {
             return InsertStatus::CopiedFallback;
+        }
+        if prefer_ax_direct
+            && is_safe_native_cocoa_bundle(front_app_bundle_id)
+            && macos_ax_direct::try_verified_selected_text_insert(text)
+        {
+            log::info!(
+                "[insertion] macOS native AX direct write verified OK (chars={}, bundle={:?})",
+                text.chars().count(),
+                front_app_bundle_id
+            );
+            return InsertStatus::Inserted;
         }
         let pre_snapshot = if restore_clipboard_after_paste {
             macos_pasteboard::snapshot_general_pasteboard()
@@ -121,6 +154,229 @@ impl TextInserter {
             InsertStatus::CopiedFallback
         } else {
             InsertStatus::Failed
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn is_safe_native_cocoa_bundle(bundle_id: Option<&str>) -> bool {
+    let Some(raw) = bundle_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let b = raw.to_ascii_lowercase();
+    // Exclude browsers, Electron/Chromium/CEF shells, Java/JetBrains, and terminals where
+    // AXSelectedText either mutates URL bars or bypasses web/PTY input event loops.
+    const EXCLUDED_FRAGMENTS: &[&str] = &[
+        "chrome",
+        "safari",
+        "firefox",
+        "browser",
+        "edgemac",
+        "brave",
+        "electron",
+        "vscode",
+        "todesktop",
+        "cursor",
+        "windsurf",
+        "zed",
+        "jetbrains",
+        "slack",
+        "discord",
+        "lark",
+        "feishu",
+        "xinwechat",
+        "wechat",
+        "qq",
+        "notion",
+        "obsidian",
+        "figma",
+        "linear",
+        "terminal",
+        "iterm",
+        "warp",
+        "ghostty",
+        "alacritty",
+        "wezterm",
+    ];
+    if EXCLUDED_FRAGMENTS.iter().any(|frag| b.contains(frag)) {
+        return false;
+    }
+    b.starts_with("com.apple.")
+        || b.starts_with("com.coteditor.")
+        || b.starts_with("com.barebones.")
+        || b.starts_with("abnerworks.typora")
+}
+
+#[cfg(target_os = "macos")]
+mod macos_ax_direct {
+    use std::ffi::{c_void, CStr, CString};
+    use std::os::raw::c_char;
+
+    #[repr(C)]
+    struct OpaqueAxRef(c_void);
+    type AxUiElementRef = *mut OpaqueAxRef;
+    type CFStringRef = *const c_void;
+    type CFTypeRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+    type AxError = i32;
+
+    const AX_ERROR_SUCCESS: AxError = 0;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const MAX_VERIFY_CHARS: isize = 32_768;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXUIElementCreateSystemWide() -> AxUiElementRef;
+        fn AXUIElementCopyAttributeValue(
+            element: AxUiElementRef,
+            attribute: CFStringRef,
+            value: *mut CFTypeRef,
+        ) -> AxError;
+        fn AXUIElementIsAttributeSettable(
+            element: AxUiElementRef,
+            attribute: CFStringRef,
+            settable: *mut bool,
+        ) -> AxError;
+        fn AXUIElementSetAttributeValue(
+            element: AxUiElementRef,
+            attribute: CFStringRef,
+            value: CFTypeRef,
+        ) -> AxError;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: CFTypeRef);
+        fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringCreateWithCString(
+            allocator: CFAllocatorRef,
+            cstr: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFStringGetLength(s: CFStringRef) -> isize;
+        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCString(
+            s: CFStringRef,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+    }
+
+    struct CfGuard(CFTypeRef);
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    unsafe fn cf_str_from_bytes(cstr_bytes: &[u8]) -> Option<CfGuard> {
+        let ptr = CFStringCreateWithCString(
+            std::ptr::null(),
+            cstr_bytes.as_ptr() as *const c_char,
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        if ptr.is_null() {
+            None
+        } else {
+            Some(CfGuard(ptr))
+        }
+    }
+
+    unsafe fn cf_to_string(cf: CFTypeRef) -> Option<String> {
+        if cf.is_null() || CFGetTypeID(cf) != CFStringGetTypeID() {
+            return None;
+        }
+        let len = CFStringGetLength(cf);
+        if len < 0 || len > MAX_VERIFY_CHARS {
+            return None;
+        }
+        if len == 0 {
+            return Some(String::new());
+        }
+        let max_bytes = CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) + 1;
+        if max_bytes <= 1 {
+            return None;
+        }
+        let mut buf = vec![0 as c_char; max_bytes as usize];
+        if !CFStringGetCString(cf, buf.as_mut_ptr(), max_bytes, K_CF_STRING_ENCODING_UTF8) {
+            return None;
+        }
+        CStr::from_ptr(buf.as_ptr()).to_str().ok().map(|s| s.to_string())
+    }
+
+    unsafe fn read_string_attr(el: AxUiElementRef, attr_cstr: &[u8]) -> Option<String> {
+        let attr = cf_str_from_bytes(attr_cstr)?;
+        let mut val: CFTypeRef = std::ptr::null();
+        if AXUIElementCopyAttributeValue(el, attr.0, &mut val) != AX_ERROR_SUCCESS || val.is_null() {
+            return None;
+        }
+        let _guard = CfGuard(val);
+        cf_to_string(val)
+    }
+
+    pub fn try_verified_selected_text_insert(text: &str) -> bool {
+        let Ok(c_text) = CString::new(text) else {
+            return false;
+        };
+        unsafe {
+            let sys = AXUIElementCreateSystemWide();
+            if sys.is_null() {
+                return false;
+            }
+            let _sys_guard = CfGuard(sys as CFTypeRef);
+
+            let Some(attr_focused) = cf_str_from_bytes(b"AXFocusedUIElement\0") else {
+                return false;
+            };
+            let mut focused_ref: CFTypeRef = std::ptr::null();
+            if AXUIElementCopyAttributeValue(sys, attr_focused.0, &mut focused_ref)
+                != AX_ERROR_SUCCESS
+                || focused_ref.is_null()
+            {
+                return false;
+            }
+            let _focused_guard = CfGuard(focused_ref);
+            let focused = focused_ref as AxUiElementRef;
+
+            let Some(role) = read_string_attr(focused, b"AXRole\0") else {
+                return false;
+            };
+            if role.contains("Secure")
+                || !matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox")
+            {
+                return false;
+            }
+
+            let Some(attr_selected) = cf_str_from_bytes(b"AXSelectedText\0") else {
+                return false;
+            };
+            let mut settable = false;
+            if AXUIElementIsAttributeSettable(focused, attr_selected.0, &mut settable)
+                != AX_ERROR_SUCCESS
+                || !settable
+            {
+                return false;
+            }
+
+            let Some(before_val) = read_string_attr(focused, b"AXValue\0") else {
+                return false;
+            };
+            let Some(cf_payload) = cf_str_from_bytes(c_text.as_bytes_with_nul()) else {
+                return false;
+            };
+            if AXUIElementSetAttributeValue(focused, attr_selected.0, cf_payload.0)
+                != AX_ERROR_SUCCESS
+            {
+                return false;
+            }
+            let Some(after_val) = read_string_attr(focused, b"AXValue\0") else {
+                return false;
+            };
+            after_val != before_val && after_val.contains(text)
         }
     }
 }
@@ -894,6 +1150,12 @@ mod tests {
             macos_insert_status_after_paste(Err("AX direct write unavailable".to_string())),
             InsertStatus::CopiedFallback
         );
+        assert!(is_safe_native_cocoa_bundle(Some("com.apple.TextEdit")));
+        assert!(is_safe_native_cocoa_bundle(Some("com.apple.Notes")));
+        assert!(!is_safe_native_cocoa_bundle(Some("com.todesktop.230313mzl4w4u92")));
+        assert!(!is_safe_native_cocoa_bundle(Some("com.google.Chrome")));
+        assert!(!is_safe_native_cocoa_bundle(Some("com.apple.Safari")));
+        assert!(!is_safe_native_cocoa_bundle(Some("com.apple.Terminal")));
     }
 
     #[test]

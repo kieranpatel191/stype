@@ -434,6 +434,7 @@ export function Capsule() {
   const [lastVisibleState, setLastVisibleState] = useState<CapsuleState>(INITIAL_VISIBLE_STATE);
   const [bgPolishingCount, setBgPolishingCount] = useState<number>(0);
   const [clipboardAttached, setClipboardAttached] = useState<boolean>(false);
+  const [clipboardImageAttached, setClipboardImageAttached] = useState<boolean>(false);
   // Windows 端 host 在翻译模式从 84 长到 118；macOS / Linux 上 capsuleLayout 已固定 42 忽略此参数。
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
@@ -480,6 +481,7 @@ export function Capsule() {
         setTranslation(p.translation === true);
         setBgPolishingCount(p.backgroundPolishingCount ?? 0);
         setClipboardAttached(p.liveClipboardAttached === true);
+        setClipboardImageAttached(p.liveClipboardImageAttached === true);
         if (p.state !== 'recording' || previousState !== 'recording') setLiveTranscript('');
       });
       if (cancelled) handle();
@@ -737,7 +739,7 @@ export function Capsule() {
           {t('capsule.translating')}
         </div>
       </div>
-      {(bgPolishingCount > 0 || clipboardAttached) && !translation && (
+      {(bgPolishingCount > 0 || clipboardAttached || clipboardImageAttached) && !translation && (
         <div
           style={{
             position: 'absolute',
@@ -795,6 +797,29 @@ export function Capsule() {
             >
               <span style={{ width: 5, height: 5, borderRadius: 999, background: 'var(--ol-ok)' }} />
               {t('flowTurbo.capsuleClipboardAttached')}
+            </div>
+          )}
+          {clipboardImageAttached && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '3px 9px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: 'var(--ol-blue)',
+                background: 'var(--ol-glass-bg-strong)',
+                backdropFilter: 'blur(16px)',
+                WebkitBackdropFilter: 'blur(16px)',
+                border: '0.5px solid var(--ol-line-strong)',
+                boxShadow: 'var(--ol-shadow-sm)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span style={{ width: 5, height: 5, borderRadius: 999, background: 'var(--ol-blue)' }} />
+              {t('flowTurbo.capsuleImageProtected')}
             </div>
           )}
         </div>

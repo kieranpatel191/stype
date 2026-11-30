@@ -29,6 +29,19 @@ const MAX_RECENT_SELF_FINGERPRINTS: usize = 8;
 pub struct LiveClipboardBaseline {
     pub last_seen_change_count: Option<isize>,
     pub baseline_fingerprint: Option<u64>,
+    pub baseline_image_dimensions: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveClipboardPollUpdate {
+    Text,
+    Image,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveClipboardCapture {
+    pub sanitized_text: Option<String>,
+    pub image_dimensions: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +49,7 @@ pub struct LiveClipboardTracker {
     active_session_id: Option<Uuid>,
     baseline: LiveClipboardBaseline,
     captured_sanitized: Option<String>,
+    captured_image_dims: Option<(usize, usize)>,
     recent_self_fingerprints: VecDeque<u64>,
 }
 
@@ -50,12 +64,19 @@ impl LiveClipboardTracker {
         let baseline_fingerprint = read_clipboard_plain_text()
             .as_deref()
             .and_then(normalized_text_fingerprint);
+        let baseline_image_dimensions = if baseline_fingerprint.is_none() {
+            read_clipboard_image_dimensions()
+        } else {
+            None
+        };
         self.active_session_id = Some(session_id);
         self.baseline = LiveClipboardBaseline {
             last_seen_change_count: change_count,
             baseline_fingerprint,
+            baseline_image_dimensions,
         };
         self.captured_sanitized = None;
+        self.captured_image_dims = None;
     }
 
     /// Record text that Stype itself is writing to the clipboard (`inserter.insert` / `copy_fallback`)
@@ -74,53 +95,65 @@ impl LiveClipboardTracker {
     }
 
     /// Poll the OS clipboard once while `session_id` is in `Listening`.
-    /// Returns `true` if a new or updated user-copied reference was captured.
-    pub fn poll_once(&mut self, session_id: Uuid) -> bool {
-        if self.active_session_id != Some(session_id) {
-            return false;
-        }
-
-        if let Some(current_cc) = current_pasteboard_change_count() {
-            if self.baseline.last_seen_change_count == Some(current_cc) {
-                return false;
-            }
-            self.baseline.last_seen_change_count = Some(current_cc);
-        }
-
-        let Some(raw_text) = read_clipboard_plain_text() else {
-            return false;
-        };
-
-        let Some(sanitized) = evaluate_candidate_copy(
-            &raw_text,
-            self.baseline.baseline_fingerprint,
-            &self.recent_self_fingerprints,
-        ) else {
-            return false;
-        };
-
-        if self.captured_sanitized.as_deref() == Some(sanitized.as_str()) {
-            return false;
-        }
-
-        self.captured_sanitized = Some(sanitized);
-        true
-    }
-
-    /// Perform one final lightweight check at recording stop and consume any captured reference.
-    pub fn take_for_session(&mut self, session_id: Uuid) -> Option<String> {
+    /// Returns `Some(update)` if a new user-copied text or screenshot was captured.
+    pub fn poll_once(&mut self, session_id: Uuid) -> Option<LiveClipboardPollUpdate> {
         if self.active_session_id != Some(session_id) {
             return None;
         }
+
+        let mut pasteboard_changed = false;
+        if let Some(current_cc) = current_pasteboard_change_count() {
+            if self.baseline.last_seen_change_count == Some(current_cc) {
+                return None;
+            }
+            self.baseline.last_seen_change_count = Some(current_cc);
+            pasteboard_changed = true;
+        }
+
+        if let Some(raw_text) = read_clipboard_plain_text() {
+            if let Some(sanitized) = evaluate_candidate_copy(
+                &raw_text,
+                self.baseline.baseline_fingerprint,
+                &self.recent_self_fingerprints,
+            ) {
+                if self.captured_sanitized.as_deref() != Some(sanitized.as_str()) {
+                    self.captured_sanitized = Some(sanitized);
+                    return Some(LiveClipboardPollUpdate::Text);
+                }
+                return None;
+            }
+        }
+
+        if let Some((w, h)) = read_clipboard_image_dimensions() {
+            let is_new_image = pasteboard_changed
+                || self.baseline.baseline_image_dimensions != Some((w, h));
+            if is_new_image && w > 0 && h > 0 && self.captured_image_dims != Some((w, h)) {
+                self.captured_image_dims = Some((w, h));
+                return Some(LiveClipboardPollUpdate::Image);
+            }
+        }
+
+        None
+    }
+
+    /// Perform one final lightweight check at recording stop and consume any captured reference.
+    pub fn take_capture_for_session(&mut self, session_id: Uuid) -> LiveClipboardCapture {
+        if self.active_session_id != Some(session_id) {
+            return LiveClipboardCapture::default();
+        }
         let _ = self.poll_once(session_id);
         self.active_session_id = None;
-        self.captured_sanitized.take()
+        LiveClipboardCapture {
+            sanitized_text: self.captured_sanitized.take(),
+            image_dimensions: self.captured_image_dims.take(),
+        }
     }
 
     pub fn clear_if_session(&mut self, session_id: Uuid) {
         if self.active_session_id == Some(session_id) {
             self.active_session_id = None;
             self.captured_sanitized = None;
+            self.captured_image_dims = None;
         }
     }
 }
@@ -397,6 +430,13 @@ fn read_clipboard_plain_text() -> Option<String> {
     arboard::Clipboard::new()
         .ok()
         .and_then(|mut cb| cb.get_text().ok())
+}
+
+fn read_clipboard_image_dimensions() -> Option<(usize, usize)> {
+    arboard::Clipboard::new()
+        .ok()
+        .and_then(|mut cb| cb.get_image().ok())
+        .map(|img| (img.width, img.height))
 }
 
 #[cfg(test)]

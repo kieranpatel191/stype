@@ -199,6 +199,19 @@ export function AdvancedSection() {
             }}
           />
         </SettingRow>
+        {isMac && (
+          <SettingRow
+            label={t('flowTurbo.axDirectInsertLabel')}
+            desc={t('flowTurbo.axDirectInsertDesc')}
+          >
+            <Toggle
+              on={prefs?.macosAxDirectInsertEnabled ?? true}
+              onToggle={(next) => {
+                if (prefs) void updatePrefs({ ...prefs, macosAxDirectInsertEnabled: next });
+              }}
+            />
+          </SettingRow>
+        )}
         <SettingRow
           label={t('flowTurbo.monitorPolicyLabel')}
           desc={t('flowTurbo.monitorPolicyDesc')}

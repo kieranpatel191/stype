@@ -160,6 +160,7 @@ struct Inner {
     background_polishing_count: std::sync::atomic::AtomicU32,
     live_keystroke_streaming_active: AtomicBool,
     active_live_clipboard_attached: AtomicBool,
+    active_live_clipboard_image_attached: AtomicBool,
     live_clipboard: Mutex<crate::live_clipboard::LiveClipboardTracker>,
     post_insert_learning: Mutex<crate::post_insert_learner::PostInsertLearningStore>,
     last_finalize_done_rx: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -345,6 +346,7 @@ impl Coordinator {
                     background_polishing_count: std::sync::atomic::AtomicU32::new(0),
                     live_keystroke_streaming_active: AtomicBool::new(false),
                     active_live_clipboard_attached: AtomicBool::new(false),
+                    active_live_clipboard_image_attached: AtomicBool::new(false),
                     live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
                     post_insert_learning: Mutex::new(
                         crate::post_insert_learner::PostInsertLearningStore::new(),
@@ -428,6 +430,7 @@ impl Coordinator {
                 background_polishing_count: std::sync::atomic::AtomicU32::new(0),
                 live_keystroke_streaming_active: AtomicBool::new(false),
                 active_live_clipboard_attached: AtomicBool::new(false),
+                active_live_clipboard_image_attached: AtomicBool::new(false),
                 live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
                 post_insert_learning: Mutex::new(
                     crate::post_insert_learner::PostInsertLearningStore::new(),
@@ -3834,6 +3837,9 @@ fn emit_capsule(
         translation,
         background_polishing_count: inner.background_polishing_count.load(Ordering::SeqCst),
         live_clipboard_attached: inner.active_live_clipboard_attached.load(Ordering::SeqCst),
+        live_clipboard_image_attached: inner
+            .active_live_clipboard_image_attached
+            .load(Ordering::SeqCst),
     };
 
     // visible / translation 是「这一帧 capsule:state event 的 payload」内容 ——

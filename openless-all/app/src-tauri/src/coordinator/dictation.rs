@@ -1228,6 +1228,9 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
     inner
         .active_live_clipboard_attached
         .store(false, Ordering::SeqCst);
+    inner
+        .active_live_clipboard_image_attached
+        .store(false, Ordering::SeqCst);
     if inner.prefs.get().live_clipboard_context_enabled {
         inner.live_clipboard.lock().begin_session(current_session_id);
     }
@@ -1684,6 +1687,9 @@ pub(super) fn abort_recording_with_error(inner: &Arc<Inner>, message: String) {
         .active_live_clipboard_attached
         .store(false, Ordering::SeqCst);
     inner
+        .active_live_clipboard_image_attached
+        .store(false, Ordering::SeqCst);
+    inner
         .live_clipboard
         .lock()
         .clear_if_session(abort.session_id);
@@ -1738,6 +1744,9 @@ pub(super) async fn finish_starting_session(inner: &Arc<Inner>, session_id: Sess
             inner
                 .active_live_clipboard_attached
                 .store(false, Ordering::SeqCst);
+            inner
+                .active_live_clipboard_image_attached
+                .store(false, Ordering::SeqCst);
             inner.live_clipboard.lock().clear_if_session(session_id);
             restore_prepared_windows_ime_session(inner, session_id);
             set_phase_idle_if_session_matches(inner, session_id);
@@ -1775,14 +1784,25 @@ fn spawn_live_clipboard_watcher(inner: &Arc<Inner>, session_id: SessionId) {
             if !still_listening {
                 break;
             }
-            let newly_captured = inner_clone.live_clipboard.lock().poll_once(session_id);
-            if newly_captured {
-                inner_clone
-                    .active_live_clipboard_attached
-                    .store(true, Ordering::SeqCst);
-                log::info!(
-                    "[live-clipboard] user copied reference during session {session_id}; anchoring context"
-                );
+            if let Some(update) = inner_clone.live_clipboard.lock().poll_once(session_id) {
+                match update {
+                    crate::live_clipboard::LiveClipboardPollUpdate::Text => {
+                        inner_clone
+                            .active_live_clipboard_attached
+                            .store(true, Ordering::SeqCst);
+                        log::info!(
+                            "[live-clipboard] user copied reference during session {session_id}; anchoring context"
+                        );
+                    }
+                    crate::live_clipboard::LiveClipboardPollUpdate::Image => {
+                        inner_clone
+                            .active_live_clipboard_image_attached
+                            .store(true, Ordering::SeqCst);
+                        log::info!(
+                            "[live-clipboard] user copied image during session {session_id}; preserving screenshot across paste"
+                        );
+                    }
+                }
                 emit_session_capsule(
                     &inner_clone,
                     session_id,
@@ -1808,20 +1828,25 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         };
         session_id
     };
-    let captured_live_clipboard = if inner.prefs.get().live_clipboard_context_enabled {
+    let live_clip_capture = if inner.prefs.get().live_clipboard_context_enabled {
         inner
             .live_clipboard
             .lock()
-            .take_for_session(current_session_id)
+            .take_capture_for_session(current_session_id)
     } else {
         inner
             .live_clipboard
             .lock()
             .clear_if_session(current_session_id);
-        None
+        crate::live_clipboard::LiveClipboardCapture::default()
     };
+    let captured_live_clipboard = live_clip_capture.sanitized_text;
+    let captured_live_clipboard_image = live_clip_capture.image_dimensions.is_some();
     inner
         .active_live_clipboard_attached
+        .store(false, Ordering::SeqCst);
+    inner
+        .active_live_clipboard_image_attached
         .store(false, Ordering::SeqCst);
     let processing_started_at = std::time::Instant::now();
     let mut latency = DictationLatency::default();
@@ -3023,9 +3048,10 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let focus_ready_for_paste = restore_focus_target_if_possible(focus_target);
     log::info!("[coord] insertion focus ready: {focus_ready_for_paste}");
     let prefs = inner.prefs.get();
-    let restore_clipboard = prefs.restore_clipboard_after_paste;
+    let restore_clipboard = prefs.restore_clipboard_after_paste || captured_live_clipboard_image;
     let allow_non_tsf_insertion_fallback = prefs.allow_non_tsf_insertion_fallback;
     let paste_shortcut = prefs.paste_shortcut;
+    let macos_ax_direct = prefs.macos_ax_direct_insert_enabled;
     // 流式路径下，字符已经通过 Unicode keystroke 落到光标处，跳过 inserter.insert。
     if !already_streamed {
         inner.live_clipboard.lock().note_self_clipboard_write(&polished);
@@ -3040,6 +3066,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     } else if focus_ready_for_paste {
         #[cfg(target_os = "windows")]
         {
+            let _ = macos_ax_direct;
             let ime_target = capture_ime_submit_target();
             insert_with_windows_ime_first(
                 inner,
@@ -3052,8 +3079,23 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             )
             .await
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         {
+            log::info!(
+                "[coord] insertion start: chars={} restore_clipboard={restore_clipboard} ax_direct={macos_ax_direct}",
+                polished.chars().count()
+            );
+            inner.inserter.insert_macos_with_ax_preference(
+                &polished,
+                restore_clipboard,
+                macos_ax_direct,
+                front_app_bundle_id.as_deref(),
+                paste_shortcut,
+            )
+        }
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        {
+            let _ = macos_ax_direct;
             log::info!(
                 "[coord] insertion start: chars={} restore_clipboard={restore_clipboard}",
                 polished.chars().count()
@@ -3299,6 +3341,9 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
 
     inner
         .active_live_clipboard_attached
+        .store(false, Ordering::SeqCst);
+    inner
+        .active_live_clipboard_image_attached
         .store(false, Ordering::SeqCst);
     inner
         .live_clipboard
