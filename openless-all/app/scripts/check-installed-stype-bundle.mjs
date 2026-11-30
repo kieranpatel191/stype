@@ -72,9 +72,9 @@ function matchDetail(text, pattern) {
 }
 
 function appInfo(appPath) {
-  const executableName = plistValue(appPath, 'CFBundleExecutable') ?? 'Stype';
+  const executableName = plistValue(appPath, 'CFBundleExecutable') ?? 'openless';
   const binaryPath = path.join(appPath, 'Contents', 'MacOS', executableName);
-  const fallbackBinaryPath = path.join(appPath, 'Contents', 'MacOS', 'Stype');
+  const fallbackBinaryPath = path.join(appPath, 'Contents', 'MacOS', 'openless');
   const resolvedBinaryPath = fs.existsSync(binaryPath) ? binaryPath : fallbackBinaryPath;
   const signing = codesignDetails(appPath);
   return {
@@ -106,7 +106,7 @@ function runningProcesses() {
 
 function runningPath(processes) {
   for (const processLine of processes) {
-    const match = processLine.match(/(\/.*?Stype\.app\/Contents\/MacOS\/Stype)(?:\s|$)/);
+    const match = processLine.match(/(\/.*?Stype\.app\/Contents\/MacOS\/(?:Stype|openless))(?:\s|$)/);
     if (match) return match[1];
   }
   return null;

@@ -35,7 +35,9 @@
     "check:worktree-hygiene": "node scripts/check-worktree-hygiene.mjs",
     "check:phase23-gate": "node scripts/check-phase23-gate.mjs",
     "check:expert-style-pack-output": "node scripts/check-expert-style-pack-output.mjs",
-    "check:scene-recognition-router": "node scripts/check-scene-recognition-router.mjs"
+    "check:scene-recognition-router": "node scripts/check-scene-recognition-router.mjs",
+    "check:native-deps": "bash ../../scripts/ensure-native-deps.sh --check",
+    "fetch:native-deps": "bash ../../scripts/ensure-native-deps.sh --download"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

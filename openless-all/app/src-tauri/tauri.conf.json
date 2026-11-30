@@ -163,10 +163,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY0QjBGMjVFOTczRTc1QkQKUldTOWRUNlhYdkt3Wkh2MGhGSUVHS2J0Mnd6MGJMcG5sYU02ckZnT1BEaGVSZzlaNWtIZG82Z3IK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFN0RCMThDQjExRkQ5MEIKUldRTDJSK3hqTEY5emdEeGRzUVZ5RFg5akRpTm1LVkpSVm44ZlFJaHoxZEtIT1RSNFFlaTRUWlYK",
       "endpoints": [
-        "https://fastgit.cc/https://github.com/appergb/openless/releases/latest/download/latest-{{target}}-{{arch}}-mirror.json",
-        "https://github.com/appergb/openless/releases/latest/download/latest-{{target}}-{{arch}}.json"
+        "https://stype.sopc.club/downloads/stable/latest-{{target}}-{{arch}}-public.json"
       ]
     }
   }

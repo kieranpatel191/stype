@@ -8,5 +8,7 @@
   <string>Stype 需要辅助功能权限来监听全局快捷键并把识别结果粘贴到当前光标位置。</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Stype 需要发送按键事件，把识别结果粘贴到当前光标位置。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Stype 需要屏幕录制权限来截取屏幕并进行标注。</string>
 </dict>
 </plist>

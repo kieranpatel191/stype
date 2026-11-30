@@ -1,4 +1,5 @@
-# sherpa-onnx-sys 构建脚本要从 GitHub 下预编译静态库,本机 SOCKS 代理会让它
-# 直连失败。归档已手动缓存到下述目录(见 docs/zh-CN/2026-07-07-read-aloud-design)。
+# sherpa-onnx-sys 构建脚本在未命中本地缓存时会尝试从 GitHub 下载预编译静态库。
+# 使用 Cargo 原生 relative=true 指向仓库根目录下的 build-deps/sherpa-onnx-archives，
+# 跨机器开箱直接生效（缺失时运行根目录 ./scripts/ensure-native-deps.sh --download）。
 [env]
-SHERPA_ONNX_ARCHIVE_DIR = "/Users/dalan/.cache/sherpa-onnx-archives"
+SHERPA_ONNX_ARCHIVE_DIR = { value = "../../build-deps/sherpa-onnx-archives", relative = true }

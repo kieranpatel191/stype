@@ -84,7 +84,17 @@ if ! grep -Fq "<meta name=\"app-version\" content=\"${VERSION}\"" "$SITE_DIR/ind
 fi
 
 promote_updater_aliases "$HOST" "$REMOTE_RELEASE_ROOT"
-promote_updater_aliases "$NAS_HOST" "$NAS_RELEASE_ROOT"
+if [ "${APPOPS_REQUIRE_NAS:-0}" = "1" ]; then
+  promote_updater_aliases "$NAS_HOST" "$NAS_RELEASE_ROOT"
+else
+  promote_updater_aliases "$NAS_HOST" "$NAS_RELEASE_ROOT" || echo "WARN: NAS ($NAS_HOST) offline or unreachable, skipped NAS updater alias sync" >&2
+fi
+
+if [[ "$DOMAIN" == *.sopc.club ]] && [ -f "$HOME/.skywebssh/bin/aliyun-dns.py" ]; then
+  DNS_RR="${DOMAIN%.sopc.club}"
+  VPS_IP="${APPOPS_VPS_IP:-8.217.100.146}"
+  python3 "$HOME/.skywebssh/bin/aliyun-dns.py" --profile sopc-club upsert-a "$DNS_RR" "$VPS_IP"
+fi
 
 JOB_ID="website-${VERSION}-$(date -u +%Y%m%d-%H%M%S)"
 REMOTE_STAGE="/tmp/appops-site-${JOB_ID}"

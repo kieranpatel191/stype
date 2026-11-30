@@ -70,7 +70,7 @@ done < <(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' -print)
 
 if [ "$INSTALL" = "1" ]; then
   echo "▶ 装到 /Applications"
-  pkill -f "Stype.app/Contents/MacOS/openless" 2>/dev/null || true
+  pkill -E -f "Stype.app/Contents/MacOS/(openless|Stype)" 2>/dev/null || pkill -f "Stype.app/Contents/MacOS/" 2>/dev/null || true
   sleep 1
   # 每次重装前重置 TCC：ad-hoc 签名 hash 每次构建都会变，旧授权立即失效，
   # 不重置就会出现"系统设置里看着已勾选实际不生效"。

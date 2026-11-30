@@ -8,7 +8,8 @@ const appRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const tauriRoot = join(appRoot, 'src-tauri');
 const releaseRoot = join(tauriRoot, 'target', 'release');
 const binaryPath = join(releaseRoot, 'openless');
-const bundleExecutableName = 'Stype';
+// 与 tauri build 产出的 DMG / updater (.app.tar.gz) 保持相同可执行文件名，消除双包差异。
+const bundleExecutableName = 'openless';
 const iconPath = join(tauriRoot, 'icons', 'icon.icns');
 const entitlementsPath = join(tauriRoot, 'Entitlements.plist');
 const appPath = join(releaseRoot, 'local-bundle', 'macos', 'Stype.app');
@@ -72,9 +73,11 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleVersion</key>
   <string>${packageJson.version}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>10.15</string>
+  <string>12.0</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Stype 需要发送按键事件，把识别结果粘贴到当前光标位置。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Stype 需要屏幕录制权限来截取屏幕并进行标注。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>

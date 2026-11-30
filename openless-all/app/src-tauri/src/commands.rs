@@ -547,13 +547,20 @@ pub struct LatestBetaRelease {
 /// 返回 `Ok(None)` = 当前没发过 Beta 版；`Err(String)` = 网络/解析故障。
 #[tauri::command]
 pub async fn fetch_latest_beta_release() -> Result<Option<LatestBetaRelease>, String> {
+    let Some(feed_url) = std::env::var("STYPE_BETA_ATOM_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent(concat!("Stype/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("build http client: {e}"))?;
     let resp = client
-        .get("https://github.com/appergb/openless/releases.atom")
+        .get(&feed_url)
         .send()
         .await
         .map_err(|e| format!("fetch releases.atom: {e}"))?;
