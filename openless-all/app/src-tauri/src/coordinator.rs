@@ -157,6 +157,10 @@ struct Inner {
     #[cfg(target_os = "windows")]
     foundry_local_runtime: Arc<FoundryLocalRuntime>,
     recorder: Mutex<Option<SessionResource<Recorder>>>,
+    background_polishing_count: std::sync::atomic::AtomicU32,
+    live_keystroke_streaming_active: AtomicBool,
+    active_live_clipboard_attached: AtomicBool,
+    last_finalize_done_rx: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     recording_mute: Mutex<SharedRecordingMuteState>,
     hotkey: Mutex<Option<HotkeyMonitor>>,
     hotkey_status: Mutex<HotkeyStatus>,
@@ -334,6 +338,10 @@ impl Coordinator {
                     assistant_recorder: Mutex::new(None),
                     assistant_stream_cancelled: Arc::new(AtomicBool::new(false)),
                     local_asr_cache: Arc::new(crate::asr::local::LocalAsrCache::new()),
+                    background_polishing_count: std::sync::atomic::AtomicU32::new(0),
+                    live_keystroke_streaming_active: AtomicBool::new(false),
+                    active_live_clipboard_attached: AtomicBool::new(false),
+                    last_finalize_done_rx: Mutex::new(None),
                     hotkey_registry: HotkeyRegistryControl::new(),
                     shutdown: AtomicBool::new(false),
                 }),
@@ -408,6 +416,10 @@ impl Coordinator {
                 assistant_stream_cancelled: Arc::new(AtomicBool::new(false)),
                 local_asr_cache: Arc::new(crate::asr::local::LocalAsrCache::new()),
                 foundry_local_runtime,
+                background_polishing_count: std::sync::atomic::AtomicU32::new(0),
+                live_keystroke_streaming_active: AtomicBool::new(false),
+                active_live_clipboard_attached: AtomicBool::new(false),
+                last_finalize_done_rx: Mutex::new(None),
                 hotkey_registry: HotkeyRegistryControl::new(),
                 shutdown: AtomicBool::new(false),
             }),
@@ -3735,8 +3747,8 @@ fn emit_capsule(
         message,
         inserted_chars,
         translation,
-        background_polishing_count: 0,
-        live_clipboard_attached: false,
+        background_polishing_count: inner.background_polishing_count.load(Ordering::SeqCst),
+        live_clipboard_attached: inner.active_live_clipboard_attached.load(Ordering::SeqCst),
     };
 
     // visible / translation 是「这一帧 capsule:state event 的 payload」内容 ——
@@ -3786,6 +3798,7 @@ fn emit_capsule(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CapsuleLayoutState {
     translation_active: bool,
+    policy: crate::types::CapsuleMonitorPolicy,
     monitor_x: i32,
     monitor_y: i32,
     monitor_width: u32,
@@ -3798,11 +3811,13 @@ fn maybe_position_capsule_bottom_center<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     translation_active: bool,
 ) {
-    let Some(monitor) = window.current_monitor().ok().flatten() else {
+    let policy = inner.prefs.get().capsule_monitor_policy;
+    let Some(monitor) = crate::resolve_capsule_monitor(window, policy).ok().flatten() else {
         return;
     };
     let next = CapsuleLayoutState {
         translation_active,
+        policy,
         monitor_x: monitor.position().x,
         monitor_y: monitor.position().y,
         monitor_width: monitor.size().width,
@@ -3815,7 +3830,7 @@ fn maybe_position_capsule_bottom_center<R: tauri::Runtime>(
             return;
         }
     }
-    if crate::position_capsule_bottom_center(window, translation_active).is_ok() {
+    if crate::position_capsule_on_monitor(window, &monitor, translation_active).is_ok() {
         let mut last = inner.capsule_layout.lock();
         *last = Some(next);
     }

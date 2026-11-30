@@ -4,6 +4,10 @@
 //! 状态机。这样 Windows CI 可以在不启动完整 Tauri test harness 的情况下实际运行
 //! 后端单测。
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Instant;
 
 use uuid::Uuid;
@@ -49,6 +53,9 @@ pub(crate) struct SessionState {
     /// 用户开始 dictation 时所处的前台 app 标签（"Mail (com.apple.mail)" / Windows 窗口标题）。
     /// 用作 LLM polish/translate 的上下文前提，让模型按 app 调风格。详见 issue #116。
     pub(crate) front_app: Option<String>,
+    /// 单次会话专属的原子取消令牌：当上一轮转入后台润色而用户连续开启下一轮录音时，
+    /// 两轮会话各自持有独立的取消状态，互不干扰。
+    pub(crate) cancel_token: Arc<AtomicBool>,
 }
 
 impl Default for SessionState {
@@ -62,6 +69,7 @@ impl Default for SessionState {
             focus_target: None,
             session_id: initial_session_id(),
             front_app: None,
+            cancel_token: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -83,7 +91,22 @@ pub(crate) fn begin_session_state(
     state.focus_target = focus_target;
     state.session_id = new_session_id();
     state.front_app = front_app;
+    state.cancel_token = Arc::new(AtomicBool::new(false));
     Some(state.session_id)
+}
+
+/// 连续抢话（Back-to-Back Dictation）：当上一轮已完成录音停止并处于后台 Processing（润色等待）时，
+/// 允许安全解绑前台状态机回 Idle，让新按键立即启动下一轮录音，同时保持上一轮 `cancel_token` 不被置位。
+pub(crate) fn detach_processing_for_rapid_next_session_state(
+    state: &mut SessionState,
+) -> Option<SessionId> {
+    if state.phase != SessionPhase::Processing || state.cancelled {
+        return None;
+    }
+    let detached_id = state.session_id;
+    state.phase = SessionPhase::Idle;
+    state.focus_target = None;
+    Some(detached_id)
 }
 
 /// stop_dictation / hold release 在 Starting 阶段只记录 pending_stop，等待启动完成后处理。
@@ -161,6 +184,7 @@ pub(crate) fn begin_cancel_session_state(state: &mut SessionState) -> Option<Can
         return None;
     }
     state.cancelled = true;
+    state.cancel_token.store(true, Ordering::SeqCst);
     Some(CancelDecision {
         phase,
         session_id: state.session_id,
@@ -497,5 +521,24 @@ mod tests {
             assert_eq!(state.phase, phase);
             assert_eq!(state.cancelled, cancelled);
         }
+    }
+
+    #[test]
+    fn rapid_next_session_detach_preserves_previous_cancel_token_and_allows_fresh_begin() {
+        let mut state = SessionState::default();
+        let first_id = begin_session_state(&mut state, Some(42), Some("Cursor".into())).unwrap();
+        let first_cancel = Arc::clone(&state.cancel_token);
+        state.phase = SessionPhase::Processing;
+
+        let detached = detach_processing_for_rapid_next_session_state(&mut state);
+        assert_eq!(detached, Some(first_id));
+        assert_eq!(state.phase, SessionPhase::Idle);
+        assert!(!first_cancel.load(Ordering::SeqCst));
+
+        let second_id = begin_session_state(&mut state, Some(99), Some("WeChat".into())).unwrap();
+        assert_ne!(first_id, second_id);
+        let _ = begin_cancel_session_state(&mut state);
+        assert!(state.cancel_token.load(Ordering::SeqCst));
+        assert!(!first_cancel.load(Ordering::SeqCst));
     }
 }

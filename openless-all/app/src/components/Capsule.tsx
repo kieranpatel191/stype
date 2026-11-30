@@ -432,6 +432,8 @@ export function Capsule() {
   // - 若期间 state 又切回非 idle（例如用户连按热键），立刻中止 leaving 并恢复显示。
   const [leaving, setLeaving] = useState<boolean>(false);
   const [lastVisibleState, setLastVisibleState] = useState<CapsuleState>(INITIAL_VISIBLE_STATE);
+  const [bgPolishingCount, setBgPolishingCount] = useState<number>(0);
+  const [clipboardAttached, setClipboardAttached] = useState<boolean>(false);
   // Windows 端 host 在翻译模式从 84 长到 118；macOS / Linux 上 capsuleLayout 已固定 42 忽略此参数。
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
@@ -476,6 +478,8 @@ export function Capsule() {
         setMessage(p.message ?? undefined);
         if (p.insertedChars != null) setInsertedChars(p.insertedChars);
         setTranslation(p.translation === true);
+        setBgPolishingCount(p.backgroundPolishingCount ?? 0);
+        setClipboardAttached(p.liveClipboardAttached === true);
         if (p.state !== 'recording' || previousState !== 'recording') setLiveTranscript('');
       });
       if (cancelled) handle();
@@ -733,6 +737,68 @@ export function Capsule() {
           {t('capsule.translating')}
         </div>
       </div>
+      {(bgPolishingCount > 0 || clipboardAttached) && !translation && (
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            bottom: os === 'win'
+              ? `${hostMetrics.bottomInset + metrics.height + hostMetrics.badgeGap}px`
+              : 'calc(50% + 21px + 8px)',
+            transform: 'translateX(-50%)',
+            pointerEvents: 'none',
+            display: 'inline-flex',
+            gap: 6,
+          }}
+        >
+          {bgPolishingCount > 0 && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '3px 9px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: 'var(--ol-accent-text)',
+                background: 'var(--ol-glass-bg-strong)',
+                backdropFilter: 'blur(16px)',
+                WebkitBackdropFilter: 'blur(16px)',
+                border: '0.5px solid var(--ol-line-strong)',
+                boxShadow: 'var(--ol-shadow-sm)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span style={{ width: 5, height: 5, borderRadius: 999, background: 'var(--ol-blue)' }} />
+              {t('flowTurbo.capsuleBgPolishing', { count: bgPolishingCount })}
+            </div>
+          )}
+          {clipboardAttached && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '3px 9px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: 'var(--ol-ok)',
+                background: 'var(--ol-glass-bg-strong)',
+                backdropFilter: 'blur(16px)',
+                WebkitBackdropFilter: 'blur(16px)',
+                border: '0.5px solid var(--ol-line-strong)',
+                boxShadow: 'var(--ol-shadow-sm)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span style={{ width: 5, height: 5, borderRadius: 999, background: 'var(--ol-ok)' }} />
+              {t('flowTurbo.capsuleClipboardAttached')}
+            </div>
+          )}
+        </div>
+      )}
       <div
         style={{
           position: 'absolute',

@@ -1751,4 +1751,18 @@ export const ko: typeof zhCN = {
       terminal: '터미널',
     },
   },
+  flowTurbo: {
+    sectionTitle: '초고속 흐름 및 다중 모니터 강화',
+    sectionDesc: '연속 받아쓰기, 코딩 지시, 외부 모니터 환경을 위한 가속 옵션',
+    shortBypassLabel: '짧은 문장 즉시 직통 입력',
+    shortBypassDesc: '6자 이하의 간단한 일상 표현은 클라우드 LLM을 건너뛰고 즉시 입력합니다.',
+    liveClipboardLabel: '녹음 중 복사한 텍스트 자동 연결',
+    liveClipboardDesc: '말하는 동안 새로 복사한 코드나 오류 로그를 문맥 참고 자료로 자동 첨부합니다(비밀키 자동 마스킹).',
+    monitorPolicyLabel: '다중 모니터 캡슐 표시 위치',
+    monitorPolicyDesc: '녹음 캡슐을 마우스 커서가 있는 화면에 띄울지 주 모니터에 고정할지 선택합니다.',
+    monitorActiveCursor: '커서 화면 따라가기',
+    monitorPrimary: '주 모니터 고정',
+    capsuleBgPolishing: '이전 문장 다듬는 중 ({{count}})',
+    capsuleClipboardAttached: '복사한 텍스트 연결됨',
+  },
 };

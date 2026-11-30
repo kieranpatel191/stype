@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { LocalAsr } from '../LocalAsr';
 import { detectOS } from '../../components/WindowChrome';
 import { setActiveAsrProvider, setTrayLeftClickOpensPanel } from '../../lib/ipc';
+import type { CapsuleMonitorPolicy } from '../../lib/types';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Btn, Card } from '../_atoms';
 import { SettingRow, Toggle, type AsrPresetId } from './shared';
@@ -158,6 +159,75 @@ export function AdvancedSection() {
       {/* ─── 托盘左键行为 ────────────────────────────────────────────────
           开 = 左键弹出自绘快捷面板（默认）；关 = 旧行为，左键直接打开主窗口。
           右键始终是原生托盘菜单，由 Rust 分发，不受此开关影响。 */}
+      <Card>
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
+          {t('flowTurbo.sectionTitle')}
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginBottom: 10 }}>
+          {t('flowTurbo.sectionDesc')}
+        </div>
+        <SettingRow
+          label={t('flowTurbo.shortBypassLabel')}
+          desc={t('flowTurbo.shortBypassDesc')}
+        >
+          <Toggle
+            on={prefs?.shortUtteranceBypass ?? true}
+            onToggle={(next) => {
+              if (prefs) void updatePrefs({ ...prefs, shortUtteranceBypass: next });
+            }}
+          />
+        </SettingRow>
+        <SettingRow
+          label={t('flowTurbo.liveClipboardLabel')}
+          desc={t('flowTurbo.liveClipboardDesc')}
+        >
+          <Toggle
+            on={prefs?.liveClipboardContextEnabled ?? true}
+            onToggle={(next) => {
+              if (prefs) void updatePrefs({ ...prefs, liveClipboardContextEnabled: next });
+            }}
+          />
+        </SettingRow>
+        <SettingRow
+          label={t('flowTurbo.monitorPolicyLabel')}
+          desc={t('flowTurbo.monitorPolicyDesc')}
+        >
+          <div style={{ display: 'inline-flex', padding: 2, borderRadius: 'var(--ol-r-md)', background: 'var(--ol-line-soft)' }}>
+            {(
+              [
+                { value: 'activeCursor' as CapsuleMonitorPolicy, label: t('flowTurbo.monitorActiveCursor') },
+                { value: 'primary' as CapsuleMonitorPolicy, label: t('flowTurbo.monitorPrimary') },
+              ]
+            ).map(opt => {
+              const active = (prefs?.capsuleMonitorPolicy ?? 'activeCursor') === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    if (prefs) void updatePrefs({ ...prefs, capsuleMonitorPolicy: opt.value });
+                  }}
+                  style={{
+                    padding: '5px 12px',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    border: 0,
+                    borderRadius: 'var(--ol-r-sm)',
+                    fontFamily: 'inherit',
+                    background: active ? 'var(--ol-surface)' : 'transparent',
+                    color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                    boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </SettingRow>
+      </Card>
+
       <Card>
         <SettingRow
           label={t('settings.advanced.trayLeftClickLabel')}

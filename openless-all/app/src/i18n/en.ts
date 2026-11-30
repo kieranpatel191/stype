@@ -1992,4 +1992,18 @@ export const en: typeof zhCN = {
       terminal: 'Terminal',
     },
   },
+  flowTurbo: {
+    sectionTitle: 'Flow Speed & Multi-Display Enhancements',
+    sectionDesc: 'Accelerators for rapid dictation, coding briefs, and multi-monitor setups',
+    shortBypassLabel: 'Instant Short-Phrase Bypass',
+    shortBypassDesc: 'In Light mode, clean phrases up to 6 characters skip cloud LLM round-trips and insert immediately.',
+    liveClipboardLabel: 'Live Clipboard Context During Recording',
+    liveClipboardDesc: 'Text newly copied while speaking (code, stack traces, notes) is attached as reference context with secrets redacted.',
+    monitorPolicyLabel: 'Multi-Monitor Capsule Placement',
+    monitorPolicyDesc: 'Choose whether the dictation capsule follows your active cursor display or stays on the primary monitor.',
+    monitorActiveCursor: 'Follow Cursor',
+    monitorPrimary: 'Primary Display',
+    capsuleBgPolishing: 'Polishing previous ({{count}})',
+    capsuleClipboardAttached: 'Copied text attached',
+  },
 };

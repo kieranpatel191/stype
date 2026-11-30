@@ -1990,4 +1990,18 @@ export const zhCN = {
       terminal: '终端',
     },
   },
+  flowTurbo: {
+    sectionTitle: '极速流与多屏上下文增强',
+    sectionDesc: '针对高频连贯口述、编程任务口述及外接显示器工作流的效率加速项',
+    shortBypassLabel: '短句毫秒级免润色直通',
+    shortBypassDesc: '在顺畅润色模式下，6 字以内无口头赘词的日常短句（如“好的”“收到”）直接跳过云端大模型，零等待毫秒级上屏。',
+    liveClipboardLabel: '录音期剪贴板素材自动关联',
+    liveClipboardDesc: '说话过程中新复制的代码、报错或段落会自动作为参考语境交给润色与专家包（自动脱敏密钥，不读取历史旧剪贴板）。',
+    monitorPolicyLabel: '多显示器录音胶囊位置',
+    monitorPolicyDesc: '连接外接屏幕时，决定底部录音胶囊出现在鼠标当前所在屏幕还是始终固定在主屏幕。',
+    monitorActiveCursor: '跟随鼠标屏幕',
+    monitorPrimary: '固定主屏',
+    capsuleBgPolishing: '上一句润色上屏中 ({{count}})',
+    capsuleClipboardAttached: '已关联新复制文本',
+  },
 };

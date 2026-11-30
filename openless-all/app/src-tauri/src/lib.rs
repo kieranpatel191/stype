@@ -144,7 +144,11 @@ pub fn run() {
             // Capsule 启动时定位到屏幕底部居中并隐藏；coordinator 按需显示。
             // 与 Swift `CapsuleWindowController.repositionToBottomCenter` 同语义。
             if let Some(capsule) = app.get_webview_window("capsule") {
-                if let Err(e) = position_capsule_bottom_center(&capsule, false) {
+                if let Err(e) = position_capsule_bottom_center(
+                    &capsule,
+                    false,
+                    types::CapsuleMonitorPolicy::ActiveCursor,
+                ) {
                     log::warn!("[capsule] position failed: {e}");
                 }
                 let _ = capsule.hide();
@@ -1876,26 +1880,81 @@ fn show_qa_window_no_activate<R: tauri::Runtime>(window: &tauri::WebviewWindow<R
 
 /// 把 capsule 窗口移到屏幕底部居中，与 Swift `CapsuleWindowController.repositionToBottomCenter` 同效。
 /// 留 80pt 给 macOS Dock；Windows 任务栏一般在底部 48pt 以内，整体也合适。
-pub(crate) fn position_capsule_bottom_center<R: tauri::Runtime>(
+pub(crate) fn resolve_capsule_monitor<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
+    policy: types::CapsuleMonitorPolicy,
+) -> tauri::Result<Option<tauri::Monitor>> {
+    if policy == types::CapsuleMonitorPolicy::Primary {
+        if let Some(primary) = window.primary_monitor()? {
+            return Ok(Some(primary));
+        }
+        return window.current_monitor();
+    }
+
+    if let Ok(cursor) = window.app_handle().cursor_position() {
+        let monitors = window.available_monitors()?;
+        // 先按物理像素矩形匹配，再按逻辑像素矩形兜底（兼容 macOS / Windows 不同 DPI 坐标系）
+        for m in &monitors {
+            let pos = m.position();
+            let size = m.size();
+            let in_phys = cursor.x >= f64::from(pos.x)
+                && cursor.x < f64::from(pos.x) + f64::from(size.width)
+                && cursor.y >= f64::from(pos.y)
+                && cursor.y < f64::from(pos.y) + f64::from(size.height);
+            if in_phys {
+                return Ok(Some(m.clone()));
+            }
+        }
+        for m in &monitors {
+            let scale = m.scale_factor().max(0.5);
+            let lx = f64::from(m.position().x) / scale;
+            let ly = f64::from(m.position().y) / scale;
+            let lw = f64::from(m.size().width) / scale;
+            let lh = f64::from(m.size().height) / scale;
+            if cursor.x >= lx && cursor.x < lx + lw && cursor.y >= ly && cursor.y < ly + lh {
+                return Ok(Some(m.clone()));
+            }
+        }
+    }
+
+    if let Some(cur) = window.current_monitor()? {
+        return Ok(Some(cur));
+    }
+    window.primary_monitor()
+}
+
+pub(crate) fn position_capsule_on_monitor<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    monitor: &tauri::Monitor,
     translation_active: bool,
 ) -> tauri::Result<()> {
-    let monitor = match window.current_monitor()? {
-        Some(m) => m,
-        None => return Ok(()),
-    };
     let bounds = capsule_window_bounds(translation_active);
     window.set_size(LogicalSize::new(bounds.width, bounds.height))?;
 
-    let scale = monitor.scale_factor();
-    let size = monitor.size();
-    let logical_w = size.width as f64 / scale;
-    let logical_h = size.height as f64 / scale;
-    let x = ((logical_w - bounds.width) / 2.0).max(0.0);
-    let y = (logical_h - capsule_visual_height(translation_active) - 80.0 - bounds.bottom_inset)
-        .max(0.0);
-    window.set_position(LogicalPosition::new(x, y))?;
+    let scale = monitor.scale_factor().max(0.5);
+    let mon_pos = monitor.position();
+    let mon_size = monitor.size();
+    let phys_w = (bounds.width * scale).round() as i32;
+    let bottom_offset_phys =
+        ((capsule_visual_height(translation_active) + 80.0 + bounds.bottom_inset) * scale).round()
+            as i32;
+
+    let phys_x = mon_pos.x + ((mon_size.width as i32 - phys_w) / 2);
+    let phys_y = mon_pos.y + (mon_size.height as i32 - bottom_offset_phys).max(0);
+    window.set_position(tauri::PhysicalPosition::new(phys_x, phys_y))?;
     Ok(())
+}
+
+/// 把 capsule 窗口移到目标屏幕底部居中，与 Swift `CapsuleWindowController.repositionToBottomCenter` 同效。
+pub(crate) fn position_capsule_bottom_center<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    translation_active: bool,
+    policy: types::CapsuleMonitorPolicy,
+) -> tauri::Result<()> {
+    let Some(monitor) = resolve_capsule_monitor(window, policy)? else {
+        return Ok(());
+    };
+    position_capsule_on_monitor(window, &monitor, translation_active)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

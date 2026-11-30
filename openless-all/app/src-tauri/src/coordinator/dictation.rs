@@ -526,6 +526,8 @@ fn active_style_memory_entry_count(
 const BUFFERED_STREAM_PREVIEW_INTERVAL_MS: u64 = 140;
 
 struct BufferedStreamingPolishRequest<'a> {
+    session_id: SessionId,
+    cancel_token: &'a AtomicBool,
     raw: &'a RawTranscript,
     mode: PolishMode,
     hotwords: &'a [String],
@@ -538,6 +540,99 @@ struct BufferedStreamingPolishRequest<'a> {
     prior_turns: &'a [(String, String)],
     elapsed_ms: u64,
     processing_started_at: std::time::Instant,
+}
+
+fn emit_session_capsule(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    state: CapsuleState,
+    level: f32,
+    elapsed_ms: u64,
+    message: Option<String>,
+    inserted_chars: Option<u32>,
+) {
+    if inner.state.lock().session_id == session_id {
+        emit_capsule(inner, state, level, elapsed_ms, message, inserted_chars);
+    }
+}
+
+struct FinalizeOrderGuard {
+    inner: Arc<Inner>,
+    session_id: SessionId,
+    done_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Drop for FinalizeOrderGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.done_tx.take() {
+            let _ = tx.send(());
+        }
+        let was_detached = inner_session_was_detached(&self.inner, self.session_id);
+        if was_detached {
+            let _ = self.inner.background_polishing_count.fetch_update(
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+                |cur| Some(cur.saturating_sub(1)),
+            );
+        }
+    }
+}
+
+fn inner_session_was_detached(inner: &Arc<Inner>, session_id: SessionId) -> bool {
+    let cur = inner.state.lock().session_id;
+    cur != session_id && cur != crate::coordinator_state::initial_session_id()
+}
+
+struct LiveKeystrokeStreamingGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl<'a> LiveKeystrokeStreamingGuard<'a> {
+    fn enter(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self { flag }
+    }
+}
+
+impl Drop for LiveKeystrokeStreamingGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+fn should_fast_bypass_short_utterance(
+    enabled: bool,
+    max_chars: u32,
+    translation_active: bool,
+    mode: PolishMode,
+    expert_pack: bool,
+    pack: &StylePack,
+    text: &str,
+) -> bool {
+    if !enabled || translation_active || mode != PolishMode::Light || expert_pack {
+        return false;
+    }
+    if pack.id != "builtin.light"
+        || pack.prompt.trim() != crate::types::StyleSystemPrompts::default().light.trim()
+    {
+        return false;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let char_count = trimmed.chars().count();
+    let limit = (max_chars.clamp(2, 20)) as usize;
+    if char_count > limit {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for filler in ["呃", "嗯", "那个", "就是", "额", "啊", "uh", "um"] {
+        if lower.contains(filler) {
+            return false;
+        }
+    }
+    true
 }
 
 fn format_buffered_stream_preview(accumulated: &str) -> Option<String> {
@@ -567,7 +662,9 @@ async fn run_buffered_streaming_polish(
     let preview_buffer = Arc::new(Mutex::new(String::new()));
     let preview_buffer_for_delta = Arc::clone(&preview_buffer);
     let inner_for_preview = Arc::clone(inner);
-    let inner_for_cancel = Arc::clone(inner);
+    let cancel_for_preview = req.cancel_token;
+    let cancel_for_stream = req.cancel_token;
+    let session_id = req.session_id;
     let started_at = req.processing_started_at;
     let elapsed_ms = req.elapsed_ms;
 
@@ -602,9 +699,10 @@ async fn run_buffered_streaming_polish(
                 }
             };
             if let Some(msg) = maybe_preview {
-                if !inner_for_preview.state.lock().cancelled {
-                    emit_capsule(
+                if !cancel_for_preview.load(Ordering::SeqCst) {
+                    emit_session_capsule(
                         &inner_for_preview,
+                        session_id,
                         CapsuleState::Polishing,
                         0.0,
                         elapsed_ms,
@@ -614,7 +712,7 @@ async fn run_buffered_streaming_polish(
                 }
             }
         },
-        move || inner_for_cancel.state.lock().cancelled,
+        move || cancel_for_stream.load(Ordering::SeqCst),
     )
     .await;
 
@@ -670,6 +768,8 @@ async fn run_streaming_polish(
     prior_turns: &[(String, String)],
     processing_started_at: std::time::Instant,
 ) -> (String, Option<String>, bool, Option<u64>) {
+    let _live_stream_guard =
+        LiveKeystrokeStreamingGuard::enter(&inner.live_keystroke_streaming_active);
     log::info!(
         "[coord] streaming_insert path ENTER (raw_chars={})",
         raw.text.chars().count()
@@ -1021,6 +1121,29 @@ pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
         // 不能直接 end_session（ASR session 还没建好），存边沿，握手完成后立即触发。
         (HotkeyMode::Toggle, SessionPhase::Starting) => {
             request_stop_during_starting(inner, "toggle stop edge");
+        }
+        // 连续抢话队列：上一句已停止麦克风录制、正在后台等待云端润色（且未占用直写按键流）时，
+        // 允许立即解绑前台状态机开启新一句录音；后台按 FIFO 队列保证前句先落屏、后句再落屏。
+        (HotkeyMode::Toggle | HotkeyMode::Hold, SessionPhase::Processing) => {
+            let can_detach = inner.recorder.lock().is_none()
+                && !inner.live_keystroke_streaming_active.load(Ordering::SeqCst);
+            if can_detach {
+                let detached = {
+                    let mut state = inner.state.lock();
+                    crate::coordinator_state::detach_processing_for_rapid_next_session_state(
+                        &mut state,
+                    )
+                };
+                if let Some(detached_id) = detached {
+                    inner
+                        .background_polishing_count
+                        .fetch_add(1, Ordering::SeqCst);
+                    log::info!(
+                        "[coord] detached processing session {detached_id} into background FIFO queue for rapid next dictation"
+                    );
+                    let _ = begin_session(inner).await;
+                }
+            }
         }
         _ => {}
     }
@@ -1614,12 +1737,24 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     };
     let processing_started_at = std::time::Instant::now();
     let mut latency = DictationLatency::default();
-    {
+    let (session_cancel_token, captured_focus_target, captured_front_app) = {
         let state = inner.state.lock();
         latency.mic_ready_ms = state
             .mic_ready_at
             .map(|ready| ready.duration_since(state.started_at).as_millis() as u64);
-    }
+        (
+            Arc::clone(&state.cancel_token),
+            state.focus_target,
+            state.front_app.clone(),
+        )
+    };
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let mut prev_finalize_rx = inner.last_finalize_done_rx.lock().replace(done_rx);
+    let _finalize_order_guard = FinalizeOrderGuard {
+        inner: Arc::clone(inner),
+        session_id: current_session_id,
+        done_tx: Some(done_tx),
+    };
 
     let elapsed = inner.state.lock().started_at.elapsed().as_millis() as u64;
     emit_capsule(inner, CapsuleState::Transcribing, 0.0, elapsed, None, None);
@@ -1943,18 +2078,10 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
 
     // ASR 完成后 cancel 检查：用户在 transcribe 进行中按 Esc 时，这里就会命中。
     // 优先级高于 empty 检查 — 用户取消 → 静默丢弃，不写失败历史也不弹错误胶囊。
-    if inner.state.lock().cancelled {
+    if session_cancel_token.load(Ordering::SeqCst) {
         log::info!("[coord] cancel detected after ASR — discarding transcript");
         restore_prepared_windows_ime_session(inner, current_session_id);
-        // PR #387 的「cancel 后清 focus_target」契约要在 Processing 路径上也成立。
-        // cancel_session 在 Processing 阶段故意跳过 finish_cancel_session_state（让
-        // 这里收尾），但此前的 end_session 没把 focus_target 清掉。logic-review
-        // 2026-05-10 P3 (🚩) 把这条补完。
-        {
-            let mut state = inner.state.lock();
-            state.phase = SessionPhase::Idle;
-            state.focus_target = None;
-        }
+        set_phase_idle_if_session_matches(inner, current_session_id);
         return Ok(());
     }
 
@@ -1977,7 +2104,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     // 下面的 raw.text 会继续作为可变处理输入，经过个人词条和纠错规则后再 polish/insert。
     let asr_raw_transcript = raw.text.clone();
 
-    let front_app = inner.state.lock().front_app.clone();
+    let front_app = captured_front_app;
     let (front_app_name, front_app_bundle_id) = split_front_app_label(front_app.as_deref());
     let (app_profile_id, app_profile_label) = app_profile_summary_for(front_app.as_deref());
 
@@ -2574,7 +2701,24 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         stream_guard.reason
     );
 
-    let (polished, polish_error, already_streamed, llm_first_token_ms) = if translation_active {
+    let fast_short_bypass = should_fast_bypass_short_utterance(
+        prefs.short_utterance_bypass,
+        prefs.short_utterance_max_chars,
+        translation_active,
+        mode,
+        expert_pack,
+        &pack,
+        &raw.text,
+    );
+
+    let (polished, polish_error, already_streamed, llm_first_token_ms) = if fast_short_bypass {
+        log::info!(
+            "[coord] short-utterance fast bypass triggered (chars={})",
+            raw.text.trim().chars().count()
+        );
+        latency.fast_bypass_reason = Some("shortUtterance".into());
+        (raw.text.trim().to_string(), None, false, None)
+    } else if translation_active {
         log::info!(
             "[coord] translation mode → target=\u{300C}{}\u{300D} working={:?} front_app={:?}",
             translation_target,
@@ -2612,6 +2756,8 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         let (p, e, first_ms) = run_buffered_streaming_polish(
             inner,
             BufferedStreamingPolishRequest {
+                session_id: current_session_id,
+                cancel_token: &session_cancel_token,
                 raw: &raw,
                 mode,
                 hotwords: &hotword_strs,
@@ -2632,7 +2778,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     if let Some(ms) = llm_first_token_ms {
         latency.llm_first_token_ms = Some(ms);
     }
-    latency.llm_done_ms = Some(elapsed_since(processing_started_at));
+    if !fast_short_bypass {
+        latency.llm_done_ms = Some(elapsed_since(processing_started_at));
+    }
 
     let mut polished = polished;
     if !already_streamed && personal_term_correction_available {
@@ -2722,13 +2870,23 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     // 流式路径例外：`already_streamed = true` 表示字符已经一边流一边落到光标了，
     // 撤销不掉。即使 cancel 旗在中途被立起来，也只能尊重「已经发生」的事实，进入
     // Inserting 状态完成 history / vocab 等收尾工作。
+    // 若存在前序后台润色会话尚未完成上屏，等待其先落字以严格保持 FIFO 语句顺序。
+    if let Some(prev_rx) = prev_finalize_rx.take() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(20), prev_rx).await;
+    }
+
     let proceed_to_insert = {
         let mut state = inner.state.lock();
-        if state.cancelled && !already_streamed {
-            state.phase = SessionPhase::Idle;
+        if session_cancel_token.load(Ordering::SeqCst) && !already_streamed {
+            if state.session_id == current_session_id {
+                state.phase = SessionPhase::Idle;
+                state.focus_target = None;
+            }
             false
         } else {
-            state.phase = SessionPhase::Inserting;
+            if state.session_id == current_session_id {
+                state.phase = SessionPhase::Inserting;
+            }
             true
         }
     };
@@ -2741,7 +2899,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         return Ok(());
     }
 
-    let focus_target = inner.state.lock().focus_target;
+    let focus_target = captured_focus_target;
     log::info!(
         "[coord] restoring insertion focus target: {:?}",
         focus_target
@@ -2924,8 +3082,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     };
 
-    emit_capsule(
+    emit_session_capsule(
         inner,
+        current_session_id,
         CapsuleState::Done,
         0.0,
         elapsed,
@@ -2933,12 +3092,19 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         Some(inserted_chars),
     );
 
-    {
+    let still_current = {
         let mut state = inner.state.lock();
-        state.phase = SessionPhase::Idle;
-        state.focus_target = None;
+        if state.session_id == current_session_id {
+            state.phase = SessionPhase::Idle;
+            state.focus_target = None;
+            true
+        } else {
+            false
+        }
+    };
+    if still_current {
+        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
     }
-    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
 
     Ok(())
 }
@@ -3403,5 +3569,61 @@ mod tests {
         let preview = super::format_buffered_stream_preview("## 结论\n\n先把  ActiveAsr  统一落地")
             .expect("non-empty preview");
         assert_eq!(preview, "生成中：## 结论 先把 ActiveAsr 统一落地");
+    }
+
+    #[test]
+    fn short_utterance_bypass_accepts_clean_short_phrases_and_rejects_fillers_or_expert_packs() {
+        let light_pack = StylePack {
+            id: "builtin.light".into(),
+            name: "顺畅润色".into(),
+            base_mode: PolishMode::Light,
+            prompt: crate::types::StyleSystemPrompts::default().light,
+            ..Default::default()
+        };
+        assert!(super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "收到，谢谢",
+        ));
+        assert!(!super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "嗯好的",
+        ));
+        assert!(!super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "明天下午三点半我们开个评审会",
+        ));
+        assert!(!super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            true,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "好的",
+        ));
+        assert!(!super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            false,
+            PolishMode::Light,
+            true,
+            &light_pack,
+            "好的",
+        ));
     }
 }

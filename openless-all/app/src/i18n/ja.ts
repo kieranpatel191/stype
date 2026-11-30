@@ -1751,4 +1751,18 @@ export const ja: typeof zhCN = {
       terminal: 'ターミナル',
     },
   },
+  flowTurbo: {
+    sectionTitle: '高速入力・マルチディスプレイ拡張',
+    sectionDesc: '連続音声入力、コーディング指示、外部モニター利用時の効率化設定',
+    shortBypassLabel: '短文即時バイパス',
+    shortBypassDesc: '6文字以下の簡潔な定型フレーズはクラウドLLMを経由せず即座に入力します。',
+    liveClipboardLabel: '録音中の新規コピーテキスト連携',
+    liveClipboardDesc: '発話中に新しくコピーしたコードやエラーログを文脈として自動添付します（秘密鍵は自動マスク）。',
+    monitorPolicyLabel: 'マルチモニター時のカプセル表示位置',
+    monitorPolicyDesc: '録音カプセルをカーソルのある画面に表示するかメイン画面に固定するかを選択します。',
+    monitorActiveCursor: 'カーソル画面',
+    monitorPrimary: 'メイン画面固定',
+    capsuleBgPolishing: '前の文を整形中 ({{count}})',
+    capsuleClipboardAttached: 'コピー内容を連携済',
+  },
 };

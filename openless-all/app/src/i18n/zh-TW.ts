@@ -1992,4 +1992,18 @@ export const zhTW: typeof zhCN = {
       terminal: '終端機',
     },
   },
+  flowTurbo: {
+    sectionTitle: '極速流與多螢幕上下文增強',
+    sectionDesc: '針對高頻連貫口述、程式任務口述及外接螢幕工作流的效率加速項',
+    shortBypassLabel: '短句毫秒級免潤色直通',
+    shortBypassDesc: '在順暢潤色模式下，6 字以內無贅詞的日常短句直接跳過雲端大模型毫秒級上屏。',
+    liveClipboardLabel: '錄音期剪貼簿素材自動關聯',
+    liveClipboardDesc: '說話過程中新複製的程式碼或報錯會自動作為參考語境（自動脫敏金鑰）。',
+    monitorPolicyLabel: '多顯示器錄音膠囊位置',
+    monitorPolicyDesc: '決定底部錄音膠囊跟隨滑鼠所在螢幕或固定於主螢幕。',
+    monitorActiveCursor: '跟隨滑鼠螢幕',
+    monitorPrimary: '固定主螢幕',
+    capsuleBgPolishing: '上一句潤色上屏中 ({{count}})',
+    capsuleClipboardAttached: '已關聯新複製文字',
+  },
 };
