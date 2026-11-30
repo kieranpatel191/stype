@@ -25,7 +25,8 @@ else
 fi
 
 echo "▶ tauri build"
-TAURI_BUILD_ARGS=(build)
+VERSION="$(node -p "require('./package.json').version")"
+TAURI_BUILD_ARGS=(build --bundles app)
 CREATE_UPDATER_ARTIFACTS=0
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]; then
   CREATE_UPDATER_ARTIFACTS=1
@@ -44,6 +45,22 @@ if [ "$TAURI_BUILD_CONFIG" != "{}" ]; then
   TAURI_BUILD_ARGS+=(--config "$TAURI_BUILD_CONFIG")
 fi
 npm run tauri -- "${TAURI_BUILD_ARGS[@]}"
+
+echo "▶ 组装无界面阻塞 DMG 镜像"
+mkdir -p "$DMG_DIR"
+DMG_PATH="$DMG_DIR/Stype_${VERSION}_aarch64.dmg"
+rm -f "$DMG_PATH" src-tauri/target/release/bundle/macos/rw.*.dmg
+DMG_STAGE="$(mktemp -d -t stype-dmg-stage.XXXXXX)"
+cleanup_dmg_stage() {
+  rm -rf "$DMG_STAGE"
+}
+trap cleanup_dmg_stage EXIT
+ditto "$APP" "$DMG_STAGE/Stype.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+hdiutil create -volname "Stype" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && [ "${APPLE_SIGNING_IDENTITY}" != "-" ]; then
+  codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$DMG_PATH"
+fi
 
 echo "▶ 校验 Info.plist / 签名"
 /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$INFO" >/dev/null

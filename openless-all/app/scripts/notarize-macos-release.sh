@@ -16,10 +16,9 @@ LOCAL_APP="src-tauri/target/release/local-bundle/macos/Stype.app"
 LOCAL_ZIP="src-tauri/target/release/local-bundle/macos/Stype-${VERSION}-aarch64.zip"
 UPDATER="${BUNDLE_ROOT}/macos/Stype.app.tar.gz"
 DMG="${BUNDLE_ROOT}/dmg/Stype_${VERSION}_aarch64.dmg"
-DMG_SCRIPT="${BUNDLE_ROOT}/dmg/bundle_dmg.sh"
 NOTARY_DIR="${BUNDLE_ROOT}/notary"
 
-for required in "$TAURI_APP" "$LOCAL_APP" "$DMG_SCRIPT" "$UPDATER_KEY"; do
+for required in "$TAURI_APP" "$LOCAL_APP" "$UPDATER_KEY"; do
   if [ ! -e "$required" ]; then
     echo "required release input missing: $required" >&2
     exit 2
@@ -71,17 +70,24 @@ cleanup() {
   rm -rf "$DMG_SOURCE"
 }
 trap cleanup EXIT
+mkdir -p "${BUNDLE_ROOT}/dmg"
 ditto "$TAURI_APP" "${DMG_SOURCE}/Stype.app"
-"$DMG_SCRIPT" \
-  --volname "Stype" \
-  --window-size 500 350 \
-  --icon-size 128 \
-  --icon "Stype.app" 150 170 \
-  --hide-extension "Stype.app" \
-  --app-drop-link 350 170 \
-  --codesign "$IDENTITY" \
-  --notarize "$PROFILE" \
-  "$DMG" "$DMG_SOURCE"
+ln -s /Applications "${DMG_SOURCE}/Applications"
+hdiutil create -volname "Stype" -srcfolder "$DMG_SOURCE" -ov -format UDZO "$DMG"
+codesign --force --sign "$IDENTITY" --timestamp "$DMG"
+DMG_RECEIPT="${NOTARY_DIR}/dmg-notary-result.json"
+rm -f "$DMG_RECEIPT"
+xcrun notarytool submit "$DMG" \
+  --keychain-profile "$PROFILE" \
+  --wait \
+  --output-format json > "$DMG_RECEIPT"
+DMG_STATUS="$(jq -r '.status // empty' "$DMG_RECEIPT")"
+if [ "$DMG_STATUS" != "Accepted" ]; then
+  echo "Apple notarization rejected dmg: ${DMG_STATUS:-unknown}" >&2
+  cat "$DMG_RECEIPT" >&2
+  exit 3
+fi
+xcrun stapler staple "$DMG"
 
 xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
