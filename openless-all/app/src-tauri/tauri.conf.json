@@ -157,9 +157,9 @@
         ]
       }
     },
-    "resources": [
-      "resources/tts"
-    ]
+    "resources": {
+      "resources/tts": "tts"
+    }
   },
   "plugins": {
     "updater": {

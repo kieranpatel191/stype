@@ -347,9 +347,11 @@ mod local_tts {
     fn model_dir() -> Option<std::path::PathBuf> {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                let packaged = contents.join("Resources/tts/melo-zh-en");
-                if packaged.join("model.onnx").exists() {
-                    return Some(packaged);
+                for rel in ["Resources/tts/melo-zh-en", "Resources/resources/tts/melo-zh-en"] {
+                    let packaged = contents.join(rel);
+                    if packaged.join("model.onnx").exists() {
+                        return Some(packaged);
+                    }
                 }
             }
         }
