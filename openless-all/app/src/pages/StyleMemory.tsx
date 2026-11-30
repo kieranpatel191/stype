@@ -8,14 +8,20 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   addCorrectionRule,
+  clearPendingStyleLearning,
   clearStyleMemory,
+  dismissPendingStyleLearning,
   getSettings,
   getStyleMemory,
+  listPendingStyleLearning,
+  listenStyleLearningUpdated,
   organizeStyleMemoryInstruction,
   saveStyleMemory,
 } from '../lib/ipc';
+import { commitStyleLearningCandidate } from '../lib/styleLearningActions';
 import { formatComboLabel } from '../lib/hotkey';
 import type {
+  ObservedPostInsertEdit,
   StyleMemoryCandidate,
   StyleMemoryProfile,
   StyleMemoryScopedSummary,
@@ -56,17 +62,20 @@ export function StyleMemory({ onNavigate }: StyleMemoryProps) {
   const [customScopeApp, setCustomScopeApp] = useState('');
   const [quickHabitText, setQuickHabitText] = useState('');
   const [quickBlockedText, setQuickBlockedText] = useState('');
+  const [observedEdits, setObservedEdits] = useState<ObservedPostInsertEdit[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setNotice(null);
     try {
-      const [nextProfile, nextPrefs] = await Promise.all([
+      const [nextProfile, nextPrefs, pendingObserved] = await Promise.all([
         getStyleMemory(),
         getSettings().catch(() => null as UserPreferences | null),
+        listPendingStyleLearning().catch(() => [] as ObservedPostInsertEdit[]),
       ]);
       setProfile(nextProfile);
       setPrefs(nextPrefs);
+      setObservedEdits(pendingObserved);
     } catch (error) {
       setNotice({ tone: 'error', text: t('styleMemory.loadFailed', { err: errorMessage(error) }) });
     } finally {
@@ -76,6 +85,13 @@ export function StyleMemory({ onNavigate }: StyleMemoryProps) {
 
   useEffect(() => {
     void load();
+    let unlisten: (() => void) | undefined;
+    void listenStyleLearningUpdated(items => setObservedEdits(items)).then(fn => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
   }, [load]);
 
   const globalEntries = useMemo(() => splitEntries(profile.globalSummary), [profile.globalSummary]);
@@ -263,6 +279,101 @@ export function StyleMemory({ onNavigate }: StyleMemoryProps) {
         >
           {notice.text}
         </div>
+      )}
+
+      {/* ── 上屏后 8 秒焦点微调无感观测候选 ── */}
+      {observedEdits.length > 0 && (
+        <Card style={{ border: '0.5px solid var(--ol-blue)', background: 'var(--ol-blue-soft)' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+            <SectionTitle title={t('styleLearn.observedTitle')} desc={t('styleLearn.observedDesc')} />
+            <Btn
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                void (async () => {
+                  await clearPendingStyleLearning();
+                  setObservedEdits([]);
+                })();
+              }}
+            >
+              {t('styleLearn.observedClearAll')}
+            </Btn>
+          </div>
+          <div style={{ display: 'grid', gap: 8 }}>
+            {observedEdits.map(item => (
+              <div
+                key={item.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: '9px 11px',
+                  borderRadius: 'var(--ol-r-md)',
+                  background: 'var(--ol-surface)',
+                  minWidth: 0,
+                }}
+              >
+                <Pill size="sm" tone="blue">
+                  {item.candidate.kind === 'replacement'
+                    ? t('styleLearn.kindReplacement')
+                    : item.candidate.kind === 'blockedExpression'
+                      ? t('styleLearn.kindBlocked')
+                      : item.candidate.scopeApp
+                        ? t('styleLearn.kindScopedHabit', { app: item.candidate.scopeApp })
+                        : t('styleLearn.kindGlobalHabit')}
+                </Pill>
+                <div style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: 'var(--ol-ink)', lineHeight: 1.5 }}>
+                  <div style={{ fontWeight: 600 }}>{item.candidate.summary}</div>
+                  {item.appName && (
+                    <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginTop: 2 }}>{item.appName}</div>
+                  )}
+                </div>
+                <Btn
+                  size="sm"
+                  variant="blue"
+                  disabled={busy}
+                  onClick={() => {
+                    void (async () => {
+                      setBusy(true);
+                      try {
+                        await commitStyleLearningCandidate(item.candidate);
+                        await dismissPendingStyleLearning(item.id);
+                        setObservedEdits(prev => prev.filter(x => x.id !== item.id));
+                        const refreshed = await getStyleMemory();
+                        setProfile(refreshed);
+                        setNotice({ tone: 'ok', text: t('styleLearn.appliedToast') });
+                      } catch (error) {
+                        setNotice({ tone: 'error', text: errorMessage(error) });
+                      } finally {
+                        setBusy(false);
+                      }
+                    })();
+                  }}
+                >
+                  {item.candidate.kind === 'replacement'
+                    ? t('styleLearn.applyReplacement')
+                    : item.candidate.kind === 'blockedExpression'
+                      ? t('styleLearn.applyBlocked')
+                      : t('styleLearn.applyHabit')}
+                </Btn>
+                <Btn
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    void (async () => {
+                      await dismissPendingStyleLearning(item.id);
+                      setObservedEdits(prev => prev.filter(x => x.id !== item.id));
+                    })();
+                  }}
+                >
+                  {t('styleMemory.dismiss')}
+                </Btn>
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
 
       {/* ── 主路:说一句要求 → 整理 ── */}

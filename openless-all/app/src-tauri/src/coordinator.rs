@@ -161,6 +161,7 @@ struct Inner {
     live_keystroke_streaming_active: AtomicBool,
     active_live_clipboard_attached: AtomicBool,
     live_clipboard: Mutex<crate::live_clipboard::LiveClipboardTracker>,
+    post_insert_learning: Mutex<crate::post_insert_learner::PostInsertLearningStore>,
     last_finalize_done_rx: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     recording_mute: Mutex<SharedRecordingMuteState>,
     hotkey: Mutex<Option<HotkeyMonitor>>,
@@ -343,6 +344,9 @@ impl Coordinator {
                     live_keystroke_streaming_active: AtomicBool::new(false),
                     active_live_clipboard_attached: AtomicBool::new(false),
                     live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
+                    post_insert_learning: Mutex::new(
+                        crate::post_insert_learner::PostInsertLearningStore::new(),
+                    ),
                     last_finalize_done_rx: Mutex::new(None),
                     hotkey_registry: HotkeyRegistryControl::new(),
                     shutdown: AtomicBool::new(false),
@@ -422,6 +426,9 @@ impl Coordinator {
                 live_keystroke_streaming_active: AtomicBool::new(false),
                 active_live_clipboard_attached: AtomicBool::new(false),
                 live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
+                post_insert_learning: Mutex::new(
+                    crate::post_insert_learner::PostInsertLearningStore::new(),
+                ),
                 last_finalize_done_rx: Mutex::new(None),
                 hotkey_registry: HotkeyRegistryControl::new(),
                 shutdown: AtomicBool::new(false),
@@ -1159,6 +1166,23 @@ impl Coordinator {
             session,
             candidates,
         })
+    }
+
+    pub fn list_pending_style_learning(&self) -> Vec<crate::types::ObservedPostInsertEdit> {
+        self.inner.post_insert_learning.lock().list()
+    }
+
+    pub fn dismiss_pending_style_learning(&self, id: &str) -> bool {
+        let removed = self.inner.post_insert_learning.lock().dismiss(id);
+        if removed {
+            emit_style_learning_updated(&self.inner);
+        }
+        removed
+    }
+
+    pub fn clear_pending_style_learning(&self) {
+        self.inner.post_insert_learning.lock().clear();
+        emit_style_learning_updated(&self.inner);
     }
 
     pub async fn run_speed_doctor(&self, include_live_network_probe: bool) -> crate::types::SpeedDoctorReport {
@@ -3731,6 +3755,61 @@ fn hide_capsule_window_if_present() {
 
 #[cfg(not(target_os = "windows"))]
 fn hide_capsule_window_if_present() {}
+
+fn emit_style_learning_updated(inner: &Arc<Inner>) {
+    let app_opt = inner.app.lock().clone();
+    let Some(app) = app_opt else { return };
+    let items = inner.post_insert_learning.lock().list();
+    let _ = app.emit("style-learning:updated", items);
+}
+
+fn flush_active_post_insert_observation(
+    inner: &Arc<Inner>,
+    expected_token: Option<u64>,
+) {
+    let current = crate::post_insert_learner::capture_focused_editable_snapshot();
+    let added = inner.post_insert_learning.lock().complete_observation(
+        expected_token,
+        current,
+        crate::style_diff_learner::analyze_user_edit_diff,
+    );
+    if added > 0 {
+        log::info!("[post-insert-learn] detected {added} in-app edit learning candidate(s)");
+        emit_style_learning_updated(inner);
+    }
+}
+
+fn schedule_post_insert_observation(
+    inner: &Arc<Inner>,
+    history_session_id: String,
+    app_name: Option<String>,
+    inserted_text: String,
+) {
+    let inner_clone = Arc::clone(inner);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(
+            crate::post_insert_learner::POST_INSERT_BASELINE_SETTLE_MS,
+        ))
+        .await;
+        let Some(baseline) = crate::post_insert_learner::capture_focused_editable_snapshot() else {
+            return;
+        };
+        let token = inner_clone.post_insert_learning.lock().arm_observation(
+            history_session_id,
+            app_name,
+            inserted_text,
+            baseline,
+        );
+        let Some(token) = token else {
+            return;
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(
+            crate::post_insert_learner::POST_INSERT_OBSERVE_DELAY_MS,
+        ))
+        .await;
+        flush_active_post_insert_observation(&inner_clone, Some(token));
+    });
+}
 
 fn emit_capsule(
     inner: &Arc<Inner>,

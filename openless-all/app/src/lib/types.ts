@@ -578,6 +578,7 @@ export interface UserPreferences {
   shortUtteranceBypass?: boolean;
   shortUtteranceMaxChars?: number;
   liveClipboardContextEnabled?: boolean;
+  postInsertEditLearningEnabled?: boolean;
   capsuleMonitorPolicy?: CapsuleMonitorPolicy;
 }
 
@@ -945,4 +946,14 @@ export interface StyleEditLearningCandidate {
 export interface UpdateHistoryFinalTextResult {
   session: DictationSession;
   candidates: StyleEditLearningCandidate[];
+}
+
+export interface ObservedPostInsertEdit {
+  id: string;
+  historySessionId: string;
+  observedAt: string;
+  appName?: string | null;
+  originalInserted: string;
+  editedSpan: string;
+  candidate: StyleEditLearningCandidate;
 }

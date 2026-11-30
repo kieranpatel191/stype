@@ -189,6 +189,17 @@ export function AdvancedSection() {
           />
         </SettingRow>
         <SettingRow
+          label={t('flowTurbo.postInsertLearnLabel')}
+          desc={t('flowTurbo.postInsertLearnDesc')}
+        >
+          <Toggle
+            on={prefs?.postInsertEditLearningEnabled ?? true}
+            onToggle={(next) => {
+              if (prefs) void updatePrefs({ ...prefs, postInsertEditLearningEnabled: next });
+            }}
+          />
+        </SettingRow>
+        <SettingRow
           label={t('flowTurbo.monitorPolicyLabel')}
           desc={t('flowTurbo.monitorPolicyDesc')}
         >

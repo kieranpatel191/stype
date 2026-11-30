@@ -2197,6 +2197,9 @@ pub struct UserPreferences {
     /// 录音期间监听剪贴板新增文本并作为上下文素材交给润色/专家包（默认开启）。
     #[serde(default = "default_true")]
     pub live_clipboard_context_enabled: bool,
+    /// 上屏后 8 秒内观测用户在原输入框内的原位微调并本地提取词条/表达习惯候选（默认开启，零云端上传）。
+    #[serde(default = "default_true")]
+    pub post_insert_edit_learning_enabled: bool,
     /// 多显示器胶囊定位策略：activeCursor（跟随当前鼠标所在屏幕）| primary（固定主屏）。
     #[serde(default)]
     pub capsule_monitor_policy: CapsuleMonitorPolicy,
@@ -2370,6 +2373,8 @@ struct UserPreferencesWire {
     short_utterance_max_chars: u32,
     #[serde(default = "default_true")]
     live_clipboard_context_enabled: bool,
+    #[serde(default = "default_true")]
+    post_insert_edit_learning_enabled: bool,
     #[serde(default)]
     capsule_monitor_policy: CapsuleMonitorPolicy,
 }
@@ -2451,6 +2456,7 @@ impl Default for UserPreferencesWire {
             short_utterance_bypass: prefs.short_utterance_bypass,
             short_utterance_max_chars: prefs.short_utterance_max_chars,
             live_clipboard_context_enabled: prefs.live_clipboard_context_enabled,
+            post_insert_edit_learning_enabled: prefs.post_insert_edit_learning_enabled,
             capsule_monitor_policy: prefs.capsule_monitor_policy,
         }
     }
@@ -2572,6 +2578,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             short_utterance_bypass: wire.short_utterance_bypass,
             short_utterance_max_chars: wire.short_utterance_max_chars.clamp(2, 20),
             live_clipboard_context_enabled: wire.live_clipboard_context_enabled,
+            post_insert_edit_learning_enabled: wire.post_insert_edit_learning_enabled,
             capsule_monitor_policy: wire.capsule_monitor_policy,
         })
     }
@@ -3078,6 +3085,7 @@ impl Default for UserPreferences {
             short_utterance_bypass: true,
             short_utterance_max_chars: default_short_utterance_max_chars(),
             live_clipboard_context_enabled: true,
+            post_insert_edit_learning_enabled: true,
             capsule_monitor_policy: CapsuleMonitorPolicy::ActiveCursor,
         }
     }
@@ -3802,6 +3810,19 @@ pub struct StyleEditLearningCandidate {
 pub struct UpdateHistoryFinalTextResult {
     pub session: DictationSession,
     pub candidates: Vec<StyleEditLearningCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedPostInsertEdit {
+    pub id: String,
+    pub history_session_id: String,
+    pub observed_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    pub original_inserted: String,
+    pub edited_span: String,
+    pub candidate: StyleEditLearningCandidate,
 }
 
 /// Snapshot of credentials read from vault — only what the UI needs to know

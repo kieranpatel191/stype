@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { updateHistoryFinalText } from '../lib/ipc';
+import { commitStyleLearningCandidate } from '../lib/styleLearningActions';
 import type {
   ContextEvidenceSnapshot,
   ContextUsageSnapshot,
   DictationLatency,
   DictationResultCardPayload,
+  StyleEditLearningCandidate,
   StylePackFormatValidationResult,
 } from '../lib/types';
 import { getResultCardStatusInfo } from '../lib/resultCardStatus';
@@ -18,6 +21,12 @@ interface ResultCardProps {
 export function ResultCard({ payload, onDismiss }: ResultCardProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(payload.finalTextPreview || '');
+  const [previewDisplay, setPreviewDisplay] = useState(payload.finalTextPreview || '');
+  const [candidates, setCandidates] = useState<StyleEditLearningCandidate[]>([]);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const stylePackName = payload.stylePack?.name || t('resultCard.defaultStyle');
   const totalMs = payload.latency?.firstInsertMs ?? payload.latency?.insertDoneMs ?? payload.latency?.totalMs ?? null;
   const chips = useMemo(() => contextChips(payload.contextUsage, t).slice(0, 3), [payload.contextUsage, t]);
@@ -114,7 +123,127 @@ export function ResultCard({ payload, onDismiss }: ResultCardProps) {
 
       {expanded && (
         <div style={{ borderTop: '0.5px solid var(--ol-line)', padding: '10px 11px 11px', fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
-          <MetaRow label={t('resultCard.preview')} value={payload.finalTextPreview || t('history.rawEmpty')} />
+          <MetaRow label={t('resultCard.preview')} value={previewDisplay || payload.finalTextPreview || t('history.rawEmpty')} />
+          {editing && (
+            <div style={{ margin: '6px 0 8px', display: 'grid', gap: 6 }}>
+              <textarea
+                value={editDraft}
+                onChange={e => setEditDraft(e.target.value)}
+                rows={2}
+                style={{
+                  width: '100%',
+                  resize: 'vertical',
+                  border: '0.5px solid var(--ol-line-strong)',
+                  borderRadius: 'var(--ol-r-sm)',
+                  background: 'var(--ol-surface-2)',
+                  padding: '6px 8px',
+                  fontFamily: 'inherit',
+                  fontSize: 11.5,
+                  color: 'var(--ol-ink)',
+                  boxSizing: 'border-box',
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => setEditing(false)}
+                  style={{
+                    padding: '3px 8px',
+                    border: '0.5px solid var(--ol-line)',
+                    borderRadius: 6,
+                    background: 'var(--ol-surface)',
+                    color: 'var(--ol-ink-3)',
+                    font: 'inherit',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('styleLearn.cancelEditBtn')}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit || !editDraft.trim()}
+                  onClick={() => {
+                    void (async () => {
+                      setSavingEdit(true);
+                      try {
+                        const res = await updateHistoryFinalText(payload.sessionId, editDraft.trim());
+                        setPreviewDisplay(res.session.finalText);
+                        setCandidates(res.candidates);
+                        setEditing(false);
+                        setStatusNote(t('styleLearn.resultCardEditSaved'));
+                      } finally {
+                        setSavingEdit(false);
+                      }
+                    })();
+                  }}
+                  style={{
+                    padding: '3px 8px',
+                    border: '0.5px solid var(--ol-blue)',
+                    borderRadius: 6,
+                    background: 'var(--ol-blue-soft)',
+                    color: 'var(--ol-blue)',
+                    fontWeight: 600,
+                    font: 'inherit',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('styleLearn.saveEditBtn')}
+                </button>
+              </div>
+            </div>
+          )}
+          {candidates.length > 0 && (
+            <div
+              style={{
+                margin: '6px 0 8px',
+                padding: '7px 8px',
+                borderRadius: 'var(--ol-r-sm)',
+                background: 'var(--ol-blue-soft)',
+                border: '0.5px solid var(--ol-line-strong)',
+                display: 'grid',
+                gap: 5,
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 650, color: 'var(--ol-ink)' }}>
+                {t('styleLearn.learnedTitle')}
+              </div>
+              {candidates.map((cand, idx) => (
+                <div key={`${cand.kind}-${idx}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ color: 'var(--ol-ink-2)', minWidth: 0, overflowWrap: 'anywhere' }}>{cand.summary}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        await commitStyleLearningCandidate(cand);
+                        setCandidates(prev => prev.filter(item => item !== cand));
+                        setStatusNote(t('styleLearn.appliedToast'));
+                      })();
+                    }}
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: 6,
+                      border: '0.5px solid var(--ol-blue)',
+                      background: 'var(--ol-surface)',
+                      color: 'var(--ol-blue)',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {cand.kind === 'replacement'
+                      ? t('styleLearn.applyReplacement')
+                      : cand.kind === 'blockedExpression'
+                        ? t('styleLearn.applyBlocked')
+                        : t('styleLearn.applyHabit')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {statusNote && (
+            <div style={{ fontSize: 11, color: 'var(--ol-ok)', marginBottom: 5 }}>{statusNote}</div>
+          )}
           <MetaRow label={t('resultCard.stylePack')} value={stylePackName} />
           {stylePackFormatText && <MetaRow label={t('resultCard.stylePackFormat')} value={stylePackFormatText} />}
           <MetaRow label={t('resultCard.app')} value={payload.appName || payload.appBundleId || t('history.unknownApp')} />
@@ -124,7 +253,29 @@ export function ResultCard({ payload, onDismiss }: ResultCardProps) {
           <MetaRow label={t('resultCard.sources')} value={contextChips(payload.contextUsage, t).join(' · ') || t('resultCard.noSources')} />
           {sceneRecognitionText && <MetaRow label={t('resultCard.sceneRecognition')} value={sceneRecognitionText} />}
           {evidence && <MetaRow label={t('resultCard.evidence')} value={evidence} />}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, gap: 6 }}>
+            {payload.sessionId && !editing ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditDraft(previewDisplay || payload.finalTextPreview || '');
+                  setEditing(true);
+                }}
+                style={{
+                  padding: '4px 7px',
+                  border: '0.5px solid var(--ol-line)',
+                  borderRadius: 7,
+                  background: 'var(--ol-surface-2)',
+                  color: 'var(--ol-ink-2)',
+                  font: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('styleLearn.editBtn')}
+              </button>
+            ) : (
+              <span />
+            )}
             <button
               type="button"
               onClick={onDismiss}

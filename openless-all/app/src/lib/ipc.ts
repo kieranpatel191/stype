@@ -47,6 +47,7 @@ import type {
   TermPriority,
   UpdateChannel,
   UpdateHistoryFinalTextResult,
+  ObservedPostInsertEdit,
   UsageSummary,
   UserPreferences,
   VocabPresetStore,
@@ -264,6 +265,18 @@ export async function listenSnippetConfirmationResolved(
   }
   const { listen } = await import('@tauri-apps/api/event');
   return listen<SnippetConfirmationResolvedPayload>('snippet:confirmation-resolved', event => {
+    handler(event.payload);
+  });
+}
+
+export async function listenStyleLearningUpdated(
+  handler: (items: ObservedPostInsertEdit[]) => void,
+): Promise<Unlisten> {
+  if (!isTauri) {
+    return () => undefined;
+  }
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<ObservedPostInsertEdit[]>('style-learning:updated', event => {
     handler(event.payload);
   });
 }
@@ -1443,6 +1456,18 @@ export function analyzeStyleEditDiff(
     { before, after, appName: appName ?? null },
     () => [],
   );
+}
+
+export function listPendingStyleLearning(): Promise<ObservedPostInsertEdit[]> {
+  return invokeOrMock('list_pending_style_learning', {}, () => []);
+}
+
+export function dismissPendingStyleLearning(id: string): Promise<boolean> {
+  return invokeOrMock('dismiss_pending_style_learning', { id }, () => true);
+}
+
+export function clearPendingStyleLearning(): Promise<void> {
+  return invokeOrMock('clear_pending_style_learning', {}, () => undefined);
 }
 
 export function insertText(text: string): Promise<InsertStatus> {

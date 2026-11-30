@@ -36,6 +36,7 @@ mod permissions;
 mod persistence;
 mod personal_terms;
 mod polish;
+mod post_insert_learner;
 mod qa_hotkey;
 mod recorder;
 mod scene_recognition;
@@ -406,6 +407,9 @@ pub fn run() {
             commands::clear_history,
             commands::update_history_final_text,
             commands::analyze_style_edit_diff,
+            commands::list_pending_style_learning,
+            commands::dismiss_pending_style_learning,
+            commands::clear_pending_style_learning,
             commands::insert_text,
             commands::insert_snippet,
             commands::confirm_pending_snippet,

@@ -77,6 +77,23 @@ pub fn analyze_style_edit_diff(
 }
 
 #[tauri::command]
+pub fn list_pending_style_learning(
+    coord: CoordinatorState<'_>,
+) -> Vec<crate::types::ObservedPostInsertEdit> {
+    coord.list_pending_style_learning()
+}
+
+#[tauri::command]
+pub fn dismiss_pending_style_learning(coord: CoordinatorState<'_>, id: String) -> bool {
+    coord.dismiss_pending_style_learning(&id)
+}
+
+#[tauri::command]
+pub fn clear_pending_style_learning(coord: CoordinatorState<'_>) {
+    coord.clear_pending_style_learning();
+}
+
+#[tauri::command]
 pub fn insert_text(coord: CoordinatorState<'_>, text: String) -> Result<InsertStatus, String> {
     coord.insert_reusable_text(text)
 }

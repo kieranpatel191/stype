@@ -1195,6 +1195,13 @@ pub(super) fn request_stop_during_starting(inner: &Arc<Inner>, reason: &str) {
 }
 
 pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
+    if inner
+        .post_insert_learning
+        .lock()
+        .has_active_observation(None)
+    {
+        super::flush_active_post_insert_observation(inner, None);
+    }
     let current_session_id = {
         let mut state = inner.state.lock();
         let Some(session_id) =
@@ -3139,6 +3146,17 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         .append_with_retention(session, inner.prefs.get().history_retention_days)
     {
         log::error!("[coord] history append failed: {e}");
+    }
+    if status == InsertStatus::Inserted
+        && inner.prefs.get().post_insert_edit_learning_enabled
+        && polished.trim().chars().count() >= 2
+    {
+        super::schedule_post_insert_observation(
+            inner,
+            history_session_id.clone(),
+            front_app_name.clone(),
+            polished.clone(),
+        );
     }
     emit_result_card(
         inner,
