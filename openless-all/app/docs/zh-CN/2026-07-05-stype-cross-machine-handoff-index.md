@@ -1,4 +1,6 @@
-# Stype 1.3.22 工程交接
+# Stype 1.3.22 工程交接（历史归档稿）
+
+> **权威导航提示（2026-11-30）**：本文保留 `v1.3.22` 初始接手快照记录。最新 `v1.4.0` Phase 4 研发环境、门禁与无损回滚说明请直达 **[`HANDOFF.md`](../../../../HANDOFF.md)** 与 **[`docs/system/DEVELOPER_GUIDE.md`](../../../../docs/system/DEVELOPER_GUIDE.md)**。
 
 更新于 2026-11-30。解压后从包含 `architecture.md` 和 `openless-all/` 的目录开始。文档沿用最初的文件名，方便从旧索引进入。
 

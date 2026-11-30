@@ -1,4 +1,6 @@
-# Stype 功能线路图与模块关系
+# Stype 功能线路图与模块关系（2026-06 历史归档稿）
+
+> **权威导航提示（2026-11-30）**：本文为早期四层能力域概念原稿归档。最新 `v1.4.0` 八大产品能力域与系统架构请查阅 **[`docs/README.md`](README.md)**、**[`docs/system/PRD.md`](system/PRD.md)** 与 **[`docs/system/HLD.md`](system/HLD.md)**。
 
 更新日期：2026-06-07
 

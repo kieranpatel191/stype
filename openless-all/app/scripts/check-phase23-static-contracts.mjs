@@ -39,6 +39,14 @@ const requiredFiles = [
   'docs/superpowers/reports/2026-06-06-stype-phase23-worktree-inventory.zh-CN.md',
   'docs/superpowers/reports/2026-06-06-stype-phase23-review-commit-runbook.zh-CN.md',
   'architecture.md',
+  'HANDOFF.md',
+  'docs/README.md',
+  'docs/system/PRD.md',
+  'docs/system/HLD.md',
+  'docs/system/DEVELOPER_GUIDE.md',
+  'docs/system/PROGRESS_AND_ITERATION_LOG.md',
+  'docs/system/ROLLBACK_AND_RELEASE_RUNBOOK.md',
+  'docs/system/ARCHIVE_INDEX.md',
 ];
 
 const checks = [];

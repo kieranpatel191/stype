@@ -1,193 +1,135 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+This file provides authoritative engineering guidance to AI coding agents (Codex, Antigravity, Claude Code, Cursor) when working in this repository.
 
-## Project
+## 0. Progressive-Disclosure Documentation Entry (Read First)
 
-OpenLess is a menu-bar/tray voice-input layer. Hold or toggle a global hotkey, speak, and the dictated text is polished and inserted at the current cursor in any app. For the Stype fork, product principles, state machine, privacy boundaries, Doctor state sources, and module list live in `architecture.md` — read it before changing product behavior.
+Current engineering baseline: **Stype v1.4.0 (Phase 4 Milestone · Git Tag `v1.4.0-phase4-milestone` · 2026-11-30)**.
 
-The active codebase lives at `openless-all/app/` and is **Tauri 2 + Rust backend + React/TS frontend**, targeting macOS 12+ and Windows. The legacy Swift implementation (Sources/, Tests/, Package.swift, appcast.xml, Sparkle pipeline) was removed in commit `34d2823`; do not resurrect it.
+Before changing product behavior, state transitions, or module boundaries, navigate via the **4-Layer Documentation Hub**:
+- **L0 Master Hub**: [`docs/README.md`](docs/README.md) & [`HANDOFF.md`](HANDOFF.md)
+- **L1 Product & System Blueprint**: [`docs/system/PRD.md`](docs/system/PRD.md), [`docs/system/HLD.md`](docs/system/HLD.md) (full architecture + structural upgrade roadmap), and [`architecture.md`](architecture.md) (100-line quick overview)
+- **L2 Developer & Gate Handbook**: [`docs/system/DEVELOPER_GUIDE.md`](docs/system/DEVELOPER_GUIDE.md)
+- **L3 Progress, Rollback & Historical Archive**: [`docs/system/PROGRESS_AND_ITERATION_LOG.md`](docs/system/PROGRESS_AND_ITERATION_LOG.md), [`docs/system/ROLLBACK_AND_RELEASE_RUNBOOK.md`](docs/system/ROLLBACK_AND_RELEASE_RUNBOOK.md), and [`docs/system/ARCHIVE_INDEX.md`](docs/system/ARCHIVE_INDEX.md)
 
-UI must match `openless-all/design_handoff_openless/*.jsx` pixel-for-pixel; the JSX is reference-only, never imported.
+## 1. Project & Clean-Room License Boundary
 
-## Build, Run, Test
+**Stype** (official site: `https://stype.sopc.club`) is a local-first menu-bar/tray AI voice-input & desktop productivity suite forked from MIT-licensed OpenLess `1.3.x`.
+- **Clean-Room MIT Rule**: Upstream OpenLess relicensed to `AGPL-3.0` starting in `v2.0.0`. Never copy, cherry-pick, or port code, SQLite schemas, or UI implementations from upstream `v2.0+`. All Stype evolutions are clean-room MIT implementations.
+- **Active Codebase**: `openless-all/app/` (**Tauri 2 + Rust backend + React 18 / TypeScript frontend**), targeting macOS 12+ and Windows 10+. Official static website source lives at `website/`.
+- **Design Reference**: `openless-all/design_handoff_openless/*.jsx` is visual reference only and is never imported at runtime.
 
-### Tauri (current — start here)
+## 2. Build, Run, and Mandatory Quality Gates
 
 ```bash
+export SHERPA_ONNX_ARCHIVE_DIR="$PWD/build-deps/sherpa-onnx-archives"
 cd "openless-all/app"
 npm ci
 
-# Dev: vite at :1420 + tauri shell
+# Dev: Vite at :1420 + Tauri shell (quit installed /Applications/Stype.app first due to single-instance lock)
 npm run tauri dev
 
-# Build .app (+ DMG) — use this script, not `tauri build` directly,
-# because it threads Apple signing env vars and validates Info.plist.
-./scripts/build-mac.sh           # build, sign, install to /Applications, reset TCC
-INSTALL=0 ./scripts/build-mac.sh # build only
+# Build signed macOS Stype.app + DMG WITHOUT overwriting /Applications or resetting TCC
+INSTALL=0 ./scripts/build-mac.sh
 
-# Frontend-only TS check
-npm run build   # = tsc && vite build
+# Default ./scripts/build-mac.sh installs to /Applications/Stype.app AND resets TCC permissions!
+# To upgrade /Applications/Stype.app in-place while preserving TCC & Keychain:
+# pkill -x openless || true && ditto src-tauri/target/release/bundle/macos/Stype.app /Applications/Stype.app
 
-# Rust type-check without full compile
-cargo check --manifest-path src-tauri/Cargo.toml
+# Frontend TS + Vite multi-window chunk build
+npm run build
+
+# Rust zero-warning check & unit/integration test suites
+RUSTFLAGS="-D warnings" cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+cargo test --manifest-path src-tauri/backend-tests/Cargo.toml
 ```
 
-### Windows (cross-check only — no macOS runner in CI)
-
-```powershell
-# Preflight: verify toolchain
-.\scripts\windows-preflight.ps1
-
-# Build (requires Windows host or cross-compile target)
-.\scripts\windows-build-gnu.ps1
-```
-
-Generated artifacts:
-- `openless-all/app/src-tauri/target/release/bundle/macos/OpenLess.app`
-- `openless-all/app/src-tauri/target/release/bundle/dmg/OpenLess_<version>_aarch64.dmg`
+Generated macOS artifacts:
+- `openless-all/app/src-tauri/target/release/bundle/macos/Stype.app`
+- `openless-all/app/src-tauri/target/release/bundle/dmg/Stype_<version>_aarch64.dmg`
 
 Logs: `~/Library/Logs/OpenLess/openless.log` (macOS) / `%LOCALAPPDATA%\OpenLess\Logs\openless.log` (Windows).
 
-There is no test runner wired in for the frontend. `src/lib/providerSetup.test.ts` is a hand-rolled assertion script — run with `npx tsx src/lib/providerSetup.test.ts` if you need it. Rust backend unit tests are run with `cargo test --manifest-path src-tauri/Cargo.toml --lib`; hardware / OS-integration behavior is still verified by running the app.
+Before committing, verify relevant gates in `openless-all/app/`:
+`npm run check:i18n-visible-copy`, `npm run check:privacy-logs`, `npm run check:scene-recognition-router`, `npm run check:style-pack-archive-compat`, `npm run check:recommendations`, `npm run check:phase23-static-contracts`, and `npm run check:worktree-hygiene`.
 
-## Architecture
+## 3. Architecture & Core Invariants
 
-`coordinator::Coordinator` is the **single owner of session state**. Hotkey edges drive a small phase enum (`Idle → Starting → Listening → Processing`); recorder, ASR, polish, insertion, and history are wired here and nowhere else. Library/module code never calls across modules — they each depend only on shared types.
+`coordinator::Coordinator` is the **single owner of all runtime session state** — main dictation (`Idle → Starting → Listening → Processing → Inserting`), rapid back-to-back background queue (`FinalizeOrderGuard`), Selection QA (`coordinator/qa.rs`), and Voice Assistant (`coordinator/assistant_panel.rs`).
 
-```
-Rust (openless-all/app/src-tauri/src)        Purpose
-──────────────────────────────────────        ────────────────────────────────
-types.rs                                      Pure value types: DictationSession, PolishMode, HotkeyBinding, errors
-hotkey.rs                                     Global hotkey monitor (modifier-key edges)
-recorder.rs                                   Mic → 16 kHz mono Int16 PCM, RMS callback
-asr/{mod,frame,volcengine,whisper}.rs         ASR providers: Volcengine streaming WebSocket + Whisper HTTP
-polish.rs                                     OpenAI-compatible chat completions (Ark / DeepSeek / etc.)
-insertion.rs                                  AX focused-element write → clipboard + Cmd+V → copy-only fallback
-persistence.rs                                History/preferences/vocab JSON + platform credential vault
-coordinator.rs + commands.rs + lib.rs         State machine, IPC surface, tray icon, window plumbing
-permissions.rs                                TCC checks (Accessibility / Microphone)
+```text
+Rust (openless-all/app/src-tauri/src)            Purpose
+──────────────────────────────────────────       ────────────────────────────────
+types.rs                                          Shared domain structs, preferences, StylePack contracts, errors
+coordinator.rs + coordinator_state.rs             Coordinator owner, pure testable state transitions, FIFO order guard
+coordinator/{dictation,qa,assistant_panel}.rs     Dictation, Selection QA, and Voice Assistant orchestration
+coordinator/{hotkey_registry,hotkey_actions}.rs   Single Condvar thread driving 16 action hotkeys & handlers
+coordinator/{providers,resources}.rs              Provider construction/validation & session audio consumer guards
+commands.rs + commands/{providers,workspace,      Tauri IPC surface grouped by domain + Doctor status aggregation
+  assistant_qa,hotkeys,system}.rs
+lib.rs + main.rs + cli.rs                         Host setup, 6-window routing, single-instance CLI forwarding, tray
+
+— Pure Leaf Modules (MUST depend ONLY on types.rs, NEVER on each other) —
+hotkey.rs / combo_hotkey.rs / qa_hotkey.rs        CGEventTap (macOS) / WH_KEYBOARD_LL (Win) / global-hotkey runtime
+recorder.rs / audio_mute.rs                       CPAL 16 kHz mono PCM + RMS callback + recording mute RAII guard
+asr/{mod,volcengine,bailian,whisper,local/*}      Unified ActiveAsr (Volcengine/morewater WS, Bailian, Whisper, Qwen3-ASR)
+polish.rs / llm_gemini.rs                         Dual-pool HTTP clients, Byte-0 Prefix KV-Cache prompt, Gemini native
+personal_terms.rs / correction.rs                 App-scoped vocabulary hotwords + {num} parameterized corrections
+scene_recognition.rs / app_catalog.rs             Deterministic scene router + 6-category 46-app preset catalog
+live_clipboard.rs                                 Recording-time copied text redaction anchor & new screenshot guard
+style_diff_learner.rs / post_insert_learner.rs    Zero-LLM LCS edit diff learner + 8s post-insert AX focus edit observer
+network_doctor.rs                                 IP_BOUND_IF physical NIC TUN probe, dual-route race, TTFT/thinking probe
+insertion.rs / unicode_keystroke.rs /             macOS AXSelectedText verified write -> multi-UTI pasteboard restore;
+  windows_ime_{ipc,profile,protocol,session}.rs     Windows x86/x64 TSF IME named-pipe injection
+selection.rs / speech.rs / screenshot.rs          3-tier selection capture, MeloTTS/Volcengine/OS TTS, freeze annotate
+assistant/{engine,tools,store,memory,skills}.rs   Multi-turn tool-calling assistant engine & isolated storage
+persistence.rs / permissions.rs                   Write-through RAM JSON stores, Keychain vault (warm_cache), TCC checks
 
 Frontend (openless-all/app/src)
-src/components/Capsule.tsx                    Capsule view + state enum
-src/ (React)                                  Main window UI: Overview / History / Vocab / Style / Settings
-src/i18n/                                     react-i18next init + zh-CN / en resources
-src/pages/_atoms.tsx                          Recoil atoms — global frontend state
-src/state/HotkeySettingsContext.tsx           HotkeySettings React context (capability + binding from backend)
+src/main.tsx                                      Lazy multi-window entry (?window=main|capsule|panel|qa|assistant|annotate)
+src/components/{Capsule,ResultCard,SpeedDoctor*}  Floating capsule, inline diff-learn result card, speed/proxy doctor
+src/pages/*                                       Workspace pages (_atoms.tsx holds pure UI primitives, NOT Recoil)
+src/state/*                                       React Context providers (e.g. HotkeySettingsContext.tsx)
+src/lib/{ipc,types,recommendations,styleLearning*} Typed IPC bridge (with browser mocks) & pure domain helpers
+src/i18n/{zh-CN,zh-TW,en,ja,ko}.ts                5-locale i18n resources (zh-CN.ts is source of truth)
 ```
 
-### Dictation pipeline
+### Non-Negotiable Runtime Invariants
+- **"The user's words never get lost"**: Polish/ASR fallbacks are silent (missing/failed LLM → insert raw transcript; blocked target → copy to clipboard as `CopiedFallback`). Never add hard errors that drop dictated speech.
+- **Hotkeys**: Supports Toggle, Push-to-Talk, and Double-Click lock, plus 16 event-driven action hotkeys consolidated onto one `Condvar` worker (`HotkeyRegistryControl`).
+- **Rapid back-to-back & short-utterance fast path**: Pressing the hotkey while `Processing` detaches the previous polish task into a FIFO `FinalizeOrderGuard` queue and starts recording immediately; clean `≤ 6`-char utterances in `Light` mode bypass cloud LLM.
+- **Never `NSApp.activate` on the dictation path**: Stealing focus breaks target-app insertion. Only activate from `show_main_window` or explicit permission prompts.
+- **macOS hotkey monitor MUST use native `CGEventTap`, never `rdev`**: `rdev` calls `TSMGetInputSourceProperty` off the main thread and crashes macOS 14+ with `SIGTRAP`.
+- **Window capability split**: Keep `src-tauri/capabilities/floating.json` minimal (`capsule`, `panel`, `qa`, `annotate`) and administrative capabilities confined to `default.json` (`main`, `assistant`).
 
-```
-hotkey edge (1st)  →  beginSession:  Recorder.start → ASR.openSession → BufferingAudioConsumer.attach
-hotkey edge (2nd)  →  endSession:    Recorder.stop → ASR.sendLastFrame → awaitFinal → Polish → Insert → History.save
-.cancelled         →  ASR.cancel, Recorder.stop, capsule .cancelled
-```
+### Protected Compatibility Identifiers & Privacy Rules
+- **Frozen IDs**: Bundle ID `com.openless.app`, Keychain service `com.openless.app`, crate name `openless`, and data folder `OpenLess/` (`~/Library/Application Support/OpenLess/` on macOS, `%APPDATA%\OpenLess\` on Windows) MUST NOT be renamed without an explicit migration plan. **Never rename `dictionary.json` to `vocab.json`.**
+- **Zero secret/transcript leaks**: Credentials live in OS Keychain; never log raw transcripts, LLM responses, clipboard text, or API keys (`npm run check:privacy-logs`). `post_insert_learner.rs` must always skip `AXSecureTextField`.
 
-Invariants:
-- **Polish/ASR fallbacks are silent.** Missing Ark creds → insert raw transcript. Missing Volcengine creds → mock pipeline copies a placeholder. The contract is *"the user's words don't get lost"* — don't add hard errors here.
-- **`BufferingAudioConsumer`** queues PCM until the WebSocket is ready, then drains. Recorder always pushes to it; ASR is attached after `openSession` resolves.
-- **Hotkey is toggle-only**, not press-and-hold. The monitor yields one edge per modifier-key keydown; the coordinator interprets odd/even.
+## 4. Release & Version Sync Rules
 
-### Permissions, credentials, on-disk state
+- **Private Stype distribution**: Managed via `.appops/stype.json` → `https://stype.sopc.club` (notarized via `scripts/notarize-macos-release.sh` using `--no-s3-acceleration`).
+- **5-File Version Sync**: When bumping versions, update **all five** files together: `openless-all/app/package.json`, `openless-all/app/package-lock.json`, `openless-all/app/src-tauri/tauri.conf.json`, `openless-all/app/src-tauri/Cargo.toml`, and `openless-all/app/src-tauri/Cargo.lock`.
+- **Static Contract Files**: Never delete or strip required tokens from `architecture.md` or the 10 archived files in `docs/superpowers/*` guarded by `scripts/check-phase23-static-contracts.mjs` (see [`docs/system/ARCHIVE_INDEX.md`](docs/system/ARCHIVE_INDEX.md)).
 
-- **Bundle ID `com.openless.app`** is hard-coded in `openless-all/app/src-tauri/tauri.conf.json` and `CredentialsVault.serviceName`. Changing it breaks system credential vault lookups *and* every existing TCC grant.
-- **TCC**: Microphone + Accessibility + AppleEvents. `NSMicrophoneUsageDescription` / `NSAccessibilityUsageDescription` / `NSAppleEventsUsageDescription` live in `openless-all/app/src-tauri/Info.plist`. After a fresh build that resets TCC, the app must be **fully quit and relaunched** after granting Accessibility before the global hotkey tap installs.
-- **Credentials** live in the OS credential vault (macOS Keychain, Windows Credential Manager, Linux keyring) under service `com.openless.app`. The legacy plaintext JSON (`~/.openless/credentials.json` on macOS/Linux, `%APPDATA%\OpenLess\credentials.json` on Windows) is only a migration source and is removed after a successful vault write. Never hard-code keys or include legacy credential files in logs, exports, build artifacts, or bug reports.
-- **Per-user data**:
-  - macOS: `~/Library/Application Support/OpenLess/{history.json, preferences.json, dictionary.json}` — capped at 200 history entries. **Do not rename `dictionary.json` to `vocab.json`** (drops user data).
-  - Windows: `%APPDATA%\OpenLess\`
-  - Linux: `$XDG_DATA_HOME/OpenLess`
+### Windows CI Redlines (Do Not Regress)
 
-### Release pipeline
+Before editing `.github/workflows/release-tauri.yml` (Windows job) or `windows-package-msvc.ps1`:
+1. **Manual `light.exe` invocation MUST keep `-sice:ICE80`**: `wix/openless-ime.wxs` installs both x64 and x86 `OpenLessIme.dll` into `INSTALLDIR\windows-ime\`. `Repair-TauriMsiBundle` re-links with `-sice:ICE80` by design.
+2. **Windows `tauri build` MUST stay split into two passes (NSIS first, MSI second)**: Tauri 2 skips `.exe.sig` updater signatures for *all* bundles if any bundler fails in a single pass. Keep Pass 1 (`--bundles nsis` fail-fast) separate from Pass 2 (`--bundles msi` + Repair).
+3. **Windows `tauri build` step shell MUST remain `bash`, not `pwsh`**: `pwsh` strips inner double quotes from JSON config args.
+4. **Inspect CI logs before touching workflow scripts**: Compare against known-good `v1.2.13-tauri` and verify whether failure happened in `candle` vs `light` before editing `Repair`.
 
-Push a `v*-tauri` tag → `.github/workflows/release-tauri.yml` builds macOS arm64 `.dmg` and Windows x64 `.msi`. macOS Developer ID signing + notarization runs only when `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` secrets are set; otherwise it falls back to ad-hoc signing with a CI warning.
+## 5. Adding a New Module
 
-When bumping versions, update **all** version fields: `openless-all/app/package.json`, `openless-all/app/package-lock.json`, `openless-all/app/src-tauri/tauri.conf.json`, `openless-all/app/src-tauri/Cargo.toml`, `openless-all/app/src-tauri/Cargo.lock`. 漏一个就会 mismatch。
+1. Define shared types in `src-tauri/src/types.rs` (`#[serde(rename_all = "camelCase")]`) and `src/lib/types.ts`.
+2. Add `<name>.rs` under `src-tauri/src/` importing **only** from `crate::types` (wrap mutable state in `Arc<parking_lot::Mutex<...>>`).
+3. Register `mod <name>;` in `lib.rs`, wire orchestration in `coordinator/*`, and expose commands in `commands/<domain>.rs` + `lib.rs::invoke_handler!`.
+4. Add typed wrappers + browser-dev mocks in `src/lib/ipc.ts`, and add user-facing copy to all 5 locale files in `src/i18n/`.
 
-#### Windows CI 红线（不要踩同一颗雷两次）
+## 6. Third-Party Service & Platform API Research Workflow
 
-Windows release 链路修过四颗雷，每一颗的 fix 都是不可合并的——"顺手统一" 一次就回归一次。改 `.github/workflows/release-tauri.yml` 的 Windows 段或 `windows-package-msvc.ps1` 之前必读：
-
-1. **手动 light.exe 调用必须带 `-sice:ICE80`**
-   `wix/openless-ime.wxs` 把 x64 + x86 OpenLessIme.dll 都装进 `INSTALLDIR\windows-ime\`。32-bit Component 落 64-bit Directory 触发 ICE80 (LGHT0204)，但 DLL 是绝对路径、不依赖 SysWOW64 重定向，按 Microsoft 文档是合法用法。Tauri 2 没暴露 light 透传参数，所以 *它自己* 的 light 调用必失败；CI workflow 的 "Repair Windows MSI" 步骤和 `windows-package-msvc.ps1::Repair-TauriMsiBundle` 用 `-sice:ICE80` 重链兜底。
-   - ✗ 不要去 "修" wxs 让 x86 落到 32-bit Directory（要么改 install 路径破坏 IME 注册，要么拆独立 32-bit MSI 是架构变更）。
-   - ✗ 不要从 Repair 调用里拿掉 `-sice:ICE80`。
-
-2. **Windows `tauri build` 必须拆两轮 invoke，NSIS 先 / MSI 后**
-   ```bash
-   tauri build --bundles nsis ...   # Pass 1: 必成功（updater 硬依赖）
-   tauri build --bundles msi ...    # Pass 2: 允许失败由 Repair 兜底
-   ```
-   Tauri 2 的 updater 签名 (`.exe.sig`) 是 *post-bundle 钩子*——单次 `tauri build` 内任何 bundler 失败，**所有** bundle 的 signature 都跳过。MSI 必踩 ICE80（见 #1），所以单 pass 拿不到 NSIS 的 `.exe.sig`，`write-updater-manifest.mjs` 必报 "Missing updater signature"。
-   - ✗ 不要合并回 `--bundles nsis,msi` 单 pass。
-   - ✗ 不要移除 NSIS pass 的 `if [ "$nsis_exit" -ne 0 ]` fail-fast。
-   - ✗ 不要省略 `--bundles` 走默认 `targets: "all"`——Tauri 字母序 msi→nsis，MSI 一挂 NSIS 永不跑。
-
-3. **Windows tauri build step 的 shell 必须 `bash`，不是 `pwsh`**
-   `pwsh` 调外部命令会吃掉 `'{"bundle":...}'` 的内部双引号，tauri 收到 `{bundle:...}` 当作无效 JSON 拒绝执行、连 candle 都不会跑。1.2.15 翻过一次。
-   - ✗ 不要因 "Windows 默认 pwsh 更顺" 而改回去。
-
-4. **Repair 假设 candle 已跑出 wixobj**
-   Repair 步骤兜的是 *light 阶段* 失败。如果 Pass 2 在 candle 之前就挂（比如 JSON 引号问题、wxs 语法错），Repair 会以 "Required WiX object missing" 死掉——别去 "加强" Repair，先去修上游为什么 candle 没跑。
-
-#### 修 Windows CI 之前的固定动作
-
-不看历史日志就盲改 workflow 是这一段坑反复刷新的根因。每次 Windows job 失败按这个顺序：
-
-1. `gh run view <id> --json jobs -q '.jobs[]|select(.name|contains("windows"))|.databaseId'` 拿 job id。
-2. `gh api repos/appergb/openless/actions/jobs/<job-id>/logs > /tmp/win.log` 抓全日志。
-3. `grep -n "ICE\|light\|makensis\|Bundling\|Running\|Tauri\|Error\|exit code" /tmp/win.log` 找事件序列。
-4. `git show v1.2.13-tauri:.github/workflows/release-tauri.yml` 对比最后一个 known-good 版本——v1.2.13 是 IME wxs 加入前最后一次成功的 Windows release。
-5. 实质 diff 锁定后再动 workflow / wxs / 脚本。
-
-#### 发版流程（保持现状，不要改）
-
-修 Windows CI 时按这个流程迭代：
-
-1. 改 workflow / wxs / 脚本，提交到 main。
-2. bump 五处版本号（见上）。
-3. `git tag v<X.Y.Z>-tauri && git push origin v<X.Y.Z>-tauri` → CI 跑 → action-gh-release 自动发版。
-
-`release-tauri.yml` 触发条件只有 `tags: [v*-tauri]` + `workflow_dispatch`。release publish 步骤 gated on tag，所以 dispatch run 跑了不发版。
-- ✗ 不要把流程改成 "push main 自动跑 CI 验证再 tag"——已经讨论过否决了，现状的 bump+tag 流程是用户偏好。
-- ✗ 不要 `--amend` 已 push 的 tag 或 force-push。失败的 tag 留着、bump 一个新版本号继续。
-
-## Repo conventions
-
-- **Comments, log messages, user-facing strings, and most docs are in Simplified Chinese.** UI strings additionally route through `react-i18next` (`src/i18n/{zh-CN,en}.ts`) so we ship English alongside; `zh-CN.ts` is source of truth.
-- **macOS hotkey monitor must use native `CGEventTap`, never `rdev`.** `rdev` synchronously calls `TSMGetInputSourceProperty` from non-main threads, which macOS 14+ aborts via `dispatch_assert_queue_fail` → SIGTRAP. macOS uses CGEventTap; `rdev` is only used on Linux/Windows.
-- **Don't `NSApp.activate` on the dictation path** — it steals focus and breaks insertion. Only call `set_activation_policy(Regular)` + `activateIgnoringOtherApps` from `show_main_window` / mic-permission prompts, never from `start_dictation`.
-- Rust modules wrap shared mutable state with `Arc<Mutex<...>>` (parking_lot). Keep that locking discipline when adding fields.
-- Rust modules depend only on `types.rs`. New cross-module wiring goes in `coordinator.rs`, not in the leaf modules.
-
-### Adding a new module
-
-1. Add a `<name>.rs` (or directory) under `openless-all/app/src-tauri/src/`, importing only from `types`.
-2. Register it in `lib.rs` (`mod <name>;`).
-3. Wire it into `coordinator.rs` and expose any frontend-callable surface via `commands.rs` + `invoke_handler!`.
-4. Add the matching TS wrapper in `openless-all/app/src/lib/ipc.ts` (with a mock branch for browser dev).
-
-### Third-party service integrations & library / platform API research
-
-When implementing features that depend on **anything outside this repo** — external HTTP APIs (ASR providers, polish endpoints, GitHub API), unfamiliar crates / npm packages, platform APIs (Apple Security framework, Win32, CoreFoundation), or any SDK whose surface shifts faster than your training cut-off — do not write integration code from memory. API surfaces drift; model training data is stale by definition. The same workflow below applies whether you are calling an HTTP endpoint, learning a new Rust crate, or wiring a system framework — substitute "endpoint URL" / "function signature" / "feature flag" as appropriate.
-
-Follow this research-first workflow:
-
-1. **Analyze before coding.** Identify every external call this feature needs: endpoint URL, HTTP method, authentication mechanism, request body schema, expected response schema, and error codes.
-2. **Delegate web search to a sub-agent.** Spawn a read-only sub-agent whose sole job is to search for official documentation. The sub-agent runs in parallel — you continue other work instead of blocking on sequential web pages.
-3. **Filter sub-agent results.** When the sub-agent returns, extract only the information directly relevant to the current implementation. Discard marketing pages, unrelated API versions, or tangential tutorials.
-4. **Cross-verify one key finding.** Before writing code, validate at least one structural claim (endpoint URL, required header, auth format) with a direct `web_search` or `fetch_url` call. Sub-agents can hallucinate.
-5. **Implement from verified documentation.** Only write integration code after the above steps. Never guess.
-
-**Sub-agent search brief:**
-- Focus each sub-agent on a single external service or protocol — one service, one sub-agent.
-- Prioritize official documentation domains (e.g., `docs.volcengine.com`, `platform.openai.com/docs`), falling back to the project's GitHub README.
-- The sub-agent must return **structured** findings: endpoint URL, HTTP method, required headers, request body JSON Schema, response body JSON Schema, and error code meanings.
-- If the documentation covers multiple API versions, the sub-agent must note which version was referenced.
-
-**Anti-patterns (do not do these):**
-- ✗ Writing API integration code from memory without a documentation search.
-- ✗ Pasting entire web pages into the main agent context — the sub-agent does the filtering.
-- ✗ Mixing field names or endpoint paths from different API versions.
-- ✗ Skipping error handling — every external call must degrade gracefully when the service is unavailable.
+Never write external HTTP API, unfamiliar crate, or OS framework (`CoreFoundation`, `ApplicationServices`, `Win32`, `Security`) integration code from memory:
+1. **Analyze before coding**: List exact endpoint/signature, auth format, request/response schema, and failure modes.
+2. **Delegate doc lookup to a read-only sub-agent**: Focus one sub-agent per external service, prioritizing official vendor docs and matching locked versions in `Cargo.lock` / `package-lock.json`.
+3. **Cross-verify at least one structural claim** directly before implementing, and ensure graceful silent degradation when any external service is unreachable.
