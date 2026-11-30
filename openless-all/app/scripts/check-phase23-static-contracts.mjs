@@ -400,6 +400,16 @@ requireIncludes('openless-all/app/src-tauri/src/style_diff_learner.rs', [
 requireIncludes('openless-all/app/src-tauri/src/live_clipboard.rs', [
   'pub fn sanitize_live_clipboard_reference',
   'pub fn append_live_clipboard_reference_to_style_prompt',
+  'LiveClipboardPollUpdate::Image',
+]);
+
+requireIncludes('openless-all/app/src-tauri/src/post_insert_learner.rs', [
+  'pub fn extract_in_place_edited_span',
+  'pub struct PostInsertLearningStore',
+]);
+
+requireIncludes('openless-all/app/src-tauri/src/app_catalog.rs', [
+  'pub fn builtin_app_catalog',
 ]);
 
 const resultsText = read('docs/superpowers/reports/2026-06-06-stype-reusable-input-layer-human-smoke-results.zh-CN.md') ?? '';

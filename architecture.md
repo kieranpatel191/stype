@@ -37,7 +37,7 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 `scene_recognition.rs` 根据前台应用、文本触发词、排除词、用户规则与启用的风格包确定候选。关闭、建议、自动三种模式分别控制是否参与选择；建议可以稍后采纳，自动应用只替换此次所用包。激活翻译时跳过场景路由。用于润色的前台应用语境可以独立提供，专家输出长度由用户设置及当次快捷键调整。个人表达偏好和近期上下文按路径选择，翻译和基础原文不会自动沿用普通润色的多轮上下文。
 
-轻量 `StylePackExecutionPlan / ProjectContextCapsule / FormatValidator` 组织专家通道、长度和必需标题，承载背景摘要并做结构校验，而非引入高延迟的完整自修复专家引擎。格式检查会记录缺失项；确定性 `format-only repair` 仅整理已有内容的标题等格式，结果随会话保存并在 `Result Card/History` 可观测。`style_diff_learner.rs` 支持用户在历史页原位修订上屏文本后，本地零云端耗时提取词条替换、禁用套话或应用专属表达习惯，经用户一键确认后写入词库或 `StyleMemory`。诊断这类问题时依次查看会话的风格快照、风格记忆命中数、场景是否实际应用、输出长度和格式结果。
+轻量 `StylePackExecutionPlan / ProjectContextCapsule / FormatValidator` 组织专家通道、长度和必需标题，承载背景摘要并做结构校验，而非引入高延迟的完整自修复专家引擎。格式检查会记录缺失项；确定性 `format-only repair` 仅整理已有内容的标题等格式，结果随会话保存并在 `Result Card/History` 可观测。`app_catalog.rs` 内置六大跨平台应用分类预设并支持无触发词纯应用绑定路由及录音中按键单次临时跳过自动风格。`post_insert_learner.rs` 与 `style_diff_learner.rs` 支持上屏后 8 秒焦点控件无感编辑观测（自动跳过密码框）以及结果卡/历史页原位修订，本地零云端耗时提取词条替换、禁用套话或应用专属表达习惯，经用户一键确认后写入词库或 `StyleMemory`。诊断这类问题时依次查看会话的风格快照、风格记忆命中数、场景是否实际应用、输出长度和格式结果。
 
 ## 识别、模型和附属功能
 
@@ -58,7 +58,7 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 | 平台 | 热键、输入与权限 |
 |---|---|
-| macOS | Tauri 配置最低版本 12.0。修饰键监听走原生 CGEventTap。录音需麦克风权限，模拟粘贴和选区读取依赖辅助功能。一次性文本写入先写剪贴板，再向原目标发 Cmd+V；流式输入在适用时用 Unicode 键事件。macOS 分支将成功发出粘贴标作 `Inserted`。 |
+| macOS | Tauri 配置最低版本 12.0。修饰键监听走原生 CGEventTap。录音需麦克风权限，模拟粘贴和选区读取依赖辅助功能。原生 Cocoa 文本控件支持经 `AXSelectedText` 零剪贴板直写并立即读回 `AXValue` 校验；Electron/浏览器或校验未命中时走 `NSPasteboard` 多类型快照后向原目标发 Cmd+V 并异步无损恢复（录音期间新截取的截图自动强制保留）；流式输入在适用时用 Unicode 键事件。macOS 分支将成功写入标作 `Inserted`。 |
 | Windows | 主链先为当前会话准备 TSF 输入法，向目标提交文本，最后恢复之前的输入配置。原生 DLL 的 x86/x64 工程在 `windows-ime/`，Rust 桥在 `windows_ime_*.rs`。允许非 TSF 回退时尝试 Unicode SendInput，随后可用剪贴板和配置的粘贴组合键。 |
 | Linux | 有热键、剪贴板、凭据库及 XDG 路径的条件分支。Wayland 下可由桌面快捷键启动 CLI 再转给主实例。本快照所列产品发行记录针对 macOS arm64。 |
 
