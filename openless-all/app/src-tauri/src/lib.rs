@@ -2,7 +2,7 @@
 //!
 //! 前端重嵌标记(build-marker): 纯前端(TS/CSS)改动时 bump 这个数字,强制 cargo 重编译
 //! lib.rs → 让 generate_context! 重读 dist 嵌入最新前端(否则增量编译跳过,装机看旧前端)。
-//! build-marker: 23
+//! build-marker: 24
 //!
 //! Modules mirror the original Swift libraries (one purpose per file):
 //! - hotkey: global hotkey monitor
@@ -80,6 +80,14 @@ static TRAY_MICROPHONE_WATCHER_STOPPING: AtomicBool = AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("Stype {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     let foundry_local_runtime = Arc::new(asr::local::FoundryLocalRuntime::new());
     #[cfg(target_os = "windows")]
     let coordinator = Arc::new(coordinator::Coordinator::new_with_foundry_runtime(

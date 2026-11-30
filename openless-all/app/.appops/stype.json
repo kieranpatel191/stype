@@ -27,7 +27,7 @@
     "xcrun stapler validate src-tauri/target/release/bundle/dmg/Stype_{version}_aarch64.dmg",
     "scripts/check-macos-app-launch-smoke.sh src-tauri/target/release/local-bundle/macos/Stype.app 3"
   ],
-  "releaseNotesCommand": "printf '新增 morewater ASR 供应商，支持自定义 WebSocket 地址与站点 API Key，自动配置 SeedASR Resource ID；听写、语音问答和连接检查统一使用所选中转地址。'",
+  "releaseNotesCommand": "printf '1. 统一划词问答与语音助手至全供应商 ActiveAsr，补齐本地 Qwen3-ASR 热词与语种约束；2. 新增 macOS 富媒体剪贴板无损恢复与缓冲流式润色实时预览；3. 内置火山方舟极速关思考控制、国内接口免代理直连与全局 HTTP 连接池复用；4. 热键守护线程收敛为事件驱动零轮询注册器，前端多窗口入口包体积缩减 67%%。'",
   "artifacts": [
     {
       "glob": "src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",

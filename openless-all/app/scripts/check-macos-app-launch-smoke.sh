@@ -12,6 +12,17 @@ if [ ! -x "$EXECUTABLE" ]; then
   exit 1
 fi
 
+# Always verify Mach-O dynamic libraries + Rust entrypoint load cleanly via --version.
+VERSION_OUT="$("$EXECUTABLE" --version)"
+echo "$VERSION_OUT" | grep -Fq "Stype "
+
+# If another Stype.app instance is already running on the host, skip the 3s GUI launch
+# so tauri-plugin-single-instance does not exit 0 early or steal focus from the user.
+if pgrep -f "Stype.app/Contents/MacOS/(openless|Stype)" >/dev/null 2>&1; then
+  echo "Existing Stype.app instance detected; binary --version smoke passed ($VERSION_OUT)"
+  exit 0
+fi
+
 OUT="$(mktemp -t stype-launch-smoke.XXXXXX.out)"
 ERR="$(mktemp -t stype-launch-smoke.XXXXXX.err)"
 cleanup() {

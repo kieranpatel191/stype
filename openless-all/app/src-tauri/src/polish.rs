@@ -1373,7 +1373,13 @@ fn should_bypass_proxy_for_base_url(base_url: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    if host.eq_ignore_ascii_case("localhost") {
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".volces.com")
+        || host_lower.ends_with(".bytedance.com")
+        || host_lower == "dashscope.aliyuncs.com"
+        || host_lower.ends_with(".dashscope.aliyuncs.com")
+    {
         return true;
     }
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -1632,7 +1638,7 @@ enum ThinkingControl {
 
 fn openai_compatible_thinking_control(provider_id: &str) -> Option<ThinkingControl> {
     match provider_id.trim() {
-        "deepseek" => Some(ThinkingControl::DeepSeekThinking),
+        "ark" | "deepseek" => Some(ThinkingControl::DeepSeekThinking),
         "openrouterFree" => Some(ThinkingControl::OpenRouterReasoning),
         "alibabaCoding" => Some(ThinkingControl::EnableThinking),
         "openai" | "codingPlanX" => Some(ThinkingControl::ReasoningEffort),
@@ -3067,6 +3073,20 @@ mod tests {
         let body = provider.chat_body(false, vec![json!({ "role": "user", "content": "hi" })]);
 
         assert_eq!(body["thinking"]["type"], "disabled");
+
+        let ark_provider = OpenAICompatibleLLMProvider::new(OpenAICompatibleConfig::new(
+            "ark",
+            "Volcengine Ark",
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "k",
+            "doubao-seed-2-0-mini-260428",
+        ));
+        let ark_body =
+            ark_provider.chat_body(true, vec![json!({ "role": "user", "content": "hi" })]);
+        assert_eq!(ark_body["thinking"]["type"], "disabled");
+        assert!(should_bypass_proxy_for_base_url(
+            "https://ark.cn-beijing.volces.com/api/v3"
+        ));
     }
 
     #[test]
