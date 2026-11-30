@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use tauri::{Emitter, Manager};
 
-use crate::asr::VolcengineStreamingASR;
 use crate::assistant::engine::AssistantEngine;
 use crate::assistant::memory::AssistantMemoryStore;
 use crate::assistant::skills::AssistantSkillStore;
@@ -18,12 +17,12 @@ use crate::recorder::Recorder;
 use crate::types::{CapsuleState, HotkeyMode, InsertStatus};
 
 use super::{
-    acquire_recording_mute, cancel_assistant_session, capture_frontmost_app, emit_capsule,
-    enabled_hotwords, ensure_microphone_permission, ensure_qa_volcengine_credentials,
-    finish_assistant_idle_silently, finish_assistant_with_error, read_volc_credentials,
-    record_remote_asr_usage, release_recording_mute, selected_microphone_device_name,
+    acquire_recording_mute, cancel_active_asr, cancel_assistant_session, capture_frontmost_app,
+    emit_capsule, ensure_asr_credentials, ensure_microphone_permission,
+    finalize_auxiliary_active_asr, finish_assistant_idle_silently, finish_assistant_with_error,
+    prepare_auxiliary_active_asr, release_recording_mute, selected_microphone_device_name,
     spawn_assistant_recorder_error_monitor, stop_assistant_recorder,
-    stop_microphone_preview_monitor, DeferredAsrBridge, Inner, COORDINATOR_GLOBAL_TIMEOUT_SECS,
+    stop_microphone_preview_monitor, Inner,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,8 +287,8 @@ async fn begin_assistant_session(inner: &Arc<Inner>) -> Result<(), String> {
         );
     }
 
-    if let Err(message) = ensure_qa_volcengine_credentials() {
-        finish_assistant_with_error(inner, format!("缺少 ASR 凭据：{message}"));
+    if let Err(message) = ensure_asr_credentials() {
+        finish_assistant_with_error(inner, format!("缺少 ASR 凭据或模型：{message}"));
         return Err(message);
     }
     if let Err(message) = ensure_microphone_permission(inner) {
@@ -297,12 +296,8 @@ async fn begin_assistant_session(inner: &Arc<Inner>) -> Result<(), String> {
         return Err(message);
     }
 
-    let asr = Arc::new(VolcengineStreamingASR::new(
-        read_volc_credentials(),
-        enabled_hotwords(inner),
-    ));
     let inner_for_partial = Arc::clone(inner);
-    asr.set_partial_callback(Arc::new(move |text| {
+    let partial_cb: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |text| {
         if inner_for_partial.assistant_state.lock().phase != AssistantPhase::Recording {
             return;
         }
@@ -315,11 +310,18 @@ async fn begin_assistant_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }),
             );
         }
-    }));
+    });
 
-    let bridge = Arc::new(DeferredAsrBridge::new());
-    let consumer: Arc<dyn crate::recorder::AudioConsumer> = bridge.clone();
-    *inner.assistant_asr.lock() = Some(Arc::clone(&asr));
+    let prepared = match prepare_auxiliary_active_asr(inner, Some(partial_cb)).await {
+        Ok(p) => p,
+        Err(message) => {
+            finish_assistant_with_error(inner, message.clone());
+            return Err(message);
+        }
+    };
+    let consumer = prepared.consumer;
+    let streaming_connector = prepared.streaming_connector;
+    *inner.assistant_asr.lock() = Some(prepared.active_asr);
 
     let inner_for_level = Arc::clone(inner);
     let last_emit_at = Arc::new(Mutex::new(None::<Instant>));
@@ -366,32 +368,37 @@ async fn begin_assistant_session(inner: &Arc<Inner>) -> Result<(), String> {
             spawn_assistant_recorder_error_monitor(inner, runtime_errors);
         }
         Err(e) => {
-            inner.assistant_asr.lock().take();
+            if let Some(asr) = inner.assistant_asr.lock().take() {
+                cancel_active_asr(asr);
+            }
             release_recording_mute(inner, "assistant");
             finish_assistant_with_error(inner, format!("录音启动失败: {e}"));
             return Err(e.to_string());
         }
     }
 
-    if let Err(e) = asr.open_session().await {
-        stop_assistant_recorder(inner);
-        if let Some(asr) = inner.assistant_asr.lock().take() {
-            asr.cancel();
+    if let Some(connector) = streaming_connector {
+        if let Err(e) = connector.open_session().await {
+            stop_assistant_recorder(inner);
+            if let Some(asr) = inner.assistant_asr.lock().take() {
+                cancel_active_asr(asr);
+            }
+            finish_assistant_with_error(inner, format!("ASR 连接失败: {e}"));
+            return Err(e);
         }
-        finish_assistant_with_error(inner, format!("ASR 连接失败: {e}"));
-        return Err(e.to_string());
+
+        if inner.assistant_state.lock().cancelled {
+            if let Some(asr) = inner.assistant_asr.lock().take() {
+                cancel_active_asr(asr);
+            }
+            stop_assistant_recorder(inner);
+            inner.assistant_state.lock().phase = AssistantPhase::Idle;
+            return Ok(());
+        }
+
+        connector.attach("assistant");
     }
 
-    if inner.assistant_state.lock().cancelled {
-        asr.cancel();
-        stop_assistant_recorder(inner);
-        inner.assistant_state.lock().phase = AssistantPhase::Idle;
-        return Ok(());
-    }
-
-    let target: Arc<dyn crate::asr::AudioConsumer> = asr;
-    let flushed = bridge.attach(target);
-    log::info!("[assistant] ASR connected; flushed {flushed} deferred audio bytes");
     emit_capsule(inner, CapsuleState::Recording, 0.0, 0, None, None);
     Ok(())
 }
@@ -418,23 +425,13 @@ async fn end_assistant_session(inner: &Arc<Inner>) -> Result<(), String> {
             return Ok(());
         }
     };
-    if let Err(e) = asr.send_last_frame().await {
-        log::error!("[assistant] send last frame failed: {e}");
-    }
-    let timeout = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
-    let raw = match tokio::time::timeout(timeout, asr.await_final_result()).await {
-        Ok(Ok(raw)) => raw,
-        Ok(Err(e)) => {
-            finish_assistant_with_error(inner, format!("识别失败: {e}"));
-            return Err(e.to_string());
-        }
-        Err(_) => {
-            asr.cancel();
-            finish_assistant_with_error(inner, "识别超时".to_string());
-            return Err("global timeout".to_string());
+    let raw = match finalize_auxiliary_active_asr(inner, asr, "assistant").await {
+        Ok(raw) => raw,
+        Err(message) => {
+            finish_assistant_with_error(inner, message.clone());
+            return Err(message);
         }
     };
-    record_remote_asr_usage(raw.duration_ms);
     if inner.assistant_state.lock().cancelled {
         finish_assistant_idle_silently(inner);
         return Ok(());

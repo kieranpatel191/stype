@@ -50,6 +50,7 @@ pub struct AssistantMessage {
 }
 
 impl AssistantMessage {
+    #[cfg(test)]
     pub fn user(content: String) -> Self {
         Self::plain("user", content)
     }

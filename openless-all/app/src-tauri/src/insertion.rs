@@ -10,17 +10,16 @@
 //!    → CGEventPost，跟我们这里完全同源。
 //! 3. 其他平台 (Windows/Linux) 仍用 enigo。
 
-#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
-#[cfg(not(target_os = "macos"))]
 use once_cell::sync::Lazy;
-#[cfg(not(target_os = "macos"))]
 use parking_lot::Mutex;
 
 use crate::types::{InsertStatus, PasteShortcut};
+
+#[cfg(target_os = "macos")]
+const MACOS_CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(450);
 
 #[cfg(target_os = "windows")]
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(750);
@@ -77,23 +76,39 @@ impl TextInserter {
         }
     }
 
-    /// Insert `text` at the current cursor position.
-    /// macOS 走 AX 直写 / Cmd+V：`_restore_clipboard_after_paste` 与 `_paste_shortcut`
-    /// 仅为跨平台调用方对齐签名而存在，本路径不读它们。
+    /// Insert `text` at the current cursor position on macOS via clipboard + CGEvent Cmd+V.
+    /// When `restore_clipboard_after_paste` is enabled and `simulate_paste()` succeeds, the
+    /// user's prior NSPasteboard items (images, RTF, file URLs, plain text) are snapshotted
+    /// beforehand and restored asynchronously if `changeCount` indicates no intervening copy.
     #[cfg(target_os = "macos")]
     pub fn insert(
         &self,
         text: &str,
-        _restore_clipboard_after_paste: bool,
+        restore_clipboard_after_paste: bool,
         _paste_shortcut: PasteShortcut,
     ) -> InsertStatus {
         if text.is_empty() {
             return InsertStatus::CopiedFallback;
         }
+        let pre_snapshot = if restore_clipboard_after_paste {
+            macos_pasteboard::snapshot_general_pasteboard()
+        } else {
+            None
+        };
         if !copy_to_clipboard(text) {
             return InsertStatus::Failed;
         }
-        macos_insert_status_after_paste(simulate_paste())
+        let written_change_count = macos_pasteboard::general_pasteboard_change_count();
+        let paste_result = simulate_paste();
+        let status = macos_insert_status_after_paste(paste_result.clone());
+        if paste_result.is_ok() && restore_clipboard_after_paste {
+            if let (Some(snapshot), Some(expected_change_count)) =
+                (pre_snapshot, written_change_count)
+            {
+                schedule_macos_clipboard_restore(snapshot, expected_change_count);
+            }
+        }
+        status
     }
 
     /// Copy text without attempting a synthetic paste. Used when the platform cannot
@@ -505,6 +520,267 @@ mod macos {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacPasteboardItemSnapshot {
+    representations: Vec<(String, Vec<u8>)>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MacPasteboardSnapshot {
+    items: Vec<MacPasteboardItemSnapshot>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+struct PendingMacClipboardRestore {
+    latest_restore_id: u64,
+    original_snapshot: MacPasteboardSnapshot,
+}
+
+#[cfg(target_os = "macos")]
+static NEXT_MAC_CLIPBOARD_RESTORE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_os = "macos")]
+static PENDING_MAC_CLIPBOARD_RESTORE: Lazy<Mutex<Option<PendingMacClipboardRestore>>> =
+    Lazy::new(|| Mutex::new(None));
+
+#[cfg(target_os = "macos")]
+fn remember_pending_macos_clipboard_restore(
+    snapshot: MacPasteboardSnapshot,
+) -> (u64, MacPasteboardSnapshot) {
+    let restore_id = NEXT_MAC_CLIPBOARD_RESTORE_ID.fetch_add(1, Ordering::SeqCst);
+    let original = {
+        let mut pending = PENDING_MAC_CLIPBOARD_RESTORE.lock();
+        let kept = pending
+            .as_ref()
+            .map(|batch| batch.original_snapshot.clone())
+            .unwrap_or(snapshot);
+        *pending = Some(PendingMacClipboardRestore {
+            latest_restore_id: restore_id,
+            original_snapshot: kept.clone(),
+        });
+        kept
+    };
+    (restore_id, original)
+}
+
+#[cfg(target_os = "macos")]
+fn is_latest_macos_clipboard_restore(restore_id: u64) -> bool {
+    matches!(
+        PENDING_MAC_CLIPBOARD_RESTORE.lock().as_ref(),
+        Some(batch) if batch.latest_restore_id == restore_id
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn clear_pending_macos_clipboard_restore(restore_id: u64) {
+    let mut pending = PENDING_MAC_CLIPBOARD_RESTORE.lock();
+    if matches!(pending.as_ref(), Some(batch) if batch.latest_restore_id == restore_id) {
+        pending.take();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_should_restore_clipboard(
+    current_change_count: Option<isize>,
+    expected_change_count: isize,
+) -> bool {
+    current_change_count == Some(expected_change_count)
+}
+
+#[cfg(target_os = "macos")]
+fn is_safe_pasteboard_uti(uti: &str) -> bool {
+    let trimmed = uti.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with("com.apple.pasteboard.promised-")
+        && !trimmed.starts_with("dyn.")
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_macos_clipboard_restore(
+    snapshot: MacPasteboardSnapshot,
+    expected_change_count: isize,
+) {
+    let (restore_id, original_snapshot) = remember_pending_macos_clipboard_restore(snapshot);
+    std::thread::spawn(move || {
+        std::thread::sleep(MACOS_CLIPBOARD_RESTORE_DELAY);
+        if !is_latest_macos_clipboard_restore(restore_id) {
+            return;
+        }
+        let current_count = macos_pasteboard::general_pasteboard_change_count();
+        if macos_should_restore_clipboard(current_count, expected_change_count) {
+            if let Err(err) = macos_pasteboard::restore_general_pasteboard(&original_snapshot) {
+                log::warn!("[insertion] macOS pasteboard restore failed: {err}");
+            }
+        } else {
+            log::info!(
+                "[insertion] skip macOS clipboard restore: changeCount changed ({:?} != {})",
+                current_count,
+                expected_change_count
+            );
+        }
+        clear_pending_macos_clipboard_restore(restore_id);
+    });
+}
+
+#[cfg(target_os = "macos")]
+mod macos_pasteboard {
+    use std::ffi::{c_void, CStr};
+    use std::os::raw::c_char;
+
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    use super::{is_safe_pasteboard_uti, MacPasteboardItemSnapshot, MacPasteboardSnapshot};
+
+    /// Cap total snapshotted bytes at 16 MiB so huge clipboard payloads never stall dictation.
+    const MAX_SNAPSHOT_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+    pub fn general_pasteboard_change_count() -> Option<isize> {
+        autoreleasepool(|_| unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pb.is_null() {
+                None
+            } else {
+                let count: isize = msg_send![pb, changeCount];
+                Some(count)
+            }
+        })
+    }
+
+    pub fn snapshot_general_pasteboard() -> Option<MacPasteboardSnapshot> {
+        autoreleasepool(|_| unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pb.is_null() {
+                return None;
+            }
+            snapshot_from_pasteboard(pb)
+        })
+    }
+
+    pub fn restore_general_pasteboard(snapshot: &MacPasteboardSnapshot) -> Result<(), String> {
+        autoreleasepool(|_| unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+            if pb.is_null() {
+                return Err("generalPasteboard returned null".to_string());
+            }
+            restore_to_pasteboard(pb, snapshot)
+        })
+    }
+
+    pub(super) unsafe fn snapshot_from_pasteboard(
+        pb: *mut AnyObject,
+    ) -> Option<MacPasteboardSnapshot> {
+        let items: *mut AnyObject = msg_send![pb, pasteboardItems];
+        if items.is_null() {
+            return Some(MacPasteboardSnapshot { items: Vec::new() });
+        }
+        let item_count: usize = msg_send![items, count];
+        let mut out_items = Vec::with_capacity(item_count);
+        let mut total_bytes = 0usize;
+
+        for idx in 0..item_count {
+            let item: *mut AnyObject = msg_send![items, objectAtIndex: idx];
+            if item.is_null() {
+                continue;
+            }
+            let types: *mut AnyObject = msg_send![item, types];
+            if types.is_null() {
+                continue;
+            }
+            let type_count: usize = msg_send![types, count];
+            let mut representations = Vec::new();
+            for t_idx in 0..type_count {
+                let ns_type: *mut AnyObject = msg_send![types, objectAtIndex: t_idx];
+                if ns_type.is_null() {
+                    continue;
+                }
+                let utf8: *const c_char = msg_send![ns_type, UTF8String];
+                if utf8.is_null() {
+                    continue;
+                }
+                let Ok(uti) = CStr::from_ptr(utf8).to_str() else {
+                    continue;
+                };
+                if !is_safe_pasteboard_uti(uti) {
+                    continue;
+                }
+                let data: *mut AnyObject = msg_send![item, dataForType: ns_type];
+                if data.is_null() {
+                    continue;
+                }
+                let len: usize = msg_send![data, length];
+                if total_bytes.saturating_add(len) > MAX_SNAPSHOT_TOTAL_BYTES {
+                    log::warn!(
+                        "[insertion] macOS pasteboard snapshot exceeded {} bytes; aborting snapshot",
+                        MAX_SNAPSHOT_TOTAL_BYTES
+                    );
+                    return None;
+                }
+                let bytes_vec = if len == 0 {
+                    Vec::new()
+                } else {
+                    let ptr: *const c_void = msg_send![data, bytes];
+                    if ptr.is_null() {
+                        continue;
+                    }
+                    std::slice::from_raw_parts(ptr as *const u8, len).to_vec()
+                };
+                total_bytes += len;
+                representations.push((uti.to_string(), bytes_vec));
+            }
+            if !representations.is_empty() {
+                out_items.push(MacPasteboardItemSnapshot { representations });
+            }
+        }
+        Some(MacPasteboardSnapshot { items: out_items })
+    }
+
+    pub(super) unsafe fn restore_to_pasteboard(
+        pb: *mut AnyObject,
+        snapshot: &MacPasteboardSnapshot,
+    ) -> Result<(), String> {
+        let _: isize = msg_send![pb, clearContents];
+        if snapshot.items.is_empty() {
+            return Ok(());
+        }
+        let array: *mut AnyObject =
+            msg_send![class!(NSMutableArray), arrayWithCapacity: snapshot.items.len()];
+        if array.is_null() {
+            return Err("NSMutableArray allocation failed".to_string());
+        }
+        for item_snap in &snapshot.items {
+            let pb_item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+            if pb_item.is_null() {
+                return Err("NSPasteboardItem allocation failed".to_string());
+            }
+            for (uti, bytes) in &item_snap.representations {
+                let ns_data: *mut AnyObject = msg_send![
+                    class!(NSData),
+                    dataWithBytes: bytes.as_ptr() as *const c_void,
+                    length: bytes.len()
+                ];
+                if !ns_data.is_null() {
+                    let type_str = NSString::from_str(uti);
+                    let _: bool = msg_send![pb_item, setData: ns_data, forType: &*type_str];
+                }
+            }
+            let _: () = msg_send![array, addObject: pb_item];
+            let _: () = msg_send![pb_item, release];
+        }
+        let ok: bool = msg_send![pb, writeObjects: array];
+        if ok {
+            Ok(())
+        } else {
+            Err("NSPasteboard writeObjects returned false".to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +894,111 @@ mod tests {
             macos_insert_status_after_paste(Err("AX direct write unavailable".to_string())),
             InsertStatus::CopiedFallback
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_pending_restore_preserves_initial_snapshot_across_back_to_back_dictations() {
+        *PENDING_MAC_CLIPBOARD_RESTORE.lock() = None;
+        let initial = MacPasteboardSnapshot {
+            items: vec![MacPasteboardItemSnapshot {
+                representations: vec![("public.png".to_string(), vec![1, 2, 3, 4])],
+            }],
+        };
+        let overwritten = MacPasteboardSnapshot {
+            items: vec![MacPasteboardItemSnapshot {
+                representations: vec![(
+                    "public.utf8-plain-text".to_string(),
+                    b"first dictated".to_vec(),
+                )],
+            }],
+        };
+
+        let (first_id, kept_first) = remember_pending_macos_clipboard_restore(initial.clone());
+        let (second_id, kept_second) = remember_pending_macos_clipboard_restore(overwritten);
+
+        assert_ne!(first_id, second_id);
+        assert_eq!(kept_first, initial);
+        assert_eq!(kept_second, initial);
+        assert!(!is_latest_macos_clipboard_restore(first_id));
+        assert!(is_latest_macos_clipboard_restore(second_id));
+        assert!(macos_should_restore_clipboard(Some(42), 42));
+        assert!(!macos_should_restore_clipboard(Some(43), 42));
+
+        clear_pending_macos_clipboard_restore(second_id);
+        assert!(!is_latest_macos_clipboard_restore(second_id));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_private_pasteboard_roundtrips_multi_type_png_and_utf8_losslessly() {
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        autoreleasepool(|_| unsafe {
+            let pb: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            assert!(!pb.is_null());
+
+            // 1. Seed isolated pasteboard with BOTH PNG bytes and UTF-8 text on one item.
+            let _: isize = msg_send![pb, clearContents];
+            let seed_item: *mut AnyObject = msg_send![class!(NSPasteboardItem), new];
+            let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            let text_bytes: &[u8] = "用户的原始富剪贴板".as_bytes();
+            let png_data: *mut AnyObject = msg_send![
+                class!(NSData),
+                dataWithBytes: png_bytes.as_ptr() as *const std::ffi::c_void,
+                length: png_bytes.len()
+            ];
+            let text_data: *mut AnyObject = msg_send![
+                class!(NSData),
+                dataWithBytes: text_bytes.as_ptr() as *const std::ffi::c_void,
+                length: text_bytes.len()
+            ];
+            let png_type = NSString::from_str("public.png");
+            let text_type = NSString::from_str("public.utf8-plain-text");
+            let _: bool = msg_send![seed_item, setData: png_data, forType: &*png_type];
+            let _: bool = msg_send![seed_item, setData: text_data, forType: &*text_type];
+            let seed_array: *mut AnyObject =
+                msg_send![class!(NSArray), arrayWithObject: seed_item];
+            let _: () = msg_send![seed_item, release];
+            let wrote_seed: bool = msg_send![pb, writeObjects: seed_array];
+            assert!(wrote_seed);
+
+            // 2. Snapshot before overwriting with dictated plain text.
+            let snap = macos_pasteboard::snapshot_from_pasteboard(pb).expect("snapshot ok");
+            assert_eq!(snap.items.len(), 1);
+
+            // 3. Overwrite pasteboard with dictated string, verify PNG is gone.
+            let _: isize = msg_send![pb, clearContents];
+            let dictated = NSString::from_str("听写临时覆盖文本");
+            let _: bool = msg_send![pb, setString: &*dictated, forType: &*text_type];
+            let png_after_overwrite: *mut AnyObject = msg_send![pb, dataForType: &*png_type];
+            assert!(png_after_overwrite.is_null());
+
+            // 4. Restore snapshot and verify BOTH PNG and original UTF-8 text are back!
+            macos_pasteboard::restore_to_pasteboard(pb, &snap).expect("restore ok");
+            let restored_png: *mut AnyObject = msg_send![pb, dataForType: &*png_type];
+            assert!(!restored_png.is_null());
+            let restored_png_len: usize = msg_send![restored_png, length];
+            let restored_png_ptr: *const std::ffi::c_void = msg_send![restored_png, bytes];
+            assert_eq!(
+                std::slice::from_raw_parts(restored_png_ptr as *const u8, restored_png_len),
+                png_bytes
+            );
+
+            let restored_text: *mut AnyObject = msg_send![pb, dataForType: &*text_type];
+            assert!(!restored_text.is_null());
+            let restored_text_len: usize = msg_send![restored_text, length];
+            let restored_text_ptr: *const std::ffi::c_void = msg_send![restored_text, bytes];
+            assert_eq!(
+                std::slice::from_raw_parts(restored_text_ptr as *const u8, restored_text_len),
+                text_bytes
+            );
+
+            let _: () = msg_send![pb, releaseGlobally];
+        });
     }
 
     #[test]

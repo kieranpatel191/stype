@@ -99,7 +99,7 @@ impl WhisperBatchASR {
             }
         }
 
-        let client = reqwest::Client::new();
+        let client = crate::polish::shared_http_client(base_url, 30);
         let resp = client
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))

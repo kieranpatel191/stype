@@ -8,9 +8,9 @@
 //! - macOS Microphone：`AVAudioApplication.shared.recordPermission` + requestRecordPermission。
 //! - Windows：rdev / cpal 不需要 Accessibility 等价权限；麦克风首次使用时 Win10+ 弹一次系统提示。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionStatus {
     Granted,
@@ -416,13 +416,3 @@ pub use platform::{
 
 #[cfg(target_os = "windows")]
 pub use platform::windows_microphone_access_explicitly_denied;
-
-#[cfg(not(target_os = "windows"))]
-pub fn windows_microphone_access_explicitly_denied() -> bool {
-    false
-}
-
-/// 兼容老调用：startup 时主动弹 Accessibility 框。
-pub fn request_accessibility_with_prompt(_prompt: bool) -> bool {
-    matches!(request_accessibility(), PermissionStatus::Granted)
-}

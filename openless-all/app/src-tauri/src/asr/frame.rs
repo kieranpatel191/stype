@@ -31,6 +31,7 @@ impl MessageType {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flags {
+    #[cfg(test)]
     None = 0b0000,
     PositiveSequence = 0b0001,
     LastPacket = 0b0010,

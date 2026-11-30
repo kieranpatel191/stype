@@ -1,5 +1,8 @@
+#[cfg(target_os = "windows")]
 pub const OPENLESS_TSF_LANG_ID: u16 = 0x0804;
+#[cfg(target_os = "windows")]
 pub const OPENLESS_TEXT_SERVICE_CLSID_BRACED: &str = "{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}";
+#[cfg(target_os = "windows")]
 pub const OPENLESS_PROFILE_GUID_BRACED: &str = "{9B5F5E04-23F6-47DA-9A26-D221F6C3F02E}";
 
 use crate::types::{WindowsImeInstallState, WindowsImeStatus};
@@ -11,12 +14,14 @@ fn parse_guid(value: &str) -> WindowsImeProfileResult<windows::core::GUID> {
         .map_err(|err| WindowsImeProfileError::WindowsApi(format!("invalid GUID {value}: {err}")))
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImeProfileKind {
     KeyboardLayout,
     TextService,
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImeProfileSnapshot {
     kind: ImeProfileKind,
@@ -26,6 +31,7 @@ pub struct ImeProfileSnapshot {
     hkl: Option<isize>,
 }
 
+#[cfg(any(target_os = "windows", test))]
 impl ImeProfileSnapshot {
     pub fn text_service(lang_id: u16, clsid: String, profile_guid: String) -> Self {
         Self {
@@ -68,12 +74,14 @@ impl ImeProfileSnapshot {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileRestoreDecision {
     RestoreSavedProfile,
     KeepCurrentProfile,
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub fn restore_decision(
     saved: Option<&ImeProfileSnapshot>,
     openless_profile_is_current: bool,
@@ -86,22 +94,29 @@ pub fn restore_decision(
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowsImeProfileError {
     Unavailable(String),
+    #[cfg(target_os = "windows")]
     WindowsApi(String),
 }
 
+#[cfg(any(target_os = "windows", test))]
 impl std::fmt::Display for WindowsImeProfileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable(message) | Self::WindowsApi(message) => write!(f, "{message}"),
+            Self::Unavailable(message) => write!(f, "{message}"),
+            #[cfg(target_os = "windows")]
+            Self::WindowsApi(message) => write!(f, "{message}"),
         }
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 impl std::error::Error for WindowsImeProfileError {}
 
+#[cfg(any(target_os = "windows", test))]
 pub type WindowsImeProfileResult<T> = Result<T, WindowsImeProfileError>;
 
 pub fn get_windows_ime_status() -> WindowsImeStatus {
@@ -147,25 +162,13 @@ impl WindowsImeProfileManager {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), test))]
 pub struct WindowsImeProfileManager;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), test))]
 impl WindowsImeProfileManager {
     pub fn new() -> Self {
         Self
-    }
-
-    pub fn capture_active_profile(&self) -> WindowsImeProfileResult<ImeProfileSnapshot> {
-        Err(WindowsImeProfileError::Unavailable(
-            "Windows TSF profiles are only available on Windows".to_string(),
-        ))
-    }
-
-    pub fn activate_openless_profile(&self) -> WindowsImeProfileResult<()> {
-        Err(WindowsImeProfileError::Unavailable(
-            "Windows TSF profiles are only available on Windows".to_string(),
-        ))
     }
 
     pub fn restore_profile(&self, _snapshot: &ImeProfileSnapshot) -> WindowsImeProfileResult<()> {

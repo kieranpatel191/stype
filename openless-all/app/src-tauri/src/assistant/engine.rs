@@ -21,7 +21,7 @@ use crate::assistant::store::{
 };
 use crate::assistant::tools::{ConfirmBroker, ToolContext, ToolExecutionResult, ToolRegistry};
 use crate::persistence::{CredentialAccount, CredentialsVault, ARK_DEFAULT_LLM_MODEL};
-use crate::polish::{http_client_builder, LLMError, OpenAICompatibleConfig};
+use crate::polish::{shared_http_client, LLMError, OpenAICompatibleConfig};
 use crate::types::UserPreferences;
 
 const MAX_TOOL_ROUNDS: usize = 8;
@@ -65,9 +65,7 @@ pub struct ReqwestAssistantClient {
 
 impl ReqwestAssistantClient {
     pub fn new(config: OpenAICompatibleConfig) -> Result<Self> {
-        let client = http_client_builder(&config.base_url, config.request_timeout_secs)
-            .build()
-            .map_err(|error| anyhow!("build reqwest client failed: {error}"))?;
+        let client = shared_http_client(&config.base_url, config.request_timeout_secs);
         Ok(Self { config, client })
     }
 }

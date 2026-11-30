@@ -13,8 +13,6 @@
 //! `clean_polish_output` 也复用——polish 提示词禁的"以下是整理后的内容"
 //! 前缀只有走它才能在原生路径上同样剥离。
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 
 use crate::polish::{
@@ -70,10 +68,8 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(config: GeminiConfig) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(config.request_timeout_secs))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client =
+            crate::polish::shared_http_client(&config.base_url, config.request_timeout_secs);
         Self { config, client }
     }
 

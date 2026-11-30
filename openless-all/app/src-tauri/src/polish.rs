@@ -67,8 +67,6 @@ impl OpenAICompatibleConfig {
 
 #[derive(Debug, Error)]
 pub enum LLMError {
-    #[error("missing credentials")]
-    MissingCredentials,
     #[error("network error: {0}")]
     Network(String),
     #[error("timeout")]
@@ -282,17 +280,8 @@ pub(crate) struct PolishSystemPromptAssembly {
 
 impl OpenAICompatibleLLMProvider {
     pub fn new(config: OpenAICompatibleConfig) -> Self {
-        // Build reqwest client with the configured timeout. If client construction
-        // fails for some reason (it should not on a normal target), fall back to
-        // the default client so we still surface a useful error at request time.
-        let client = http_client_builder(&config.base_url, config.request_timeout_secs)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = shared_http_client(&config.base_url, config.request_timeout_secs);
         Self { config, client }
-    }
-
-    pub fn config(&self) -> &OpenAICompatibleConfig {
-        &self.config
     }
 
     pub async fn polish(
@@ -319,8 +308,9 @@ impl OpenAICompatibleLLMProvider {
             !prior_turns.is_empty(),
         );
         log::info!(
-            "[style-pack] llm polish assembled provider={} model={} mode={:?} base_prompt_chars={} effective_prompt_chars={} hotwords={} front_app={} prior_turns={}",
+            "[style-pack] llm polish assembled provider={} ({}) model={} mode={:?} base_prompt_chars={} effective_prompt_chars={} hotwords={} front_app={} prior_turns={}",
             self.config.provider_id,
+            self.config.display_name,
             self.config.model,
             mode,
             style_system_prompt.chars().count(),
@@ -855,11 +845,13 @@ impl CodexOAuthConfig {
         }
     }
 
+    #[cfg(test)]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
     }
 
+    #[cfg(test)]
     pub fn with_auth_path(mut self, auth_path: PathBuf) -> Self {
         self.auth_path = Some(auth_path);
         self
@@ -942,14 +934,8 @@ pub struct CodexOAuthLLMProvider {
 
 impl CodexOAuthLLMProvider {
     pub fn new(config: CodexOAuthConfig) -> Self {
-        let client = http_client_builder(&config.base_url, config.request_timeout_secs)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = shared_http_client(&config.base_url, config.request_timeout_secs);
         Self { config, client }
-    }
-
-    pub fn config(&self) -> &CodexOAuthConfig {
-        &self.config
     }
 
     pub async fn polish(
@@ -1331,13 +1317,53 @@ fn chat_completions_url(base_url: &str) -> String {
     format!("{}/chat/completions", without_trailing)
 }
 
-pub(crate) fn http_client_builder(base_url: &str, timeout_secs: u64) -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
-    if should_bypass_proxy_for_base_url(base_url) {
+const MAX_CACHED_HTTP_CLIENTS: usize = 16;
+
+type HttpPoolKey = (bool, u64);
+
+fn http_client_pool() -> &'static parking_lot::Mutex<Vec<(HttpPoolKey, reqwest::Client)>> {
+    static POOL: std::sync::OnceLock<parking_lot::Mutex<Vec<(HttpPoolKey, reqwest::Client)>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| parking_lot::Mutex::new(Vec::new()))
+}
+
+fn build_http_client(bypass_proxy: bool, timeout_secs: u64) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30));
+    let builder = if bypass_proxy {
         builder.no_proxy()
     } else {
         builder
+    };
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Process-wide reusable HTTP client keyed by `(bypass_proxy, timeout_secs)`.
+pub(crate) fn shared_http_client(base_url: &str, timeout_secs: u64) -> reqwest::Client {
+    let key = (should_bypass_proxy_for_base_url(base_url), timeout_secs);
+    {
+        let pool = http_client_pool().lock();
+        if let Some((_, client)) = pool.iter().find(|(k, _)| *k == key) {
+            return client.clone();
+        }
     }
+    let built = build_http_client(key.0, key.1);
+    let mut pool = http_client_pool().lock();
+    if let Some((_, existing)) = pool.iter().find(|(k, _)| *k == key) {
+        return existing.clone();
+    }
+    if pool.len() >= MAX_CACHED_HTTP_CLIENTS {
+        pool.remove(0);
+    }
+    pool.push((key, built.clone()));
+    built
+}
+
+#[cfg(test)]
+fn shared_http_pool_len_for_tests() -> usize {
+    http_client_pool().lock().len()
 }
 
 fn should_bypass_proxy_for_base_url(base_url: &str) -> bool {
@@ -2209,11 +2235,13 @@ fn strip_leading_boilerplate(text: &str) -> &str {
 }
 
 pub mod prompts {
+    #[cfg(test)]
     use crate::types::PolishMode;
 
     /// 内置风格 prompt 文本放在 `types.rs`，因为 Style Pack 默认值属于 value layer 数据。
     /// 保留这个 wrapper，让现有 polish 测试与调用点继续使用 `polish::prompts::system_prompt`，
     /// 同时不重新引入 `types -> polish` 反向依赖。
+    #[cfg(test)]
     pub fn system_prompt(mode: PolishMode) -> String {
         crate::types::default_style_system_prompt_for_mode(mode)
     }
@@ -3428,5 +3456,16 @@ mod tests {
         assert_eq!(output, "最终文本。");
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn shared_http_client_reuses_pool_for_matching_proxy_mode_and_timeout() {
+        let _first = shared_http_client("https://ark.cn-beijing.volces.com/api/v3", 31);
+        let len_after_first = shared_http_pool_len_for_tests();
+        let _second = shared_http_client("https://api.openai.com/v1", 31);
+        assert_eq!(shared_http_pool_len_for_tests(), len_after_first);
+
+        let _local = shared_http_client("http://127.0.0.1:8765/v1", 31);
+        assert_eq!(shared_http_pool_len_for_tests(), len_after_first + 1);
     }
 }

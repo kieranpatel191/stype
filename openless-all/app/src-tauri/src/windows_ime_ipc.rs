@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::windows_ime_protocol::ImeSubmitStatus;
 
+#[cfg(target_os = "windows")]
 pub const IME_CLIENT_WAIT_TIMEOUT: Duration = Duration::from_millis(700);
 const IME_OWNER_THREAD_MESSAGE_TIMEOUT_MS: u64 = 3000;
 const IME_ASYNC_EDIT_SESSION_TIMEOUT_MS: u64 = 3000;
@@ -14,12 +15,14 @@ const IME_NATIVE_ASYNC_COMMIT_TIMEOUT_MS: u64 =
 // commits and duplicates insertion.
 pub const IME_SUBMIT_TIMEOUT: Duration =
     Duration::from_millis(IME_NATIVE_ASYNC_COMMIT_TIMEOUT_MS + IME_SUBMIT_TIMEOUT_MARGIN_MS);
+#[cfg(target_os = "windows")]
 const IME_PIPE_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
 const ERROR_SEM_TIMEOUT: u32 = 121;
 const ERROR_PIPE_BUSY: u32 = 231;
+#[cfg(target_os = "windows")]
 const NMPWAIT_NOWAIT: u32 = 0x00000001;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,5 +426,36 @@ mod tests {
         assert!(is_retryable_pipe_error(Some(231)));
         assert!(!is_retryable_pipe_error(Some(5)));
         assert!(!is_retryable_pipe_error(None));
+    }
+
+    #[tokio::test]
+    async fn ipc_server_tracks_ready_client_and_preserves_request_metadata() {
+        let server = WindowsImeIpcServer::default();
+        assert!(!server.has_ready_client());
+        server.mark_client_ready_for_test("client-1".to_string());
+        assert!(server.has_ready_client());
+
+        let request = ImeSubmitRequest {
+            session_id: "session-ipc".to_string(),
+            text: "hello".to_string(),
+            created_at: "2026-05-01T12:00:00Z".to_string(),
+            target: Some(ImeSubmitTarget {
+                process_id: 42,
+                thread_id: 84,
+            }),
+        };
+        assert_eq!(request.session_id, "session-ipc");
+        assert_eq!(request.text, "hello");
+        assert_eq!(request.created_at, "2026-05-01T12:00:00Z");
+        assert_eq!(
+            request.target.map(|t| (t.process_id, t.thread_id)),
+            Some((42, 84))
+        );
+
+        #[cfg(not(target_os = "windows"))]
+        assert!(matches!(
+            server.submit_text(request).await,
+            Err(WindowsImeIpcError::Unavailable(_))
+        ));
     }
 }

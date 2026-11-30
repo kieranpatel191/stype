@@ -29,15 +29,24 @@ pub struct LocalQwenAsr {
     /// 转 f32 喂给 C 端。一次会话最多几 MB，clone 一次成本可接受。
     buffer: Mutex<Vec<u8>>,
     app: AppHandle,
+    prompt: Option<String>,
+    force_language: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
 impl LocalQwenAsr {
-    pub fn new(app: AppHandle, engine: Arc<QwenAsrEngine>) -> Self {
+    pub fn new(
+        app: AppHandle,
+        engine: Arc<QwenAsrEngine>,
+        prompt: Option<String>,
+        force_language: Option<String>,
+    ) -> Self {
         Self {
             engine,
             buffer: Mutex::new(Vec::new()),
             app,
+            prompt,
+            force_language,
         }
     }
 
@@ -68,28 +77,27 @@ impl LocalQwenAsr {
         // 一行），padding 不计入。
         samples_f32.extend(std::iter::repeat(0.0f32).take(8_000));
 
-        // 注册 token 回调：每个稳定 token 抛 `local-asr-token` 事件。
-        // capsule 前端按 sessionId 累积显示。
-        let app = self.app.clone();
-        self.engine.set_token_handler(Some(move |piece: &str| {
-            if let Err(e) = app.emit("local-asr-token", piece.to_string()) {
-                log::warn!("[local-asr] emit token failed: {e}");
-            }
-        }));
-
         // qwen_transcribe_stream 是阻塞调用；用 spawn_blocking 防止占住 tokio runtime。
-        // 用 tauri::async_runtime::spawn_blocking 而非 tokio 的 —— 同 download.rs 注释，
-        // 走 Tauri 持有的 runtime handle，不依赖调用方上下文（虽然这里目前都在 async 路径上调，
-        // 但保持一致更稳）。
+        // 在同一把引擎独占锁内注入词库热词 prompt、可选单语种提示与实时 token 回调。
+        let app = self.app.clone();
         let engine = Arc::clone(&self.engine);
-        let text =
-            tauri::async_runtime::spawn_blocking(move || engine.transcribe_stream(&samples_f32))
-                .await
-                .context("transcribe spawn_blocking join 失败")?
-                .context("qwen_transcribe_stream 失败")?;
-
-        // 解绑回调，避免 idle 期 C 端任何后续触发。
-        self.engine.set_token_handler::<fn(&str)>(None);
+        let prompt = self.prompt.clone();
+        let force_language = self.force_language.clone();
+        let text = tauri::async_runtime::spawn_blocking(move || {
+            engine.transcribe_stream_with_options(
+                &samples_f32,
+                prompt.as_deref(),
+                force_language.as_deref(),
+                |piece: &str| {
+                    if let Err(e) = app.emit("local-asr-token", piece.to_string()) {
+                        log::warn!("[local-asr] emit token failed: {e}");
+                    }
+                },
+            )
+        })
+        .await
+        .context("transcribe spawn_blocking join 失败")?
+        .context("qwen_transcribe_stream 失败")?;
 
         Ok(RawTranscript {
             text,

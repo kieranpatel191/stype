@@ -102,10 +102,7 @@ async fn volcengine_tts(
             "audio_params": { "format": "mp3", "sample_rate": 24000 }
         }
     });
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::polish::shared_http_client("https://openspeech.bytedance.com", 15);
     let resp = client
         .post("https://openspeech.bytedance.com/api/v3/tts/unidirectional")
         .header("X-Api-App-Id", app_id)
@@ -534,6 +531,7 @@ fn reading_wav_path(index: usize) -> std::path::PathBuf {
     ))
 }
 
+#[cfg(test)]
 fn synth_local_sync(text: &str, speed: f32, out: &std::path::Path) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -544,12 +542,6 @@ fn synth_local_sync(text: &str, speed: f32, out: &std::path::Path) -> bool {
         let _ = (text, speed, out);
         false
     }
-}
-
-async fn synth_local_blocking(text: String, speed: f32, out: std::path::PathBuf) -> bool {
-    tokio::task::spawn_blocking(move || synth_local_sync(&text, speed, &out))
-        .await
-        .unwrap_or(false)
 }
 
 async fn cleanup_prefetch(prefetch: Option<(std::path::PathBuf, tokio::task::JoinHandle<bool>)>) {

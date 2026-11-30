@@ -96,11 +96,9 @@ impl FoundryLocalWhisperAsr {
         pcm: &[u8],
         audio_timeout: std::time::Duration,
     ) -> Result<RawTranscript> {
-        let duration_ms = pcm_duration_ms(pcm);
-
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = pcm;
+            let _ = (pcm, audio_timeout);
             anyhow::bail!(
                 "Foundry Local Whisper is only available on Windows: {}",
                 self.model_alias
@@ -109,6 +107,7 @@ impl FoundryLocalWhisperAsr {
 
         #[cfg(target_os = "windows")]
         {
+            let duration_ms = pcm_duration_ms(pcm);
             let wav_file = TempWavFile::create(pcm)?;
             let text = self
                 .runtime

@@ -87,8 +87,9 @@ use qa::{close_qa_panel, handle_qa_hotkey_pressed, QaPhase, QaRewritePreview, Qa
 #[cfg(test)]
 use resources::discard_startup_resources_for_session;
 use resources::{
-    acquire_recording_mute, release_recording_mute, selected_microphone_device_name,
-    stop_microphone_preview_monitor, stop_qa_recorder, SessionResource, SharedRecordingMuteState,
+    acquire_recording_mute, cancel_active_asr, release_recording_mute,
+    selected_microphone_device_name, stop_microphone_preview_monitor, stop_qa_recorder,
+    SessionResource, SharedRecordingMuteState,
 };
 
 enum ActiveAsr {
@@ -188,8 +189,8 @@ struct Inner {
     /// 最近一次应用到 capsule 窗口的几何状态。避免录音 level tick 反复触发
     /// resize / reposition。
     capsule_layout: Mutex<Option<CapsuleLayoutState>>,
-    /// QA 用的 ASR 句柄（始终是 Volcengine 流式）。
-    qa_asr: Mutex<Option<Arc<VolcengineStreamingASR>>>,
+    /// QA 用的 ASR 句柄（与主听写统一复用 ActiveAsr 全供应商通路）。
+    qa_asr: Mutex<Option<ActiveAsr>>,
     /// QA 用的 Recorder 句柄。
     qa_recorder: Mutex<Option<Recorder>>,
     /// QA SSE 流取消标志。begin_qa_session 重置为 false；cancel_qa_session 设 true；
@@ -197,7 +198,7 @@ struct Inner {
     /// 避免取消后 LLM 仍 drain HTTP body 烧 token。详见 issue #161。
     qa_stream_cancelled: Arc<AtomicBool>,
     assistant_state: Mutex<AssistantPanelState>,
-    assistant_asr: Mutex<Option<Arc<VolcengineStreamingASR>>>,
+    assistant_asr: Mutex<Option<ActiveAsr>>,
     assistant_recorder: Mutex<Option<Recorder>>,
     assistant_stream_cancelled: Arc<AtomicBool>,
     /// Coordinator 退出信号。各 hotkey supervisor loop 在每轮重试 sleep 之前会检查
@@ -3683,6 +3684,7 @@ async fn handle_window_hotkey_event(
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn window_hotkey_fallback_enabled() -> bool {
     crate::types::HotkeyCapability::current().explicit_fallback_available
 }
@@ -4070,6 +4072,28 @@ fn schedule_foundry_local_asr_release(inner: &Arc<Inner>, session_id: SessionId)
 }
 
 #[cfg(target_os = "macos")]
+fn qwen_force_language_for_working_languages(working_languages: &[String]) -> Option<String> {
+    if working_languages.len() != 1 {
+        return None;
+    }
+    let normalized = match working_languages[0].trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" | "zh-tw" | "zh-hk" | "zh-hant" | "chinese" => "Chinese",
+        "en" | "en-us" | "en-gb" | "english" => "English",
+        "ja" | "ja-jp" | "japanese" => "Japanese",
+        "ko" | "ko-kr" | "korean" => "Korean",
+        "fr" | "french" => "French",
+        "de" | "german" => "German",
+        "es" | "spanish" => "Spanish",
+        "ru" | "russian" => "Russian",
+        _ => return None,
+    };
+    let supported = crate::asr::local::QwenAsrEngine::supported_languages();
+    supported
+        .into_iter()
+        .find(|candidate| candidate.eq_ignore_ascii_case(normalized))
+}
+
+#[cfg(target_os = "macos")]
 async fn build_local_qwen3(
     inner: &Arc<Inner>,
 ) -> anyhow::Result<Arc<crate::asr::local::LocalQwenAsr>> {
@@ -4082,6 +4106,8 @@ async fn build_local_qwen3(
         .lock()
         .clone()
         .ok_or_else(|| anyhow::anyhow!("AppHandle 未绑定"))?;
+    let prompt = crate::asr::whisper::build_prompt_from_phrases(&asr_guidance_phrases(inner));
+    let force_language = qwen_force_language_for_working_languages(&prefs.working_languages);
     // 走缓存：如果已有同 id 的引擎在内存里就直接复用，避免每次会话都重加载
     // 1.2GB+ 模型。第一次加载阻塞数秒，spawn_blocking 不卡 tokio runtime。
     let cache = Arc::clone(&inner.local_asr_cache);
@@ -4089,7 +4115,12 @@ async fn build_local_qwen3(
     let engine = tauri::async_runtime::spawn_blocking(move || cache.get_or_load(&mid, &dir))
         .await
         .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
-    Ok(Arc::new(crate::asr::local::LocalQwenAsr::new(app, engine)))
+    Ok(Arc::new(crate::asr::local::LocalQwenAsr::new(
+        app,
+        engine,
+        prompt,
+        force_language,
+    )))
 }
 
 /// `whisper` 是 OpenAI 原生；`siliconflow` / `zhipu` / `groq` 都暴露
@@ -4128,15 +4159,218 @@ fn apply_chinese_script_preference(text: &str, pref: ChineseScriptPreference) ->
     }
 }
 
-/// QA 路径专用：begin_qa_session 永远走 Volcengine 流式（低延迟要求），所以
-/// 凭据校验也只看 Volcengine 字段，不依赖 active_asr。dictation 路径请用
-/// `ensure_asr_credentials`。
-fn ensure_qa_volcengine_credentials() -> Result<(), String> {
-    let creds = read_volc_credentials();
-    if !creds.is_configured() {
-        Err("请先在设置中填写火山引擎 ASR API Key（新版控制台）或 App Key + Access Key（旧版控制台）".to_string())
-    } else {
-        Ok(())
+enum AuxiliaryStreamingConnector {
+    Volcengine {
+        asr: Arc<VolcengineStreamingASR>,
+        bridge: Arc<DeferredAsrBridge>,
+    },
+    Bailian {
+        asr: Arc<BailianRealtimeASR>,
+        bridge: Arc<DeferredAsrBridge>,
+    },
+}
+
+impl AuxiliaryStreamingConnector {
+    async fn open_session(&self) -> Result<(), String> {
+        match self {
+            Self::Volcengine { asr, .. } => asr.open_session().await.map_err(|e| e.to_string()),
+            Self::Bailian { asr, .. } => asr.open_session().await.map_err(|e| e.to_string()),
+        }
+    }
+
+    fn attach(&self, label: &str) {
+        match self {
+            Self::Volcengine { asr, bridge } => {
+                let target: Arc<dyn crate::asr::AudioConsumer> = Arc::clone(asr) as _;
+                let flushed = bridge.attach(target);
+                log::info!("[{label}] Volcengine ASR connected; flushed {flushed} deferred audio bytes");
+            }
+            Self::Bailian { asr, bridge } => {
+                let target: Arc<dyn crate::asr::AudioConsumer> = Arc::clone(asr) as _;
+                let flushed = bridge.attach(target);
+                log::info!("[{label}] Bailian ASR connected; flushed {flushed} deferred audio bytes");
+            }
+        }
+    }
+}
+
+struct PreparedAuxiliaryAsr {
+    active_asr: ActiveAsr,
+    consumer: Arc<dyn crate::recorder::AudioConsumer>,
+    streaming_connector: Option<AuxiliaryStreamingConnector>,
+}
+
+async fn prepare_auxiliary_active_asr(
+    inner: &Arc<Inner>,
+    partial_callback: Option<Arc<dyn Fn(String) + Send + Sync>>,
+) -> Result<PreparedAuxiliaryAsr, String> {
+    let active_asr = CredentialsVault::get_active_asr();
+
+    #[cfg(target_os = "windows")]
+    if foundry::is_foundry_local_whisper(&active_asr) {
+        let _ = partial_callback;
+        let prefs = inner.prefs.get();
+        let model_alias = if foundry::model_alias_is_known(&prefs.foundry_local_asr_model) {
+            prefs.foundry_local_asr_model.clone()
+        } else {
+            foundry::DEFAULT_MODEL_ALIAS.to_string()
+        };
+        let language_hint = prefs.foundry_local_asr_language_hint.trim().to_string();
+        let language_hint = if language_hint.is_empty() {
+            None
+        } else {
+            Some(language_hint)
+        };
+        let local = Arc::new(FoundryLocalWhisperAsr::new(
+            Arc::clone(&inner.foundry_local_runtime),
+            model_alias,
+            prefs.foundry_local_runtime_source.clone(),
+            language_hint,
+        ));
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = Arc::clone(&local) as _;
+        return Ok(PreparedAuxiliaryAsr {
+            active_asr: ActiveAsr::FoundryLocalWhisper(local),
+            consumer,
+            streaming_connector: None,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    if crate::asr::local::is_local_qwen3(&active_asr) {
+        let _ = partial_callback;
+        let local = build_local_qwen3(inner)
+            .await
+            .map_err(|e| format!("本地模型初始化失败: {e}"))?;
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = Arc::clone(&local) as _;
+        return Ok(PreparedAuxiliaryAsr {
+            active_asr: ActiveAsr::Local(local),
+            consumer,
+            streaming_connector: None,
+        });
+    }
+
+    if is_bailian_provider(&active_asr) {
+        let _ = partial_callback;
+        let asr = Arc::new(BailianRealtimeASR::new(read_bailian_credentials()));
+        let bridge = Arc::new(DeferredAsrBridge::new());
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = bridge.clone();
+        return Ok(PreparedAuxiliaryAsr {
+            active_asr: ActiveAsr::Bailian(Arc::clone(&asr)),
+            consumer,
+            streaming_connector: Some(AuxiliaryStreamingConnector::Bailian { asr, bridge }),
+        });
+    }
+
+    if is_whisper_compatible_provider(&active_asr) {
+        let _ = partial_callback;
+        let (api_key, base_url, model) = read_whisper_credentials();
+        let whisper_prompt =
+            crate::asr::whisper::build_prompt_from_phrases(&asr_guidance_phrases(inner));
+        let whisper = Arc::new(WhisperBatchASR::new(
+            api_key,
+            base_url,
+            model,
+            whisper_prompt,
+        ));
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = Arc::clone(&whisper) as _;
+        return Ok(PreparedAuxiliaryAsr {
+            active_asr: ActiveAsr::Whisper(whisper),
+            consumer,
+            streaming_connector: None,
+        });
+    }
+
+    let asr = Arc::new(VolcengineStreamingASR::new(
+        read_volc_credentials(),
+        enabled_hotwords(inner),
+    ));
+    if let Some(cb) = partial_callback {
+        asr.set_partial_callback(cb);
+    }
+    let bridge = Arc::new(DeferredAsrBridge::new());
+    let consumer: Arc<dyn crate::recorder::AudioConsumer> = bridge.clone();
+    Ok(PreparedAuxiliaryAsr {
+        active_asr: ActiveAsr::Volcengine(Arc::clone(&asr)),
+        consumer,
+        streaming_connector: Some(AuxiliaryStreamingConnector::Volcengine { asr, bridge }),
+    })
+}
+
+async fn finalize_auxiliary_active_asr(
+    inner: &Arc<Inner>,
+    asr: ActiveAsr,
+    label: &str,
+) -> Result<crate::asr::RawTranscript, String> {
+    let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
+    match asr {
+        ActiveAsr::Volcengine(asr) => {
+            if let Err(e) = asr.send_last_frame().await {
+                log::error!("[{label}] send last frame failed: {e}");
+            }
+            match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
+                Ok(Ok(raw)) => {
+                    record_remote_asr_usage(raw.duration_ms);
+                    Ok(raw)
+                }
+                Ok(Err(e)) => Err(format!("识别失败: {e}")),
+                Err(_) => {
+                    asr.cancel();
+                    Err("识别超时".to_string())
+                }
+            }
+        }
+        ActiveAsr::Whisper(w) => {
+            match tokio::time::timeout(timeout_duration, w.transcribe()).await {
+                Ok(Ok(raw)) => {
+                    record_remote_asr_usage(raw.duration_ms);
+                    Ok(raw)
+                }
+                Ok(Err(e)) => Err(format!("识别失败: {e}")),
+                Err(_) => {
+                    w.cancel();
+                    Err("识别超时".to_string())
+                }
+            }
+        }
+        ActiveAsr::Bailian(asr) => {
+            if let Err(e) = asr.send_last_frame().await {
+                log::error!("[{label}] Bailian send last frame failed: {e}");
+            }
+            match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
+                Ok(Ok(raw)) => {
+                    record_remote_asr_usage(raw.duration_ms);
+                    Ok(raw)
+                }
+                Ok(Err(e)) => Err(format!("识别失败: {e}")),
+                Err(_) => {
+                    asr.cancel();
+                    Err("识别超时".to_string())
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        ActiveAsr::FoundryLocalWhisper(local) => {
+            let result = local
+                .transcribe(foundry_audio_transcribe_timeout_duration())
+                .await;
+            if foundry_local_asr_release_keep_secs(inner) == 0 {
+                let _ = inner.foundry_local_runtime.release_now().await;
+            }
+            result.map_err(|e| format!("本地识别失败: {e}"))
+        }
+        #[cfg(target_os = "macos")]
+        ActiveAsr::Local(local) => {
+            let audio_secs = (local.buffer_duration_ms() as f64) / 1000.0;
+            let local_timeout = local_qwen_transcribe_timeout(audio_secs);
+            let result = tokio::time::timeout(local_timeout, local.transcribe()).await;
+            inner.local_asr_cache.touch();
+            schedule_local_asr_release(inner);
+            match result {
+                Ok(Ok(raw)) => Ok(raw),
+                Ok(Err(e)) => Err(format!("本地识别失败: {e}")),
+                Err(_) => Err("识别超时".to_string()),
+            }
+        }
     }
 }
 
@@ -4642,6 +4876,9 @@ async fn begin_qa_session(inner: &Arc<Inner>) -> Result<(), String> {
     // 浮窗 focus:false，原 app 仍是 frontmost，AX/Cmd+C fallback 都能拿到。
     let selection = capture_selection()
         .map(|mut fresh| {
+            if let Some(source_app) = fresh.source_app.as_deref() {
+                log::debug!("[coord] QA selection captured from {source_app}");
+            }
             // 重抓丢语境:文本没变就沿用打开面板时补好的上下文。
             if fresh.context.is_none() {
                 if let Some(prev) = inner.qa_state.lock().selection.clone() {
@@ -4669,16 +4906,11 @@ async fn begin_qa_session(inner: &Arc<Inner>) -> Result<(), String> {
         );
     }
 
-    // 2. 凭据缺失走静默 fallback：与 dictation 一致的"用户的话不丢"约定。
-    //    缺火山凭据 → 后续 Recorder 仍会跑，只是 ASR 拿不到结果，end_qa_session
-    //    会发 idle 事件关浮窗。
-    //    注意：QA 强制走 Volcengine 流式（见下方注释），所以这里必须直接校验
-    //    Volcengine 字段，不能复用 `ensure_asr_credentials`——后者会按用户在设置
-    //    里选的 active_asr 走 OpenAI 兼容分支，让 QA 把 `asr.api_key` 当成必要项，
-    //    或在 Volcengine 凭据其实为空时误判通过。Codex P1，PR #213。
-    if let Err(message) = ensure_qa_volcengine_credentials() {
-        log::warn!("[coord] QA: ASR credentials missing: {message}");
-        finish_qa_with_error(inner, format!("缺少 ASR 凭据：{message}"));
+    // 2. 凭据与本地模型校验：与主听写统一走 ensure_asr_credentials，支持火山/morewater、
+    //    百炼、Whisper 兼容以及本机离线 Qwen3-ASR / Foundry Local。
+    if let Err(message) = ensure_asr_credentials() {
+        log::warn!("[coord] QA: ASR credentials/model gate failed: {message}");
+        finish_qa_with_error(inner, format!("缺少 ASR 凭据或模型：{message}"));
         return Err(message);
     }
 
@@ -4688,13 +4920,18 @@ async fn begin_qa_session(inner: &Arc<Inner>) -> Result<(), String> {
         return Err(message);
     }
 
-    // 3. 启动 Recorder + ASR（强制走 Volcengine 流式：QA 必须低延迟）。
-    let hotwords = enabled_hotwords(inner);
-    let creds = read_volc_credentials();
-    let asr = Arc::new(VolcengineStreamingASR::new(creds, hotwords));
-    let bridge = Arc::new(DeferredAsrBridge::new());
-    let consumer: Arc<dyn crate::recorder::AudioConsumer> = bridge.clone();
-    *inner.qa_asr.lock() = Some(Arc::clone(&asr));
+    // 3. 启动 Recorder + ActiveAsr（与主听写共享全供应商路由）。
+    let prepared = match prepare_auxiliary_active_asr(inner, None).await {
+        Ok(p) => p,
+        Err(message) => {
+            log::error!("[coord] QA prepare ASR failed: {message}");
+            finish_qa_with_error(inner, message.clone());
+            return Err(message);
+        }
+    };
+    let consumer = prepared.consumer;
+    let streaming_connector = prepared.streaming_connector;
+    *inner.qa_asr.lock() = Some(prepared.active_asr);
 
     // QA recorder 不需要 RMS 节流到胶囊；前端 QA 浮窗有自己的电平视图，
     // 这里发一份事件给 "qa" label 用就够了。
@@ -4742,35 +4979,39 @@ async fn begin_qa_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
         Err(e) => {
             log::error!("[coord] QA recorder start failed: {e}");
-            inner.qa_asr.lock().take();
+            if let Some(asr) = inner.qa_asr.lock().take() {
+                cancel_active_asr(asr);
+            }
             release_recording_mute(inner, "qa");
             finish_qa_with_error(inner, format!("录音启动失败: {e}"));
             return Err(e.to_string());
         }
     }
 
-    if let Err(e) = asr.open_session().await {
-        log::error!("[coord] QA: open ASR session failed: {e}");
-        stop_qa_recorder(inner);
-        if let Some(asr) = inner.qa_asr.lock().take() {
-            asr.cancel();
+    if let Some(connector) = streaming_connector {
+        if let Err(e) = connector.open_session().await {
+            log::error!("[coord] QA: open ASR session failed: {e}");
+            stop_qa_recorder(inner);
+            if let Some(asr) = inner.qa_asr.lock().take() {
+                cancel_active_asr(asr);
+            }
+            finish_qa_with_error(inner, format!("ASR 连接失败: {e}"));
+            return Err(e);
         }
-        finish_qa_with_error(inner, format!("ASR 连接失败: {e}"));
-        return Err(e.to_string());
-    }
 
-    // cancel race：在 await 期间用户可能 dismiss 了浮窗。
-    if inner.qa_state.lock().cancelled {
-        log::info!("[coord] QA cancel raced during open_session — aborting begin");
-        asr.cancel();
-        stop_qa_recorder(inner);
-        inner.qa_state.lock().phase = QaPhase::Idle;
-        return Ok(());
-    }
+        // cancel race：在 await 期间用户可能 dismiss 了浮窗。
+        if inner.qa_state.lock().cancelled {
+            log::info!("[coord] QA cancel raced during open_session — aborting begin");
+            if let Some(asr) = inner.qa_asr.lock().take() {
+                cancel_active_asr(asr);
+            }
+            stop_qa_recorder(inner);
+            inner.qa_state.lock().phase = QaPhase::Idle;
+            return Ok(());
+        }
 
-    let target: Arc<dyn crate::asr::AudioConsumer> = asr;
-    let flushed = bridge.attach(target);
-    log::info!("[coord] QA ASR connected; flushed {flushed} deferred audio bytes");
+        connector.attach("coord:QA");
+    }
 
     // 显式弹胶囊到 Recording。level_handler 后续会持续推电平，胶囊里"录音中…"
     // 的视觉反馈跟主听写完全一致。
@@ -4805,31 +5046,14 @@ async fn end_qa_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     };
 
-    if let Err(e) = asr.send_last_frame().await {
-        log::error!("[coord] QA: send last frame failed: {e}");
-    }
-    // 添加全局超时保护：防止 await_final_result() 永远挂起
-    let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
-    let raw = match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            log::error!("[coord] QA: await final failed: {e}");
-            finish_qa_with_error(inner, format!("识别失败: {e}"));
-            return Err(e.to_string());
-        }
-        Err(_) => {
-            // 全局超时：最后的防线
-            log::error!(
-                "[coord] QA: 全局超时 {} 秒 - 强制恢复",
-                COORDINATOR_GLOBAL_TIMEOUT_SECS
-            );
-            // 清理 ASR session，避免资源泄漏
-            asr.cancel();
-            finish_qa_with_error(inner, "识别超时".to_string());
-            return Err("global timeout".to_string());
+    let raw = match finalize_auxiliary_active_asr(inner, asr, "coord:QA").await {
+        Ok(r) => r,
+        Err(message) => {
+            log::error!("[coord] QA transcribe failed: {message}");
+            finish_qa_with_error(inner, message.clone());
+            return Err(message);
         }
     };
-    record_remote_asr_usage(raw.duration_ms);
 
     // cancel race：用户在 transcribe 中按 Esc / dismiss → 静默退出。
     if inner.qa_state.lock().cancelled {
@@ -5159,6 +5383,9 @@ fn emit_qa_replace_state(inner: &Arc<Inner>, kind: &str, message: Option<String>
 /// 让前端继续渲染历史对话。
 fn finish_qa_with_error(inner: &Arc<Inner>, message: String) {
     stop_qa_recorder(inner);
+    if let Some(asr) = inner.qa_asr.lock().take() {
+        cancel_active_asr(asr);
+    }
     if let Some(app) = inner.app.lock().clone() {
         let messages = inner.qa_state.lock().messages.clone();
         let _ = app.emit_to(
@@ -5211,7 +5438,7 @@ fn cancel_qa_session(inner: &Arc<Inner>) {
     inner.qa_stream_cancelled.store(true, Ordering::SeqCst);
     stop_qa_recorder(inner);
     if let Some(asr) = inner.qa_asr.lock().take() {
-        asr.cancel();
+        cancel_active_asr(asr);
     }
     // Processing 阶段保持 phase 让 end_qa_session 自然走完 cancel 检查；
     // 否则直接复位。
@@ -5239,7 +5466,7 @@ fn cancel_assistant_session(inner: &Arc<Inner>) {
         .store(true, Ordering::SeqCst);
     stop_assistant_recorder(inner);
     if let Some(asr) = inner.assistant_asr.lock().take() {
-        asr.cancel();
+        cancel_active_asr(asr);
     }
     if let Some(app) = inner.app.lock().clone() {
         if let Some(runtime) = app.try_state::<AssistantRuntime>() {
@@ -5259,6 +5486,9 @@ fn cancel_assistant_session(inner: &Arc<Inner>) {
 
 fn finish_assistant_with_error(inner: &Arc<Inner>, message: String) {
     stop_assistant_recorder(inner);
+    if let Some(asr) = inner.assistant_asr.lock().take() {
+        cancel_active_asr(asr);
+    }
     if let Some(app) = inner.app.lock().clone() {
         let _ = app.emit(
             "assistant:state",

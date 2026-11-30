@@ -7,6 +7,7 @@ use crate::windows_ime_protocol::ImeSubmitStatus;
 
 #[derive(Debug)]
 pub enum WindowsImeSessionError {
+    #[cfg(target_os = "windows")]
     Profile(String),
     Ipc(String),
 }
@@ -14,7 +15,9 @@ pub enum WindowsImeSessionError {
 impl std::fmt::Display for WindowsImeSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Profile(message) | Self::Ipc(message) => write!(f, "{message}"),
+            #[cfg(target_os = "windows")]
+            Self::Profile(message) => write!(f, "{message}"),
+            Self::Ipc(message) => write!(f, "{message}"),
         }
     }
 }
@@ -249,5 +252,17 @@ mod tests {
         assert!(!prepared.openless_was_activated());
         assert!(!prepared.is_ready_for_tsf_submit());
         assert!(prepared.activation_failed_with_saved_profile());
+    }
+
+    #[test]
+    fn non_windows_prepare_and_restore_roundtrip_is_safe_noop() {
+        let controller = WindowsImeSessionController::default();
+        let prepared = controller.prepare_session();
+        #[cfg(not(target_os = "windows"))]
+        assert!(!prepared.is_ready_for_tsf_submit());
+        controller.restore_session(prepared);
+        controller.restore_session(PreparedWindowsImeSession::activation_failed(
+            ImeProfileSnapshot::keyboard_layout(0x0409, 0x0409_0409),
+        ));
     }
 }

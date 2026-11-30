@@ -611,14 +611,6 @@ impl FoundryLocalRuntime {
         status
     }
 
-    pub async fn ensure_loaded(
-        &self,
-        alias: &str,
-        _runtime_source: &str,
-    ) -> anyhow::Result<String> {
-        anyhow::bail!("Foundry Local Whisper is only available on Windows: {alias}");
-    }
-
     pub async fn ensure_loaded_with_progress<F>(
         &self,
         alias: &str,
@@ -637,17 +629,6 @@ impl FoundryLocalRuntime {
         &self,
     ) -> anyhow::Result<Vec<super::foundry::FoundryCatalogModel>> {
         Ok(super::foundry::static_catalog_models())
-    }
-
-    pub async fn transcribe_audio_file(
-        &self,
-        alias: &str,
-        _runtime_source: &str,
-        _language_hint: Option<&str>,
-        _audio_path: &std::path::Path,
-        _audio_timeout: std::time::Duration,
-    ) -> anyhow::Result<String> {
-        anyhow::bail!("Foundry Local Whisper is only available on Windows: {alias}");
     }
 
     pub async fn release_now(&self) -> anyhow::Result<()> {

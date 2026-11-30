@@ -30,7 +30,7 @@ use crate::persistence::{
 };
 use crate::personal_terms::validate_personal_term_priority;
 use crate::polish::{
-    http_client_builder, CodexOAuthConfig, CodexOAuthCredentials, CodexOAuthLLMProvider, LLMError,
+    shared_http_client, CodexOAuthConfig, CodexOAuthCredentials, CodexOAuthLLMProvider, LLMError,
     OpenAICompatibleConfig, OpenAICompatibleLLMProvider, CODEX_DEFAULT_MODEL,
     CODEX_OAUTH_PROVIDER_ID,
 };
@@ -554,13 +554,10 @@ pub async fn fetch_latest_beta_release() -> Result<Option<LatestBetaRelease>, St
     else {
         return Ok(None);
     };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent(concat!("Stype/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| format!("build http client: {e}"))?;
+    let client = shared_http_client(&feed_url, 15);
     let resp = client
         .get(&feed_url)
+        .header("User-Agent", concat!("Stype/", env!("CARGO_PKG_VERSION")))
         .send()
         .await
         .map_err(|e| format!("fetch releases.atom: {e}"))?;
@@ -1677,9 +1674,7 @@ async fn validate_asr_transcription(config: &ProviderConfig, model: &str) -> Res
     let form = reqwest::multipart::Form::new()
         .part("file", wav_part)
         .text("model", model.to_string());
-    let client = http_client_builder(&url, 20)
-        .build()
-        .map_err(|_| "providerClientInitFailed".to_string())?;
+    let client = shared_http_client(&url, 20);
     let response = client
         .post(&url)
         .header("Authorization", format!("Bearer {}", config.api_key))
@@ -1777,9 +1772,7 @@ async fn fetch_provider_models(config: &ProviderConfig) -> Result<Vec<String>, S
     let url = models_url(&config.base_url);
     let is_gemini = is_gemini_base_url(&config.base_url);
     log::info!("[provider-check] GET {url} (gemini={is_gemini})");
-    let client = http_client_builder(&config.base_url, 15)
-        .build()
-        .map_err(|e| format!("HTTP client 初始化失败: {e}"))?;
+    let client = shared_http_client(&config.base_url, 15);
     let mut request = client.get(&url);
     if !config.api_key.trim().is_empty() {
         // 谷歌原生 generativelanguage.googleapis.com 不识别 Bearer Authorization,

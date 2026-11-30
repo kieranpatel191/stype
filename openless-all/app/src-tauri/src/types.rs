@@ -554,6 +554,7 @@ impl CustomStylePrompts {
         }
     }
 
+    #[cfg(test)]
     pub fn has_for_mode(&self, mode: PolishMode) -> bool {
         !self.for_mode(mode).trim().is_empty()
     }
@@ -576,10 +577,6 @@ impl StyleSystemPrompts {
             PolishMode::Structured => &self.structured,
             PolishMode::Formal => &self.formal,
         }
-    }
-
-    pub fn is_default_for_mode(&self, mode: PolishMode) -> bool {
-        self.for_mode(mode) == StyleSystemPrompts::default().for_mode(mode)
     }
 
     pub fn with_legacy_custom_prompts(mut self, legacy: &CustomStylePrompts) -> Self {
@@ -3095,65 +3092,7 @@ impl ShortcutBinding {
     }
 }
 
-/// 划词语音问答的全局快捷键绑定。原生名字符串：
-/// - `primary`：主键（如 `";"`、`"."`、`"A"`、`"F1"`）。
-/// - `modifiers`：修饰键集合，元素来自 `{"cmd","ctrl","alt","shift","super"}`。
-///   小写名简单序列化即可，前端 / 后端解析时统一 lowercase。
-///
-/// 默认 `Cmd+1` (macOS) / `Ctrl+1` (Windows)。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct QaHotkeyBinding {
-    pub primary: String,
-    pub modifiers: Vec<String>,
-}
-
-impl Default for QaHotkeyBinding {
-    fn default() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self {
-                primary: "1".into(),
-                modifiers: vec!["cmd".into()],
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Self {
-                primary: "1".into(),
-                modifiers: vec!["ctrl".into()],
-            }
-        }
-    }
-}
-
-impl QaHotkeyBinding {
-    /// 渲染成给前端展示的可读标签。
-    /// 顺序与人类阅读习惯一致：`Cmd+1`、`Ctrl+Alt+Shift+.`。
-    pub fn display_label(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        // 固定输出顺序：Ctrl/Cmd → Alt/Option → Shift → Super
-        let modifier_order = [
-            "cmd",
-            "ctrl",
-            "leftOption",
-            "rightOption",
-            "alt",
-            "shift",
-            "super",
-        ];
-        for tag in modifier_order {
-            if self.modifiers.iter().any(|m| modifier_matches(m, tag)) {
-                parts.push(modifier_display(tag).to_string());
-            }
-        }
-        let key_label = display_primary(&self.primary);
-        parts.push(key_label);
-        parts.join("+")
-    }
-}
-
-/// 录音快捷键的自定义组合键绑定。结构与 `QaHotkeyBinding` 相同：
+/// 录音快捷键的自定义组合键绑定：
 /// - `primary`：主键（如 `"D"`、`"Space"`、`"F1"`）。
 /// - `modifiers`：修饰键集合，元素来自 `{"cmd","ctrl","alt","shift","super"}`。
 ///
@@ -3164,17 +3103,6 @@ impl QaHotkeyBinding {
 pub struct ComboBinding {
     pub primary: String,
     pub modifiers: Vec<String>,
-}
-
-impl ComboBinding {
-    /// 渲染成给前端展示的可读标签。复用 QaHotkeyBinding 的格式化逻辑。
-    pub fn display_label(&self) -> String {
-        let qa = QaHotkeyBinding {
-            primary: self.primary.clone(),
-            modifiers: self.modifiers.clone(),
-        };
-        qa.display_label()
-    }
 }
 
 fn modifier_display(tag: &str) -> &'static str {
@@ -3267,21 +3195,6 @@ pub enum HotkeyTrigger {
     Custom,
 }
 
-impl HotkeyTrigger {
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            HotkeyTrigger::RightOption => "右 Option",
-            HotkeyTrigger::LeftOption => "左 Option",
-            HotkeyTrigger::RightControl => "右 Control",
-            HotkeyTrigger::LeftControl => "左 Control",
-            HotkeyTrigger::RightCommand => "右 Command",
-            HotkeyTrigger::Fn => "Fn (地球键)",
-            HotkeyTrigger::RightAlt => "右 Alt",
-            HotkeyTrigger::Custom => "自定义组合键",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum HotkeyMode {
@@ -3314,6 +3227,7 @@ pub struct HotkeyKey {
     pub code: String,
 }
 
+#[cfg(test)]
 impl HotkeyKey {
     pub fn new(code: impl Into<String>) -> Self {
         Self { code: code.into() }
@@ -3328,6 +3242,7 @@ pub struct HotkeyBinding {
     pub keys: Option<Vec<HotkeyKey>>,
 }
 
+#[cfg(test)]
 impl HotkeyBinding {
     pub fn effective_codes(&self) -> Vec<String> {
         let Some(keys) = &self.keys else {
@@ -3357,6 +3272,7 @@ impl HotkeyBinding {
     }
 }
 
+#[cfg(test)]
 fn legacy_trigger_code(trigger: HotkeyTrigger) -> &'static str {
     match trigger {
         HotkeyTrigger::RightOption | HotkeyTrigger::RightAlt => "AltRight",
@@ -3372,6 +3288,7 @@ fn legacy_trigger_code(trigger: HotkeyTrigger) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn display_hotkey_code(code: &str) -> String {
     let label = match code {
         "ControlLeft" => "左Ctrl",
@@ -3682,16 +3599,6 @@ pub struct StypeDoctorStatus {
     pub ready_for_trial: bool,
     pub generated_at: String,
     pub checks: Vec<StypeDoctorCheck>,
-}
-
-/// Today's metrics shown on the Overview tab.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct TodayMetrics {
-    pub chars_today: u64,
-    pub segments_today: u64,
-    pub avg_latency_ms: u64,
-    pub total_duration_ms: u64,
 }
 
 /// 划词追问浮窗里一条对话消息。多轮提问会累积成 Vec<QaChatMessage>，

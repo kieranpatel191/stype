@@ -584,8 +584,8 @@ mod macos_ax {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
-        fn CGEventCreate(source: *const c_void) -> CFTypeRef;
-        fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *mut c_void) -> objc2_foundation::CGPoint;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -599,9 +599,9 @@ mod macos_ax {
         if event.is_null() {
             return None;
         }
-        let point = CGEventGetLocation(event);
-        CFRelease(event);
-        Some(point)
+        let loc = CGEventGetLocation(event);
+        CFRelease(event as CFTypeRef);
+        Some(CGPoint { x: loc.x, y: loc.y })
     }
 
     /// 读元素的普通字符串属性。

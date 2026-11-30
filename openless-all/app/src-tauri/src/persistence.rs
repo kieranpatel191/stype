@@ -104,11 +104,6 @@ fn store_credentials_cache(root: &CredsRoot) {
     *credentials_cache().lock() = Some(root.clone());
 }
 
-#[cfg(test)]
-fn reset_credentials_cache_for_tests() {
-    *credentials_cache().lock() = None;
-}
-
 // ───────────────────────── path helpers ─────────────────────────
 
 pub(crate) fn data_dir() -> Result<PathBuf> {
@@ -981,6 +976,7 @@ impl HistoryStore {
         self.read_locked()
     }
 
+    #[cfg(test)]
     pub fn append(&self, session: DictationSession) -> Result<()> {
         self.append_with_retention(session, 0)
     }
@@ -1447,10 +1443,6 @@ impl StylePackStore {
         Ok(restored)
     }
 
-    pub fn import_from_zip(&self, zip_path: &Path) -> Result<StylePack> {
-        Ok(self.import_from_zip_archive(zip_path)?.pack)
-    }
-
     pub fn import_from_zip_archive(&self, zip_path: &Path) -> Result<ImportedStylePackArchive> {
         let file = fs::File::open(zip_path)
             .with_context(|| format!("open style pack zip failed: {}", zip_path.display()))?;
@@ -1529,10 +1521,6 @@ impl StylePackStore {
             scene_rule.is_some()
         );
         Ok(ImportedStylePackArchive { pack, scene_rule })
-    }
-
-    pub fn export_to_zip(&self, id: &str, target_path: &Path) -> Result<()> {
-        self.export_to_zip_with_scene_rule(id, target_path, None)
     }
 
     pub fn export_to_zip_with_scene_rule(

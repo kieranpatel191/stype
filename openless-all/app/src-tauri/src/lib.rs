@@ -43,9 +43,12 @@ mod shortcut_binding;
 mod speech;
 mod types;
 mod unicode_keystroke;
+#[cfg(any(target_os = "windows", test))]
 mod windows_ime_ipc;
 mod windows_ime_profile;
+#[cfg(any(target_os = "windows", test))]
 mod windows_ime_protocol;
+#[cfg(any(target_os = "windows", test))]
 mod windows_ime_session;
 
 use std::future::Future;

@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::assistant::memory::{AssistantMemoryStore, MemoryToolInput};
 use crate::assistant::skills::AssistantSkillStore;
 use crate::insertion::TextInserter;
-use crate::polish::http_client_builder;
+use crate::polish::shared_http_client;
 use crate::types::{InsertStatus, UserPreferences};
 
 const DELEGATE_TO_AGENT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -386,9 +386,7 @@ fn read_clipboard() -> Result<String> {
 }
 
 async fn web_search(query: &str) -> Result<String> {
-    let client = http_client_builder("https://www.sogou.com", 10)
-        .build()
-        .context("搜索请求初始化失败")?;
+    let client = shared_http_client("https://www.sogou.com", 10);
     let mut search_url =
         url::Url::parse("https://www.sogou.com/web").context("搜索请求 URL 初始化失败")?;
     search_url.query_pairs_mut().append_pair("query", query);
@@ -425,9 +423,7 @@ async fn web_fetch(url: &str) -> Result<String> {
         return Err(anyhow!("只支持读取 http/https URL"));
     }
     let target = format!("https://r.jina.ai/{url}");
-    let client = http_client_builder("https://r.jina.ai", 10)
-        .build()
-        .context("网页读取请求初始化失败")?;
+    let client = shared_http_client("https://r.jina.ai", 10);
     let response = client
         .get(&target)
         .header("User-Agent", "OpenLess Stype Assistant/1.0")

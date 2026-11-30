@@ -195,10 +195,6 @@ impl VolcengineStreamingASR {
         *self.partial_callback.lock() = Some(callback);
     }
 
-    pub fn is_connected(&self) -> bool {
-        self.state.lock().is_connected
-    }
-
     pub async fn open_session(self: &Arc<Self>) -> Result<(), VolcengineASRError> {
         if !self.credentials.is_configured() {
             return Err(VolcengineASRError::CredentialsMissing);
