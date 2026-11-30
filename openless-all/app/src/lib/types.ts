@@ -930,3 +930,19 @@ export interface SpeedDoctorReport {
   waterfall: DictationWaterfallSummary;
   remedies: SpeedRemedyAction[];
 }
+
+export type StyleEditLearningKind = 'replacement' | 'blockedExpression' | 'scopedAppHabit';
+
+export interface StyleEditLearningCandidate {
+  kind: StyleEditLearningKind;
+  summary: string;
+  wrong?: string | null;
+  right?: string | null;
+  blocked?: string | null;
+  scopeApp?: string | null;
+}
+
+export interface UpdateHistoryFinalTextResult {
+  session: DictationSession;
+  candidates: StyleEditLearningCandidate[];
+}

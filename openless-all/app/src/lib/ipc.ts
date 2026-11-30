@@ -34,6 +34,7 @@ import type {
   SnippetConfirmationPayload,
   SnippetConfirmationResolvedPayload,
   SnippetMatch,
+  StyleEditLearningCandidate,
   StyleMemoryCandidate,
   StyleMemoryProfile,
   StylePack,
@@ -45,6 +46,7 @@ import type {
   StypeDoctorStatus,
   TermPriority,
   UpdateChannel,
+  UpdateHistoryFinalTextResult,
   UsageSummary,
   UserPreferences,
   VocabPresetStore,
@@ -1407,6 +1409,40 @@ export function clearHistory(): Promise<void> {
   return invokeOrMock('clear_history', undefined, () => {
     mockHistory = [];
   });
+}
+
+export function updateHistoryFinalText(
+  id: string,
+  finalText: string,
+): Promise<UpdateHistoryFinalTextResult> {
+  return invokeOrMock('update_history_final_text', { id, finalText }, () => {
+    const idx = mockHistory.findIndex(item => item.id === id);
+    if (idx < 0) throw new Error('history entry not found');
+    const prev = mockHistory[idx].finalText;
+    const updated: DictationSession = { ...mockHistory[idx], finalText: finalText.trim() };
+    mockHistory = mockHistory.map((item, i) => (i === idx ? updated : item));
+    const candidates: StyleEditLearningCandidate[] = [];
+    if (prev.endsWith('。') && !updated.finalText.endsWith('。')) {
+      candidates.push({
+        kind: 'scopedAppHabit',
+        summary: '句末不加句号',
+        scopeApp: updated.appName,
+      });
+    }
+    return { session: updated, candidates };
+  });
+}
+
+export function analyzeStyleEditDiff(
+  before: string,
+  after: string,
+  appName?: string | null,
+): Promise<StyleEditLearningCandidate[]> {
+  return invokeOrMock(
+    'analyze_style_edit_diff',
+    { before, after, appName: appName ?? null },
+    () => [],
+  );
 }
 
 export function insertText(text: string): Promise<InsertStatus> {

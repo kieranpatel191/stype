@@ -1125,6 +1125,27 @@ impl Coordinator {
         &self.inner.style_memory
     }
 
+    pub fn update_history_final_text(
+        &self,
+        id: &str,
+        final_text: &str,
+    ) -> anyhow::Result<crate::types::UpdateHistoryFinalTextResult> {
+        let trimmed = final_text.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("修改后的文本不能为空");
+        }
+        let (session, previous) = self.history().update_final_text(id, trimmed)?;
+        let candidates = crate::style_diff_learner::analyze_user_edit_diff(
+            &previous,
+            &session.final_text,
+            session.app_name.as_deref(),
+        );
+        Ok(crate::types::UpdateHistoryFinalTextResult {
+            session,
+            candidates,
+        })
+    }
+
     pub async fn run_speed_doctor(&self, include_live_network_probe: bool) -> crate::types::SpeedDoctorReport {
         let prefs = self.prefs().get();
         let active_asr = CredentialsVault::get_active_asr();

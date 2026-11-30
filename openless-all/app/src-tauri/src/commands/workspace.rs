@@ -57,6 +57,26 @@ pub fn clear_history(coord: CoordinatorState<'_>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn update_history_final_text(
+    coord: CoordinatorState<'_>,
+    id: String,
+    final_text: String,
+) -> Result<UpdateHistoryFinalTextResult, String> {
+    coord
+        .update_history_final_text(&id, &final_text)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn analyze_style_edit_diff(
+    before: String,
+    after: String,
+    app_name: Option<String>,
+) -> Vec<StyleEditLearningCandidate> {
+    crate::style_diff_learner::analyze_user_edit_diff(&before, &after, app_name.as_deref())
+}
+
+#[tauri::command]
 pub fn insert_text(coord: CoordinatorState<'_>, text: String) -> Result<InsertStatus, String> {
     coord.insert_reusable_text(text)
 }

@@ -42,6 +42,7 @@ mod screenshot;
 mod selection;
 mod shortcut_binding;
 mod speech;
+mod style_diff_learner;
 mod types;
 mod unicode_keystroke;
 #[cfg(any(target_os = "windows", test))]
@@ -393,6 +394,8 @@ pub fn run() {
             commands::delete_history_entries,
             commands::export_history_entries,
             commands::clear_history,
+            commands::update_history_final_text,
+            commands::analyze_style_edit_diff,
             commands::insert_text,
             commands::insert_snippet,
             commands::confirm_pending_snippet,

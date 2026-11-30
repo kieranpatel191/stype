@@ -983,18 +983,16 @@ impl CodexOAuthLLMProvider {
         _output_language_preference: OutputLanguagePreference,
         front_app: Option<&str>,
     ) -> Result<String, LLMError> {
-        let mut system_prompt = prompts::translate_system_prompt(target_language);
-        if let Some(premise) = context_premise(
+        let (system_prompt, user_prompt) = compose_translate_prompts(
+            raw_text,
+            target_language,
             working_languages,
             chinese_script_preference,
-            OutputLanguagePreference::Auto,
             front_app,
-        ) {
-            system_prompt = format!("{}\n\n{}", premise, system_prompt);
-        }
+        );
         let messages = vec![
             json!({ "role": "system", "content": system_prompt }),
-            json!({ "role": "user", "content": prompts::user_prompt(raw_text) }),
+            json!({ "role": "user", "content": user_prompt }),
         ];
         self.codex_responses(messages, |_| {}, || false).await
     }
@@ -1013,15 +1011,12 @@ impl CodexOAuthLLMProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let mut system_prompt = prompts::qa_system_prompt();
-        if let Some(premise) = context_premise(
+        let system_prompt = compose_qa_system_prompt(
             working_languages,
             chinese_script_preference,
             output_language_preference,
             front_app,
-        ) {
-            system_prompt = format!("{}\n\n{}", premise, system_prompt);
-        }
+        );
 
         let mut request_messages = Vec::with_capacity(messages.len() + 1);
         request_messages.push(json!({ "role": "system", "content": system_prompt }));
@@ -1852,17 +1847,19 @@ pub(crate) fn compose_polish_prompts(
     front_app: Option<&str>,
     has_prior_turns: bool,
 ) -> (String, String) {
-    let mut system_prompt = compose_system_prompt(style_system_prompt, hotwords);
-    if let Some(premise) = context_premise(
-        working_languages,
-        chinese_script_preference,
-        output_language_preference,
-        front_app,
-    ) {
-        system_prompt = format!("{}\n\n{}", premise, system_prompt);
+    // 前缀缓存（Prefix KV Cache）友好顺序：
+    // 1) Byte 0 起始终固定放置高复用的静态角色/规则/示例指令（以及静态专家长短规则）；
+    // 2) 动态变化的热词块、当前前台应用语境（front_app）与多轮提示统一追加在尾部，
+    //    保证切换 Cursor / 微信 / 浏览器时前 80%+ token 完全一致，自动命中火山/DeepSeek/OpenAI 前缀缓存。
+    let mut base_style = style_system_prompt.trim_end().to_string();
+    if style_system_prompt_contains_expert_output_length(style_system_prompt) {
+        base_style = format!(
+            "{}\n\n{}",
+            base_style,
+            prompts::expert_output_length_system_instruction()
+        );
     }
-    // 多轮上下文模式：把"上一轮的指令是什么、不要复读上一轮答案"明确写进
-    // system prompt，配合 chat structure 让 LLM 自然不重复历史输出。
+    let mut system_prompt = compose_system_prompt(&base_style, hotwords);
     if has_prior_turns {
         system_prompt = format!(
             "{}\n\n{}",
@@ -1870,12 +1867,13 @@ pub(crate) fn compose_polish_prompts(
             prompts::polish_context_instruction()
         );
     }
-    if style_system_prompt_contains_expert_output_length(style_system_prompt) {
-        system_prompt = format!(
-            "{}\n\n{}",
-            system_prompt,
-            prompts::expert_output_length_system_instruction()
-        );
+    if let Some(premise) = context_premise(
+        working_languages,
+        chinese_script_preference,
+        output_language_preference,
+        front_app,
+    ) {
+        system_prompt = format!("{}\n\n# 当前会话语境\n{}", system_prompt, premise);
     }
     let mut user_prompt = prompts::user_prompt(raw_text);
     if style_system_prompt_contains_expert_output_length(style_system_prompt) {
@@ -1955,7 +1953,7 @@ pub(crate) fn compose_translate_prompts(
         OutputLanguagePreference::Auto,
         front_app,
     ) {
-        system_prompt = format!("{}\n\n{}", premise, system_prompt);
+        system_prompt = format!("{}\n\n# 当前会话语境\n{}", system_prompt, premise);
     }
     let user_prompt = prompts::user_prompt(raw_text);
     (system_prompt, user_prompt)
@@ -1975,7 +1973,7 @@ pub(crate) fn compose_qa_system_prompt(
         output_language_preference,
         front_app,
     ) {
-        system_prompt = format!("{}\n\n{}", premise, system_prompt);
+        system_prompt = format!("{}\n\n# 当前会话语境\n{}", system_prompt, premise);
     }
     system_prompt
 }
@@ -3235,6 +3233,40 @@ mod tests {
         let prompt = compose_system_prompt("像正式邮件，但结尾不要客套话", &[]);
 
         assert_eq!(prompt, "像正式邮件，但结尾不要客套话");
+    }
+
+    #[test]
+    fn system_prompt_keeps_identical_static_prefix_across_front_app_switches() {
+        let base_prompt = prompts::system_prompt(PolishMode::Light);
+        let (sys_cursor, _) = compose_polish_prompts(
+            "帮我修一下这个状态机竞态",
+            PolishMode::Light,
+            &["Stype".into()],
+            &base_prompt,
+            &["简体中文".into()],
+            ChineseScriptPreference::Simplified,
+            OutputLanguagePreference::Auto,
+            Some("Cursor"),
+            false,
+        );
+        let (sys_wechat, _) = compose_polish_prompts(
+            "晚上一起吃饭吗",
+            PolishMode::Light,
+            &["Stype".into()],
+            &base_prompt,
+            &["简体中文".into()],
+            ChineseScriptPreference::Simplified,
+            OutputLanguagePreference::Auto,
+            Some("微信"),
+            false,
+        );
+
+        assert!(sys_cursor.starts_with(&base_prompt));
+        assert!(sys_wechat.starts_with(&base_prompt));
+        assert_eq!(
+            &sys_cursor[..base_prompt.len()],
+            &sys_wechat[..base_prompt.len()]
+        );
     }
 
     #[test]

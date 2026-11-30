@@ -41,9 +41,10 @@ use crate::types::{
     DictionaryEntry, HotkeyCapability, HotkeyMode, HotkeyStatus, HotkeyStatusState, InsertStatus,
     OutputLanguagePreference, PolishMode, RepolishStrategy, SceneRecognitionMode,
     SceneRecognitionPrefs, SceneRecognitionRule, ShortcutBinding, Snippet, SnippetMatch,
-    StyleMemoryProfile, StylePack, StylePackKind, StylePackRuntimeDiagnostics, StyleSystemPrompts,
-    SpeedDoctorReport, StypeDoctorCheck, StypeDoctorCheckStatus, StypeDoctorStatus, TermPriority,
-    UpdateChannel, UserPreferences, VocabPresetStore, WindowsImeStatus,
+    StyleEditLearningCandidate, StyleMemoryProfile, StylePack, StylePackKind,
+    StylePackRuntimeDiagnostics, StyleSystemPrompts, SpeedDoctorReport, StypeDoctorCheck,
+    StypeDoctorCheckStatus, StypeDoctorStatus, TermPriority, UpdateChannel,
+    UpdateHistoryFinalTextResult, UserPreferences, VocabPresetStore, WindowsImeStatus,
 };
 
 type CoordinatorState<'a> = State<'a, Arc<Coordinator>>;

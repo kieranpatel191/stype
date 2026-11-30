@@ -9,10 +9,12 @@ import { detectOS } from '../components/WindowChrome';
 import { filterHistorySessions } from '../lib/historyFilters';
 import { formatComboLabel } from '../lib/hotkey';
 import {
+  addCorrectionRule,
   clearHistory,
   deleteHistoryEntries,
   deleteHistoryEntry,
   exportHistoryEntries,
+  getStyleMemory,
   insertHistoryEntry,
   insertText,
   isTauri,
@@ -20,6 +22,8 @@ import {
   listSnippets,
   pasteLastResult,
   repolishWithStylePack,
+  saveStyleMemory,
+  updateHistoryFinalText,
 } from '../lib/ipc';
 import {
   buildReusableInputRecommendations,
@@ -38,6 +42,7 @@ import type {
   RecommendationCandidate,
   Snippet,
   SnippetDraft,
+  StyleEditLearningCandidate,
   StylePackFormatValidationResult,
 } from '../lib/types';
 import { buildVocabPrefillFromHistory, type VocabPrefillDraft } from '../lib/vocabPrefill';
@@ -128,7 +133,10 @@ export function History({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [exportVariant, setExportVariant] = useState<HistoryExportVariant>('agent');
-  const [busyAction, setBusyAction] = useState<'copy' | 'delete' | 'batchDelete' | 'export' | 'reinsert' | 'repolishCurrent' | 'repolishOriginal' | 'repolishCurrentInsert' | 'repolishOriginalInsert' | 'restoreRaw' | null>(null);
+  const [busyAction, setBusyAction] = useState<'copy' | 'delete' | 'batchDelete' | 'export' | 'reinsert' | 'repolishCurrent' | 'repolishOriginal' | 'repolishCurrentInsert' | 'repolishOriginalInsert' | 'restoreRaw' | 'saveEdit' | null>(null);
+  const [editingOutput, setEditingOutput] = useState(false);
+  const [editDraft, setEditDraft] = useState('');
+  const [editCandidates, setEditCandidates] = useState<StyleEditLearningCandidate[]>([]);
   const [busyRecommendationId, setBusyRecommendationId] = useState<string | null>(null);
   const [recommendationPrefs, setRecommendationPrefs] = useState<RecommendationPrefs>(() => loadRecommendationPrefs());
   const noticeTimerRef = useRef<number | null>(null);
@@ -199,6 +207,77 @@ export function History({
       ? current
       : filtered[0]?.id ?? null);
   }, [filtered]);
+
+  useEffect(() => {
+    setEditingOutput(false);
+    setEditCandidates([]);
+  }, [item?.id]);
+
+  const onStartEditOutput = () => {
+    if (!item) return;
+    setEditDraft(item.finalText);
+    setEditingOutput(true);
+  };
+
+  const onSaveEditOutput = async () => {
+    if (!item || !editDraft.trim()) return;
+    setBusyAction('saveEdit');
+    try {
+      const result = await updateHistoryFinalText(item.id, editDraft);
+      setItems(prev => prev.map(s => (s.id === result.session.id ? result.session : s)));
+      setEditingOutput(false);
+      setEditCandidates(result.candidates);
+      showNotice({ tone: 'ok', text: t('styleLearn.editSavedToast') });
+    } catch (error) {
+      showNotice({ tone: 'error', text: errorMessage(error) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const onApplyEditCandidate = async (candidate: StyleEditLearningCandidate) => {
+    try {
+      if (candidate.kind === 'replacement' && candidate.wrong && candidate.right) {
+        await addCorrectionRule(candidate.wrong, candidate.right);
+      } else if (candidate.kind === 'blockedExpression' && candidate.blocked) {
+        const profile = await getStyleMemory();
+        if (!profile.blockedExpressions.includes(candidate.blocked)) {
+          await saveStyleMemory({
+            ...profile,
+            enabled: true,
+            blockedExpressions: [...profile.blockedExpressions, candidate.blocked],
+          });
+        }
+      } else if (candidate.kind === 'scopedAppHabit') {
+        const profile = await getStyleMemory();
+        const scope = candidate.scopeApp?.trim();
+        if (scope) {
+          const existing = profile.appSummaries.find(a => a.id === scope || a.label === scope);
+          const appSummaries = existing
+            ? profile.appSummaries.map(a =>
+                a === existing && !a.summary.includes(candidate.summary)
+                  ? { ...a, summary: `${a.summary}; ${candidate.summary}` }
+                  : a,
+              )
+            : [...profile.appSummaries, { id: scope, label: scope, summary: candidate.summary }];
+          await saveStyleMemory({ ...profile, enabled: true, appSummaries });
+        } else {
+          const lines = profile.globalSummary.split('\n').map(l => l.trim()).filter(Boolean);
+          if (!lines.includes(candidate.summary)) {
+            await saveStyleMemory({
+              ...profile,
+              enabled: true,
+              globalSummary: [...lines, candidate.summary].join('\n'),
+            });
+          }
+        }
+      }
+      setEditCandidates(prev => prev.filter(c => c !== candidate));
+      showNotice({ tone: 'ok', text: t('styleLearn.appliedToast') });
+    } catch (error) {
+      showNotice({ tone: 'error', text: errorMessage(error) });
+    }
+  };
   const personalCorrections = item?.personalTermCorrections ?? [];
   const personalCorrectionCount = Math.max(
     item?.personalTermCorrectionCount ?? 0,
@@ -790,12 +869,97 @@ export function History({
                   </p>
                 </div>
                 <div style={{ padding: 14, border: '0.5px solid var(--ol-blue)', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-blue-soft)' }}>
-                  <Pill size="sm" tone="blue" style={{ marginBottom: 10 }}>{stylePackLabel(item, MODE_LABEL)}</Pill>
-                  <p style={{ margin: 0, fontSize: 13, lineHeight: 1.7, color: 'var(--ol-ink)', whiteSpace: 'pre-line' }}>
-                    {item.finalText}
-                  </p>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+                    <Pill size="sm" tone="blue">{stylePackLabel(item, MODE_LABEL)}</Pill>
+                    {!editingOutput && (
+                      <Btn size="sm" variant="ghost" onClick={onStartEditOutput}>
+                        {t('styleLearn.editBtn')}
+                      </Btn>
+                    )}
+                  </div>
+                  {editingOutput ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <textarea
+                        value={editDraft}
+                        onChange={e => setEditDraft(e.target.value)}
+                        rows={4}
+                        style={{
+                          width: '100%',
+                          resize: 'vertical',
+                          borderRadius: 'var(--ol-r-sm)',
+                          border: '0.5px solid var(--ol-blue)',
+                          background: 'var(--ol-surface)',
+                          color: 'var(--ol-ink)',
+                          padding: '8px 10px',
+                          fontFamily: 'inherit',
+                          fontSize: 13,
+                          lineHeight: 1.65,
+                        }}
+                      />
+                      <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                        <Btn size="sm" variant="ghost" onClick={() => setEditingOutput(false)} disabled={busyAction === 'saveEdit'}>
+                          {t('styleLearn.cancelEditBtn')}
+                        </Btn>
+                        <Btn size="sm" variant="blue" onClick={() => void onSaveEditOutput()} disabled={busyAction === 'saveEdit' || !editDraft.trim()}>
+                          {busyAction === 'saveEdit' ? t('common.loading') : t('styleLearn.saveEditBtn')}
+                        </Btn>
+                      </div>
+                    </div>
+                  ) : (
+                    <p style={{ margin: 0, fontSize: 13, lineHeight: 1.7, color: 'var(--ol-ink)', whiteSpace: 'pre-line' }}>
+                      {item.finalText}
+                    </p>
+                  )}
                 </div>
               </div>
+              {editCandidates.length > 0 && (
+                <div style={{ marginTop: 12, padding: '12px 14px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', border: '0.5px solid var(--ol-line)' }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ol-ink)' }}>
+                    {t('styleLearn.learnedTitle')}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginTop: 2, marginBottom: 10 }}>
+                    {t('styleLearn.learnedDesc')}
+                  </div>
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {editCandidates.map((cand, idx) => (
+                      <div
+                        key={`${cand.kind}-${cand.summary}-${idx}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '8px 10px',
+                          borderRadius: 'var(--ol-r-md)',
+                          background: 'var(--ol-surface)',
+                        }}
+                      >
+                        <Pill size="sm" tone={cand.kind === 'replacement' ? 'dark' : cand.kind === 'blockedExpression' ? 'outline' : 'blue'}>
+                          {cand.kind === 'replacement'
+                            ? t('styleLearn.kindReplacement')
+                            : cand.kind === 'blockedExpression'
+                              ? t('styleLearn.kindBlocked')
+                              : cand.scopeApp
+                                ? t('styleLearn.kindScopedHabit', { app: cand.scopeApp })
+                                : t('styleLearn.kindGlobalHabit')}
+                        </Pill>
+                        <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: 'var(--ol-ink)', overflowWrap: 'anywhere' }}>
+                          {cand.summary}
+                        </span>
+                        <Btn size="sm" variant="blue" onClick={() => void onApplyEditCandidate(cand)}>
+                          {cand.kind === 'replacement'
+                            ? t('styleLearn.applyReplacement')
+                            : cand.kind === 'blockedExpression'
+                              ? t('styleLearn.applyBlocked')
+                              : t('styleLearn.applyHabit')}
+                        </Btn>
+                        <Btn size="sm" variant="ghost" onClick={() => setEditCandidates(prev => prev.filter(c => c !== cand))}>
+                          {t('styleLearn.cancelEditBtn')}
+                        </Btn>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
                 <Btn icon="refresh" variant="ghost" size="sm" onClick={() => void onRepolish('originalStylePack')} disabled={!item.stylePack?.id || busyAction === 'repolishOriginal'}>
                   {busyAction === 'repolishOriginal' ? t('common.loading') : t('history.repolishOriginal')}
@@ -917,6 +1081,11 @@ export function History({
                 <span>{t('history.chars', { count: item.finalText.length })}</span>
                 {item.dictionaryEntryCount != null && item.dictionaryEntryCount > 0 && (
                   <span>{t('history.vocabHits', { count: item.dictionaryEntryCount })}</span>
+                )}
+                {(item.contextEvidence?.appliedStyleMemoryCount ?? 0) > 0 && (
+                  <span style={{ color: 'var(--ol-accent-text)', fontWeight: 500 }}>
+                    {t('styleLearn.historyStyleMemoryHits', { count: item.contextEvidence?.appliedStyleMemoryCount })}
+                  </span>
                 )}
                 <span>{
                   item.insertStatus === 'inserted'

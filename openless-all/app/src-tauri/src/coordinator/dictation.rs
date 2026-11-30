@@ -2519,10 +2519,13 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         Vec::new()
     };
 
+    let mut applied_style_memory_count = 0usize;
     if should_use_style_memory(translation_active, mode) {
         match inner.style_memory.get() {
             Ok(profile) => {
                 if profile.enabled {
+                    let count =
+                        active_style_memory_entry_count(&profile, front_app.as_deref(), &pack);
                     let updated_prompt = append_style_memory_to_style_prompt(
                         &style_system_prompt,
                         &profile,
@@ -2531,9 +2534,11 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                     );
                     if updated_prompt.len() != style_system_prompt.len() {
                         style_system_prompt = updated_prompt;
+                        applied_style_memory_count = count;
                         log::info!(
-                            "[style-memory] attached confirmed preference summary active_pack={} prompt_chars={}",
+                            "[style-memory] attached confirmed preference summary active_pack={} count={} prompt_chars={}",
                             pack.id,
+                            applied_style_memory_count,
                             style_system_prompt.chars().count()
                         );
                     }
@@ -2837,14 +2842,16 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         used_personal_terms: personal_term_correction_count > 0,
         used_style_pack: mode != PolishMode::Raw || raw_uses_llm,
         used_scene_recognition: scene_recognition_route.is_some(),
-        used_style_memory: false,
+        used_style_memory: applied_style_memory_count > 0,
     };
-    let context_evidence = build_context_evidence(
+    let mut context_evidence = build_context_evidence(
         history_context_count,
         polish_context_window_minutes,
         total_hits,
         personal_term_correction_count,
     );
+    context_evidence.applied_style_memory_count =
+        applied_style_memory_count.min(u32::MAX as usize) as u32;
     let session = DictationSession {
         id: history_session_id.clone(),
         created_at: history_created_at.clone(),

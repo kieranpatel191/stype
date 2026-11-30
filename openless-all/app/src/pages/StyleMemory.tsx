@@ -52,6 +52,10 @@ export function StyleMemory({ onNavigate }: StyleMemoryProps) {
   const [busy, setBusy] = useState(false);
   const [organizing, setOrganizing] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
+  const [selectedScope, setSelectedScope] = useState<string>('');
+  const [customScopeApp, setCustomScopeApp] = useState('');
+  const [quickHabitText, setQuickHabitText] = useState('');
+  const [quickBlockedText, setQuickBlockedText] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -332,6 +336,142 @@ export function StyleMemory({ onNavigate }: StyleMemoryProps) {
           </div>
         </Card>
       )}
+
+      {/* ── 按应用场景与禁用词直添栏（离线免调 LLM） ── */}
+      <Card>
+        <SectionTitle
+          title={t('styleLearn.quickScopeTitle')}
+          desc={t('styleLearn.quickScopeDesc')}
+        />
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+          {[
+            { id: '', label: t('styleLearn.scopeGlobalChip') },
+            { id: '微信', label: t('styleLearn.appPresets.wechat') },
+            { id: '飞书', label: t('styleLearn.appPresets.feishu') },
+            { id: 'Cursor', label: t('styleLearn.appPresets.cursor') },
+            { id: 'VS Code', label: t('styleLearn.appPresets.vscode') },
+            { id: 'Mail', label: t('styleLearn.appPresets.mail') },
+            { id: 'Notion', label: t('styleLearn.appPresets.notion') },
+            { id: 'Terminal', label: t('styleLearn.appPresets.terminal') },
+          ].map(preset => {
+            const active = selectedScope === preset.id && !customScopeApp.trim();
+            return (
+              <button
+                key={preset.id || 'global'}
+                type="button"
+                onClick={() => {
+                  setSelectedScope(preset.id);
+                  setCustomScopeApp('');
+                }}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: active ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
+                  background: active ? 'var(--ol-blue-soft)' : 'var(--ol-surface-2)',
+                  color: active ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
+                  fontFamily: 'inherit',
+                  fontSize: 11.5,
+                  fontWeight: active ? 600 : 500,
+                  cursor: 'pointer',
+                }}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+          <input
+            type="text"
+            value={customScopeApp}
+            onChange={e => setCustomScopeApp(e.target.value)}
+            placeholder={t('styleLearn.scopeCustomPlaceholder')}
+            style={{
+              width: 120,
+              padding: '4px 9px',
+              borderRadius: 999,
+              border: '0.5px solid var(--ol-line-strong)',
+              background: 'var(--ol-surface-2)',
+              color: 'var(--ol-ink)',
+              fontFamily: 'inherit',
+              fontSize: 11.5,
+            }}
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+          <input
+            type="text"
+            value={quickHabitText}
+            onChange={e => setQuickHabitText(e.target.value)}
+            placeholder={t('styleLearn.habitQuickPlaceholder', {
+              scope: customScopeApp.trim() || selectedScope || t('styleLearn.scopeGlobalChip'),
+            })}
+            disabled={disabled}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              padding: '8px 11px',
+              borderRadius: 'var(--ol-r-md)',
+              border: '0.5px solid var(--ol-line-strong)',
+              background: 'var(--ol-surface-2)',
+              color: 'var(--ol-ink)',
+              fontFamily: 'inherit',
+              fontSize: 12.5,
+            }}
+          />
+          <Btn
+            variant="blue"
+            size="sm"
+            disabled={disabled || !quickHabitText.trim()}
+            onClick={() => {
+              void (async () => {
+                const targetScope = customScopeApp.trim() || selectedScope || null;
+                if (await addHabit(quickHabitText, targetScope)) {
+                  setQuickHabitText('');
+                  setNotice({ tone: 'ok', text: t('styleMemory.writtenHabit') });
+                }
+              })();
+            }}
+          >
+            {t('styleLearn.addScopedHabitBtn')}
+          </Btn>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            type="text"
+            value={quickBlockedText}
+            onChange={e => setQuickBlockedText(e.target.value)}
+            placeholder={t('styleLearn.blockedQuickPlaceholder')}
+            disabled={disabled}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              padding: '8px 11px',
+              borderRadius: 'var(--ol-r-md)',
+              border: '0.5px solid var(--ol-line-strong)',
+              background: 'var(--ol-surface-2)',
+              color: 'var(--ol-ink)',
+              fontFamily: 'inherit',
+              fontSize: 12.5,
+            }}
+          />
+          <Btn
+            variant="ghost"
+            size="sm"
+            disabled={disabled || !quickBlockedText.trim()}
+            onClick={() => {
+              void (async () => {
+                if (await addBlocked(quickBlockedText)) {
+                  setQuickBlockedText('');
+                  setNotice({ tone: 'ok', text: t('styleMemory.writtenBlocked') });
+                }
+              })();
+            }}
+          >
+            {t('styleLearn.addBlockedQuickBtn')}
+          </Btn>
+        </div>
+      </Card>
 
       {/* ── 已确认的习惯(条目即生效,删除即失效) ── */}
       <Card>

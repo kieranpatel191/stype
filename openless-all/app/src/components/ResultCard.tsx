@@ -188,6 +188,7 @@ function contextChips(context: ContextUsageSnapshot | null | undefined, t: Retur
   if (!context) return [];
   return [
     context.usedPersonalTerms ? t('resultCard.sourcePersonalTerms') : '',
+    context.usedStyleMemory ? t('styleLearn.sourceStyleMemory') : '',
     context.usedSceneRecognition ? t('resultCard.sourceSceneRecognition') : '',
     context.usedStylePack ? t('resultCard.sourceStylePack') : '',
     context.usedAppContext ? t('resultCard.sourceApp') : '',
@@ -222,6 +223,9 @@ function contextEvidenceText(evidence: ContextEvidenceSnapshot | null | undefine
     evidence.historyTurnCount > 0 ? t('resultCard.evidenceHistory', { count: evidence.historyTurnCount, minutes: evidence.historyWindowMinutes }) : '',
     evidence.matchedTermCount > 0 ? t('resultCard.evidenceTerms', { count: evidence.matchedTermCount }) : '',
     evidence.appliedCorrectionCount > 0 ? t('resultCard.evidenceCorrections', { count: evidence.appliedCorrectionCount }) : '',
+    (evidence.appliedStyleMemoryCount ?? 0) > 0
+      ? t('styleLearn.evidenceStyleMemory', { count: evidence.appliedStyleMemoryCount })
+      : '',
   ].filter(Boolean).join(' · ');
 }
 

@@ -3774,6 +3774,36 @@ pub struct SpeedDoctorReport {
     pub remedies: Vec<SpeedRemedyAction>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StyleEditLearningKind {
+    Replacement,
+    BlockedExpression,
+    ScopedAppHabit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleEditLearningCandidate {
+    pub kind: StyleEditLearningKind,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrong: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_app: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHistoryFinalTextResult {
+    pub session: DictationSession,
+    pub candidates: Vec<StyleEditLearningCandidate>,
+}
+
 /// Snapshot of credentials read from vault — only what the UI needs to know
 /// (whether keys are set; never the values themselves).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

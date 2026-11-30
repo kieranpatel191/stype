@@ -1060,6 +1060,20 @@ impl HistoryStore {
         self.write_locked(&Vec::<DictationSession>::new())
     }
 
+    pub fn update_final_text(&self, id: &str, new_final_text: &str) -> Result<(DictationSession, String)> {
+        let _guard = self.lock.lock();
+        let mut sessions = self.read_locked()?;
+        let idx = sessions
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| anyhow::anyhow!("未找到对应的历史记录"))?;
+        let previous = sessions[idx].final_text.clone();
+        sessions[idx].final_text = new_final_text.to_string();
+        let updated = sessions[idx].clone();
+        self.write_locked(&sessions)?;
+        Ok((updated, previous))
+    }
+
     fn read_locked(&self) -> Result<Vec<DictationSession>> {
         read_or_default::<Vec<DictationSession>>(&self.path)
     }
