@@ -2492,6 +2492,7 @@ fn remove_style_pack_assets(asset_root: &Path, pack: &StylePack) {
 pub struct DictionaryStore {
     path: PathBuf,
     lock: Mutex<()>,
+    cache: Mutex<Option<Vec<DictionaryEntry>>>,
 }
 
 impl DictionaryStore {
@@ -2501,6 +2502,7 @@ impl DictionaryStore {
         Ok(Self {
             path: dir.join(VOCAB_FILE),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         })
     }
 
@@ -2603,12 +2605,19 @@ impl DictionaryStore {
     }
 
     fn read_locked(&self) -> Result<Vec<DictionaryEntry>> {
-        read_or_default::<Vec<DictionaryEntry>>(&self.path)
+        if let Some(cached) = self.cache.lock().as_ref().cloned() {
+            return Ok(cached);
+        }
+        let entries = read_or_default::<Vec<DictionaryEntry>>(&self.path)?;
+        *self.cache.lock() = Some(entries.clone());
+        Ok(entries)
     }
 
     fn write_locked(&self, entries: &[DictionaryEntry]) -> Result<()> {
         let json = serde_json::to_vec_pretty(entries).context("encode vocab failed")?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        *self.cache.lock() = Some(entries.to_vec());
+        Ok(())
     }
 }
 
@@ -2660,6 +2669,7 @@ pub fn save_vocab_presets(store: &VocabPresetStore) -> Result<()> {
 pub struct CorrectionRuleStore {
     path: PathBuf,
     lock: Mutex<()>,
+    cache: Mutex<Option<Vec<CorrectionRule>>>,
 }
 
 impl CorrectionRuleStore {
@@ -2669,6 +2679,7 @@ impl CorrectionRuleStore {
         Ok(Self {
             path: dir.join(CORRECTION_RULES_FILE),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         })
     }
 
@@ -2724,12 +2735,19 @@ impl CorrectionRuleStore {
     }
 
     fn read_locked(&self) -> Result<Vec<CorrectionRule>> {
-        read_or_default::<Vec<CorrectionRule>>(&self.path)
+        if let Some(cached) = self.cache.lock().as_ref().cloned() {
+            return Ok(cached);
+        }
+        let rules = read_or_default::<Vec<CorrectionRule>>(&self.path)?;
+        *self.cache.lock() = Some(rules.clone());
+        Ok(rules)
     }
 
     fn write_locked(&self, rules: &[CorrectionRule]) -> Result<()> {
         let json = serde_json::to_vec_pretty(rules).context("encode correction rules failed")?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        *self.cache.lock() = Some(rules.to_vec());
+        Ok(())
     }
 }
 
@@ -2760,6 +2778,7 @@ fn validate_correction_rule_syntax(pattern: &str, replacement: &str) -> Result<(
 pub struct SnippetStore {
     path: PathBuf,
     lock: Mutex<()>,
+    cache: Mutex<Option<Vec<Snippet>>>,
 }
 
 impl SnippetStore {
@@ -2769,6 +2788,7 @@ impl SnippetStore {
         Ok(Self {
             path: dir.join(SNIPPETS_FILE),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         })
     }
 
@@ -2906,17 +2926,24 @@ impl SnippetStore {
     }
 
     fn read_locked(&self) -> Result<Vec<Snippet>> {
+        if let Some(cached) = self.cache.lock().as_ref().cloned() {
+            return Ok(cached);
+        }
         if !self.path.exists() {
             let snippets = default_programming_snippets();
             self.write_locked(&snippets)?;
             return Ok(snippets);
         }
-        read_or_default::<Vec<Snippet>>(&self.path)
+        let snippets = read_or_default::<Vec<Snippet>>(&self.path)?;
+        *self.cache.lock() = Some(snippets.clone());
+        Ok(snippets)
     }
 
     fn write_locked(&self, snippets: &[Snippet]) -> Result<()> {
         let json = serde_json::to_vec_pretty(snippets).context("encode snippets failed")?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        *self.cache.lock() = Some(snippets.to_vec());
+        Ok(())
     }
 }
 
@@ -3062,6 +3089,7 @@ fn snippet_requires_confirmation(snippet: &Snippet, trigger_phrase: &str) -> boo
 pub struct StyleMemoryStore {
     path: PathBuf,
     lock: Mutex<()>,
+    cache: Mutex<Option<StyleMemoryProfile>>,
 }
 
 impl StyleMemoryStore {
@@ -3071,6 +3099,7 @@ impl StyleMemoryStore {
         Ok(Self {
             path: dir.join(STYLE_MEMORY_FILE),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         })
     }
 
@@ -3098,12 +3127,20 @@ impl StyleMemoryStore {
     }
 
     fn read_locked(&self) -> Result<StyleMemoryProfile> {
-        read_or_default::<StyleMemoryProfile>(&self.path).map(normalize_style_memory_profile)
+        if let Some(cached) = self.cache.lock().as_ref().cloned() {
+            return Ok(cached);
+        }
+        let profile =
+            read_or_default::<StyleMemoryProfile>(&self.path).map(normalize_style_memory_profile)?;
+        *self.cache.lock() = Some(profile.clone());
+        Ok(profile)
     }
 
     fn write_locked(&self, profile: &StyleMemoryProfile) -> Result<()> {
         let json = serde_json::to_vec_pretty(profile).context("encode style memory failed")?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        *self.cache.lock() = Some(profile.clone());
+        Ok(())
     }
 }
 
@@ -3228,6 +3265,12 @@ pub struct CredentialsVault;
 impl CredentialsVault {
     /// 系统凭据库 service name；macOS 下对应 Keychain service。
     pub const SERVICE_NAME: &'static str = "com.openless.app";
+
+    /// 进程启动后后台预热系统凭据库缓存，使首次按键听写直接命中内存态（0ms Keychain IPC）。
+    pub fn warm_cache() {
+        let _guard = credentials_lock().lock();
+        let _ = load_credentials();
+    }
 
     pub fn get(account: CredentialAccount) -> Result<Option<String>> {
         let _guard = credentials_lock().lock();
@@ -4084,6 +4127,7 @@ mod tests {
         let store = super::SnippetStore {
             path: tmp.join("snippets.json"),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         };
         store
             .create(
@@ -4132,6 +4176,7 @@ mod tests {
         let store = super::SnippetStore {
             path: snippets_path.clone(),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         };
 
         let snippets = store.list().expect("seed snippets");
@@ -4174,6 +4219,7 @@ mod tests {
         let store = super::SnippetStore {
             path: tmp.join("snippets.json"),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         };
         let disabled = store
             .create(
@@ -4219,6 +4265,7 @@ mod tests {
         let store = super::StyleMemoryStore {
             path: tmp.join("style-memory.json"),
             lock: Mutex::new(()),
+            cache: Mutex::new(None),
         };
 
         let empty = store.get().expect("default profile");
@@ -4320,6 +4367,46 @@ mod tests {
 
         assert!((duration_ms_to_seconds(1234) - 1.234).abs() < 1e-9);
         assert!((totals.asr_seconds - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hot_path_stores_serve_from_memory_cache_and_write_through() {
+        let tmp: PathBuf =
+            std::env::temp_dir().join(format!("openless-hot-cache-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).expect("create hot cache test dir");
+
+        let dict = super::DictionaryStore {
+            path: tmp.join("dictionary.json"),
+            lock: Mutex::new(()),
+            cache: Mutex::new(None),
+        };
+        let added = dict
+            .add(
+                "Stype".into(),
+                None,
+                vec![],
+                vec!["s type".into()],
+                vec![],
+                crate::types::TermPriority::Normal,
+            )
+            .expect("add dict entry");
+        assert_eq!(dict.list().expect("cached list").len(), 1);
+        assert_eq!(dict.record_hits("Stype rocks with stype").expect("hits"), 2);
+        assert_eq!(dict.list().expect("updated hits")[0].hits, 2);
+        dict.remove(&added.id).expect("remove dict entry");
+        assert!(dict.list().expect("empty after remove").is_empty());
+
+        let rules = super::CorrectionRuleStore {
+            path: tmp.join("correction-rules.json"),
+            lock: Mutex::new(()),
+            cache: Mutex::new(None),
+        };
+        let rule = rules.add("几粒".into(), "几例".into()).expect("add rule");
+        assert_eq!(rules.list().expect("cached rules").len(), 1);
+        rules.set_enabled(&rule.id, false).expect("disable rule");
+        assert!(!rules.list().expect("disabled rule")[0].enabled);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     fn history_session(id: &str) -> DictationSession {

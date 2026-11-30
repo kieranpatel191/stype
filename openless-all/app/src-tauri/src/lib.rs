@@ -27,6 +27,7 @@ mod correction;
 mod global_hotkey_runtime;
 mod hotkey;
 mod insertion;
+mod live_clipboard;
 mod llm_gemini;
 #[cfg(target_os = "macos")]
 mod mac_side_combo_hotkey;
@@ -140,6 +141,11 @@ pub fn run() {
         .setup(move |app| {
             init_file_logger();
             log::info!("=== Stype 启动 ===");
+            let _ = std::thread::Builder::new()
+                .name("stype-vault-warmup".into())
+                .spawn(|| {
+                    persistence::CredentialsVault::warm_cache();
+                });
 
             // Capsule 启动时定位到屏幕底部居中并隐藏；coordinator 按需显示。
             // 与 Swift `CapsuleWindowController.repositionToBottomCenter` 同语义。

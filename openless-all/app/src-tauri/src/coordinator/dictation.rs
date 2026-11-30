@@ -1215,6 +1215,12 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
     }
     // 翻译模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
     reset_translation_modifier_for_new_session(inner);
+    inner
+        .active_live_clipboard_attached
+        .store(false, Ordering::SeqCst);
+    if inner.prefs.get().live_clipboard_context_enabled {
+        inner.live_clipboard.lock().begin_session(current_session_id);
+    }
 
     #[cfg(any(debug_assertions, test))]
     if hotkey_injection_dry_run_enabled() {
@@ -1664,6 +1670,13 @@ pub(super) fn abort_recording_with_error(inner: &Arc<Inner>, message: String) {
     };
 
     discard_startup_resources_for_session(inner, abort.session_id);
+    inner
+        .active_live_clipboard_attached
+        .store(false, Ordering::SeqCst);
+    inner
+        .live_clipboard
+        .lock()
+        .clear_if_session(abort.session_id);
     restore_prepared_windows_ime_session(inner, abort.session_id);
     {
         let mut state = inner.state.lock();
@@ -1706,22 +1719,72 @@ pub(super) async fn finish_starting_session(inner: &Arc<Inner>, session_id: Sess
                 "[coord] stale recorder/ASR startup continuation from session {session_id} — ignoring"
             );
             discard_startup_resources_for_session(inner, session_id);
+            inner.live_clipboard.lock().clear_if_session(session_id);
             restore_prepared_windows_ime_session(inner, session_id);
         }
         BeginOutcome::CancelRaced => {
             log::info!("[coord] cancel raced during recorder/ASR startup — aborting begin");
             discard_startup_resources_for_session(inner, session_id);
+            inner
+                .active_live_clipboard_attached
+                .store(false, Ordering::SeqCst);
+            inner.live_clipboard.lock().clear_if_session(session_id);
             restore_prepared_windows_ime_session(inner, session_id);
             set_phase_idle_if_session_matches(inner, session_id);
         }
         BeginOutcome::Started | BeginOutcome::PendingStop => {
             log::info!("[coord] session started");
+            if matches!(outcome, BeginOutcome::Started)
+                && inner.prefs.get().live_clipboard_context_enabled
+            {
+                spawn_live_clipboard_watcher(inner, session_id);
+            }
             if matches!(outcome, BeginOutcome::PendingStop) {
                 log::info!("[coord] applying pending_stop edge → end_session immediately");
                 let _ = end_session(inner).await;
             }
         }
     }
+}
+
+fn spawn_live_clipboard_watcher(inner: &Arc<Inner>, session_id: SessionId) {
+    let inner_clone = Arc::clone(inner);
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(450));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let (still_listening, elapsed_ms) = {
+                let st = inner_clone.state.lock();
+                (
+                    st.session_id == session_id && st.phase == SessionPhase::Listening,
+                    st.started_at.elapsed().as_millis() as u64,
+                )
+            };
+            if !still_listening {
+                break;
+            }
+            let newly_captured = inner_clone.live_clipboard.lock().poll_once(session_id);
+            if newly_captured {
+                inner_clone
+                    .active_live_clipboard_attached
+                    .store(true, Ordering::SeqCst);
+                log::info!(
+                    "[live-clipboard] user copied reference during session {session_id}; anchoring context"
+                );
+                emit_session_capsule(
+                    &inner_clone,
+                    session_id,
+                    CapsuleState::Recording,
+                    0.0,
+                    elapsed_ms,
+                    None,
+                    None,
+                );
+            }
+        }
+    });
 }
 
 pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
@@ -1735,6 +1798,21 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         };
         session_id
     };
+    let captured_live_clipboard = if inner.prefs.get().live_clipboard_context_enabled {
+        inner
+            .live_clipboard
+            .lock()
+            .take_for_session(current_session_id)
+    } else {
+        inner
+            .live_clipboard
+            .lock()
+            .clear_if_session(current_session_id);
+        None
+    };
+    inner
+        .active_live_clipboard_attached
+        .store(false, Ordering::SeqCst);
     let processing_started_at = std::time::Instant::now();
     let mut latency = DictationLatency::default();
     let (session_cancel_token, captured_focus_target, captured_front_app) = {
@@ -2677,6 +2755,22 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     }
 
+    let mut used_clipboard_context = false;
+    if !translation_active && (mode != PolishMode::Raw || raw_uses_llm) {
+        if let Some(clip_ref) = captured_live_clipboard.as_deref() {
+            style_system_prompt =
+                crate::live_clipboard::append_live_clipboard_reference_to_style_prompt(
+                    &style_system_prompt,
+                    clip_ref,
+                );
+            used_clipboard_context = true;
+            log::info!(
+                "[live-clipboard] attached copied reference to polish prompt (chars={})",
+                clip_ref.chars().count()
+            );
+        }
+    }
+
     let scene_route_applied = scene_recognition_route
         .as_ref()
         .map(|route| route.applied)
@@ -2701,15 +2795,16 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         stream_guard.reason
     );
 
-    let fast_short_bypass = should_fast_bypass_short_utterance(
-        prefs.short_utterance_bypass,
-        prefs.short_utterance_max_chars,
-        translation_active,
-        mode,
-        expert_pack,
-        &pack,
-        &raw.text,
-    );
+    let fast_short_bypass = !used_clipboard_context
+        && should_fast_bypass_short_utterance(
+            prefs.short_utterance_bypass,
+            prefs.short_utterance_max_chars,
+            translation_active,
+            mode,
+            expert_pack,
+            &pack,
+            &raw.text,
+        );
 
     let (polished, polish_error, already_streamed, llm_first_token_ms) = if fast_short_bypass {
         log::info!(
@@ -2911,6 +3006,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let allow_non_tsf_insertion_fallback = prefs.allow_non_tsf_insertion_fallback;
     let paste_shortcut = prefs.paste_shortcut;
     // 流式路径下，字符已经通过 Unicode keystroke 落到光标处，跳过 inserter.insert。
+    if !already_streamed {
+        inner.live_clipboard.lock().note_self_clipboard_write(&polished);
+    }
     let status = if already_streamed {
         log::info!(
             "[coord] insertion skipped: {} chars already streamed via unicode_keystroke (polish_error={:?})",
@@ -2995,7 +3093,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let context_usage = ContextUsageSnapshot {
         used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
         used_selection: false,
-        used_clipboard: false,
+        used_clipboard: used_clipboard_context,
         used_history_context: history_context_count > 0,
         used_personal_terms: personal_term_correction_count > 0,
         used_style_pack: mode != PolishMode::Raw || raw_uses_llm,
@@ -3167,6 +3265,13 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
         return;
     };
 
+    inner
+        .active_live_clipboard_attached
+        .store(false, Ordering::SeqCst);
+    inner
+        .live_clipboard
+        .lock()
+        .clear_if_session(decision.session_id);
     stop_recorder_for_session(inner, decision.session_id);
     cancel_asr_for_session(inner, decision.session_id);
     restore_prepared_windows_ime_session(inner, decision.session_id);

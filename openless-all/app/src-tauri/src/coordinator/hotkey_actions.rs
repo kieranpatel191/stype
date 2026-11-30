@@ -266,6 +266,7 @@ pub(super) async fn rewrite_history_session_with_pack(
     let status = if focus_ready_for_paste {
         insert_reusable_text(inner, &final_text)?
     } else if prefs.allow_non_tsf_insertion_fallback {
+        inner.live_clipboard.lock().note_self_clipboard_write(&final_text);
         inner.inserter.copy_fallback(&final_text)
     } else {
         InsertStatus::Failed
@@ -695,6 +696,7 @@ pub(super) fn insert_reusable_text(inner: &Arc<Inner>, text: &str) -> Result<Ins
         return Err("没有可插入的文本".into());
     }
     let prefs = inner.prefs.get();
+    inner.live_clipboard.lock().note_self_clipboard_write(text);
     Ok(inner.inserter.insert(
         text,
         prefs.restore_clipboard_after_paste,
@@ -738,6 +740,7 @@ pub(super) fn confirm_pending_snippet(inner: &Arc<Inner>, id: &str) -> Result<In
 
     let focus_ready_for_paste = restore_focus_target_if_possible(pending.focus_target);
     let prefs = inner.prefs.get();
+    inner.live_clipboard.lock().note_self_clipboard_write(&body);
     let status = if focus_ready_for_paste {
         inner.inserter.insert(
             &body,
