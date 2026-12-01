@@ -20,6 +20,7 @@ parking_lot = "0.12"
 rdev = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+stype-domain = { path = "../crates/stype-domain" }
 thiserror = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 

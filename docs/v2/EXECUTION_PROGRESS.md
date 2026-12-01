@@ -2,9 +2,9 @@
 
 > **用途说明**：本文件是防上下文溢出（Anti-Context-Loss）的**唯一持久化进度真相源**。每完成一个工程切片，必须同步更新本表并随代码一同 Commit。若发生会话切换或 `/compact`，直接从第一个 `IN_PROGRESS` 或 `PENDING` 切片继续推进。
 
-- **当前总体阶段**：`Phase S1 准备启动（文档与安全基线封板）`
+- **当前总体阶段**：`Phase S2 进行中（Phase S1 微内核与 SQLite WAL 双擎已落地）`
 - **基线回滚锚点**：Git Tag `v1.4.0-phase4-milestone`（外部全量保险箱：`~/.local/share/appops/backups/stype-milestone-v1.4.0-phase4/`）
-- **最近验证指标**：Rust 单测 `540 passed` · `backend-tests` `67 passed` · 编译警告 `0` · 前端 `tsc && vite build` `PASS`
+- **最近验证指标**：Workspace 全量单测（`openless` + `stype-domain` + `stype-storage`）`PASS` · `backend-tests` `PASS` · 编译警告 `0`
 
 ---
 
@@ -12,10 +12,10 @@
 
 | 切片 ID | 所属阶段 | 原子交付目标（均须保持全App可编译可运行） | 状态 | 提交 Hash / 验证记录 |
 |---|---|---|---|---|
-| **S0.1** | **Phase S0：蓝图与防断档体系** | 建立 `docs/v2/{README,PRD_V2,HLD_V2,MIGRATION_AND_SAFETY_PLAYBOOK,EXECUTION_PROGRESS}.md` 并挂入总导航与静态门禁 | `DONE` | 见本提交 · 门禁全绿 |
-| **S1.1** | **Phase S1：微内核与 SQLite 底座** | 在 `src-tauri/` 搭建 Cargo Workspace（兼容 `backend-tests`），落地 `crates/stype-domain`（Trace / 真值锁 / 口语微指令 / 隐私气隙领域契约） | `NEXT` | 待执行 |
-| **S1.2** | **Phase S1：微内核与 SQLite 底座** | 落地 `crates/stype-storage`（`rusqlite` bundled WAL + FTS5 全文搜索 + `history/dictionary` 首次幂等导入与双写同步 + `session_traces` & `audio_recordings` 表）并接入 `persistence.rs` | `PENDING` | 待执行 |
-| **S2.1** | **Phase S2：零吞字声学与黑匣子** | 落地 `crates/stype-audio`（无锁 `PreRollRingBuffer` + 15s 隐私合规温热租约控制器 + 24h 本地 WAV 录音黑匣子落盘与轮转清理）并接入 `recorder.rs` / `dictation.rs` | `PENDING` | 待执行 |
+| **S0.1** | **Phase S0：蓝图与防断档体系** | 建立 `docs/v2/{README,PRD_V2,HLD_V2,MIGRATION_AND_SAFETY_PLAYBOOK,EXECUTION_PROGRESS}.md` 并挂入总导航与静态门禁 | `DONE` | `aa44bf0` · 门禁全绿 |
+| **S1.1** | **Phase S1：微内核与 SQLite 底座** | 在 `src-tauri/` 搭建 Cargo Workspace（兼容 `backend-tests`），落地 `crates/stype-domain`（Trace / 真值锁 / 口语微指令 / 隐私气隙领域契约）并扩展 `UserPreferences` | `DONE` | 本提交 · 0 Warning |
+| **S1.2** | **Phase S1：微内核与 SQLite 底座** | 落地 `crates/stype-storage`（`rusqlite` bundled WAL + FTS5 全文搜索 + `history/dictionary` 首次幂等导入与双写同步 + `session_traces` & `audio_vault` 表）并接入 `persistence.rs` 与查询 IPC | `DONE` | 本提交 · 0 Warning |
+| **S2.1** | **Phase S2：零吞字声学与黑匣子** | 落地 `crates/stype-audio`（无锁 `PreRollRingBuffer` + 15s 隐私合规温热租约控制器 + 24h 本地 WAV 录音黑匣子落盘与轮转清理）并接入 `recorder.rs` / `dictation.rs` | `IN_PROGRESS` | 执行中 |
 | **S2.2** | **Phase S2：零吞字声学与黑匣子** | 打通历史记录原音试听与**一键重转写 IPC（`retranscribe_history_entry`）** + 全链路可解释 **`SessionTraceDag`** 采集查询 | `PENDING` | 待执行 |
 | **S3.1** | **Phase S3：音素词库与真值锁** | 落地 `crates/stype-intent`：**口语顺嘴微指令引擎**（60+ 汉字拆字纠偏如“女字旁的她/弓长张” + 大小写/驼峰纠偏 + 话尾“翻译成XX/列成要点”指令剥离）+ **Semantic Truth Lock™**（数值/否定词/专名审计与词级 X-Ray Diff） | `PENDING` | 待执行 |
 | **S3.2** | **Phase S3：音素词库与真值锁** | 落地 `crates/stype-lexicon`：**拼音音素 + 英文谐音自动机**、**搜狗 `.scel` / Rime `.dict.yaml` / CSV 批量词库解析器**与**前台 IDE/Git 工作区代码符号动态雷达**，接入主听写热路径 | `PENDING` | 待执行 |

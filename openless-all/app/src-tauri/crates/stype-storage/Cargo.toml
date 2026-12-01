@@ -1,0 +1,15 @@
+[package]
+name = "stype-storage"
+version = "2.0.0-alpha.1"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+stype-domain = { path = "../stype-domain" }

@@ -6,6 +6,10 @@ authors = ["OpenLess"]
 edition = "2021"
 rust-version = "1.77"
 
+[workspace]
+members = ["crates/*"]
+exclude = ["backend-tests"]
+
 [lib]
 name = "openless_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -26,6 +30,8 @@ tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+stype-domain = { path = "crates/stype-domain" }
+stype-storage = { path = "crates/stype-storage" }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"

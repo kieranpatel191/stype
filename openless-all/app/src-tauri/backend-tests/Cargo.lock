@@ -1101,6 +1101,7 @@ dependencies = [
  "rdev",
  "serde",
  "serde_json",
+ "stype-domain",
  "thiserror 1.0.69",
  "uuid",
  "windows 0.58.0",
@@ -1387,6 +1388,14 @@ name = "smallvec"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+
+[[package]]
+name = "stype-domain"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "syn"

@@ -8,6 +8,30 @@ pub fn list_history(coord: CoordinatorState<'_>) -> Result<Vec<DictationSession>
 }
 
 #[tauri::command]
+pub fn search_history_entries(
+    coord: CoordinatorState<'_>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<DictationSession>, String> {
+    coord
+        .history()
+        .search(&query, limit.unwrap_or(200))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_session_trace(
+    session_id: String,
+) -> Result<Option<stype_domain::SessionTraceDag>, String> {
+    crate::persistence::load_session_trace(&session_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_v2_storage_health() -> Option<stype_storage::StorageHealthStats> {
+    crate::persistence::get_v2_storage_health()
+}
+
+#[tauri::command]
 pub fn delete_history_entry(coord: CoordinatorState<'_>, id: String) -> Result<(), String> {
     coord.history().delete(&id).map_err(|e| e.to_string())
 }

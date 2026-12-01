@@ -51,6 +51,7 @@ const STYLE_MEMORY_FILE: &str = "style-memory.json";
 const USAGE_FILE: &str = "usage.json";
 const CORRECTION_NUM_TOKEN: &str = "{num}";
 const VOCAB_PRESETS_FILE: &str = "vocab-presets.json";
+const STYPE_V2_DB_FILE: &str = "stype_v2.db";
 
 /// 旧版 plaintext JSON 凭据路径。仅作为迁移来源；成功写入系统凭据库后会删除。
 const LEGACY_CREDS_DIR: &str = ".openless";
@@ -1126,7 +1127,47 @@ impl HistoryStore {
 
     fn write_locked(&self, sessions: &[DictationSession]) -> Result<()> {
         let json = serde_json::to_vec_pretty(sessions).context("encode history failed")?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        mirror_history_to_v2_db_if_default_path(&self.path, sessions);
+        Ok(())
+    }
+
+    /// Hybrid SQLite FTS5 + CJK substring search with automatic fallback when running
+    /// against an isolated test HistoryStore path.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<DictationSession>> {
+        let capped = limit.clamp(1, HISTORY_CAP);
+        let trimmed = query.trim();
+        if is_default_store_file(&self.path, HISTORY_FILE) {
+            if let Some(db) = global_stype_db() {
+                if let Ok(payloads) = db.search_history_payloads(trimmed, capped) {
+                    let mut out = Vec::with_capacity(payloads.len());
+                    for raw in payloads {
+                        if let Ok(item) = serde_json::from_str::<DictationSession>(&raw) {
+                            out.push(item);
+                        }
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+        let all = self.list()?;
+        if trimmed.is_empty() {
+            return Ok(all.into_iter().take(capped).collect());
+        }
+        let q_lower = trimmed.to_lowercase();
+        Ok(all
+            .into_iter()
+            .filter(|s| {
+                s.final_text.to_lowercase().contains(&q_lower)
+                    || s.raw_transcript.to_lowercase().contains(&q_lower)
+                    || s.app_name
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&q_lower)
+            })
+            .take(capped)
+            .collect())
     }
 }
 
@@ -2663,8 +2704,97 @@ impl DictionaryStore {
         let json = serde_json::to_vec_pretty(entries).context("encode vocab failed")?;
         atomic_write(&self.path, &json)?;
         *self.cache.lock() = Some(entries.to_vec());
+        mirror_lexicon_to_v2_db_if_default_path(&self.path, entries);
         Ok(())
     }
+}
+
+// ───────────────────────── Stype v2 SQLite Mirror Facade ─────────────────────────
+
+fn is_default_store_file(path: &Path, expected_file: &str) -> bool {
+    data_dir()
+        .map(|dir| dir.join(expected_file) == path)
+        .unwrap_or(false)
+}
+
+pub fn global_stype_db() -> Option<&'static stype_storage::StypeDatabase> {
+    static DB: OnceLock<Option<stype_storage::StypeDatabase>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let dir = data_dir().ok()?;
+        let db_path = dir.join(STYPE_V2_DB_FILE);
+        let db = match stype_storage::StypeDatabase::open_at(&db_path) {
+            Ok(db) => db,
+            Err(err) => {
+                log::warn!("failed to open stype_v2.db, falling back to JSON-only: {err}");
+                return None;
+            }
+        };
+        if let Ok(stats) = db.health_stats() {
+            if stats.history_count == 0 {
+                let hist_path = dir.join(HISTORY_FILE);
+                if let Ok(existing) = read_or_default::<Vec<serde_json::Value>>(&hist_path) {
+                    if !existing.is_empty() {
+                        let _ = db.sync_history_values(&existing);
+                    }
+                }
+            }
+            if stats.lexicon_count == 0 {
+                let vocab_path = dir.join(VOCAB_FILE);
+                if let Ok(existing) = read_or_default::<Vec<serde_json::Value>>(&vocab_path) {
+                    if !existing.is_empty() {
+                        let _ = db.sync_lexicon_values(&existing);
+                    }
+                }
+            }
+        }
+        Some(db)
+    })
+    .as_ref()
+}
+
+fn mirror_history_to_v2_db_if_default_path(path: &Path, sessions: &[DictationSession]) {
+    if !is_default_store_file(path, HISTORY_FILE) {
+        return;
+    }
+    if let Some(db) = global_stype_db() {
+        if let Ok(values) = sessions
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        {
+            if let Err(err) = db.sync_history_values(&values) {
+                log::warn!("failed to mirror history to stype_v2.db: {err}");
+            }
+        }
+    }
+}
+
+fn mirror_lexicon_to_v2_db_if_default_path(path: &Path, entries: &[DictionaryEntry]) {
+    if !is_default_store_file(path, VOCAB_FILE) {
+        return;
+    }
+    if let Some(db) = global_stype_db() {
+        if let Ok(values) = entries
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        {
+            if let Err(err) = db.sync_lexicon_values(&values) {
+                log::warn!("failed to mirror lexicon to stype_v2.db: {err}");
+            }
+        }
+    }
+}
+
+pub fn load_session_trace(session_id: &str) -> Result<Option<stype_domain::SessionTraceDag>> {
+    let Some(db) = global_stype_db() else {
+        return Ok(None);
+    };
+    db.get_session_trace(session_id)
+}
+
+pub fn get_v2_storage_health() -> Option<stype_storage::StorageHealthStats> {
+    global_stype_db().and_then(|db| db.health_stats().ok())
 }
 
 /// 统计 `needle` 在 `haystack` 中的非重叠出现次数。两侧调用前都应已转小写。

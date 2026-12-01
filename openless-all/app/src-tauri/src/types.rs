@@ -1,6 +1,7 @@
 //! Shared value types crossing the IPC boundary.
 
 use serde::{Deserialize, Serialize};
+pub use stype_domain::PrivacyAirGapConfig;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -2206,6 +2207,30 @@ pub struct UserPreferences {
     /// 多显示器胶囊定位策略：activeCursor（跟随当前鼠标所在屏幕）| primary（固定主屏）。
     #[serde(default)]
     pub capsule_monitor_policy: CapsuleMonitorPolicy,
+    /// Stype 2.0：口语顺嘴微指令（汉字拆字纠偏如“女字旁的她” + 话尾顺嘴“翻译成英文/列成要点”）。
+    #[serde(default = "default_true")]
+    pub inline_meta_commands_enabled: bool,
+    /// Stype 2.0：Semantic Truth Lock™ 语义真值锁（核验数值、否定词与锁定专名防篡改）。
+    #[serde(default = "default_true")]
+    pub semantic_truth_lock_enabled: bool,
+    /// Stype 2.0：24 小时滚动本地音频黑匣子（支持断网/失败后从本机 WAV 一键重新识别）。
+    #[serde(default = "default_true")]
+    pub audio_vault_enabled: bool,
+    /// Stype 2.0：连说温热保持窗（秒，0=关闭；默认 15 秒内保持预录环缓冲防切首字，超时自动熄灭隐私灯）。
+    #[serde(default = "default_warm_stream_hold_secs")]
+    pub warm_stream_hold_secs: u32,
+    /// Stype 2.0：拼音音素与英文谐音词库匹配增强。
+    #[serde(default = "default_true")]
+    pub phonetic_lexicon_enabled: bool,
+    /// Stype 2.0：编程工具前台工作区代码符号动态雷达。
+    #[serde(default = "default_true")]
+    pub workspace_symbol_radar_enabled: bool,
+    /// Stype 2.0：插入完成后自动敲击回车发送的目标应用列表（名称或 Bundle ID 子串，默认空）。
+    #[serde(default)]
+    pub auto_send_enter_apps: Vec<String>,
+    /// Stype 2.0：Privacy Air-Gap™ 应用级物理断网离线保护策略。
+    #[serde(default)]
+    pub privacy_air_gap: PrivacyAirGapConfig,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2218,6 +2243,10 @@ pub enum CapsuleMonitorPolicy {
 
 fn default_short_utterance_max_chars() -> u32 {
     6
+}
+
+fn default_warm_stream_hold_secs() -> u32 {
+    15
 }
 
 fn default_local_asr_model() -> String {
@@ -2382,6 +2411,22 @@ struct UserPreferencesWire {
     macos_ax_direct_insert_enabled: bool,
     #[serde(default)]
     capsule_monitor_policy: CapsuleMonitorPolicy,
+    #[serde(default = "default_true")]
+    inline_meta_commands_enabled: bool,
+    #[serde(default = "default_true")]
+    semantic_truth_lock_enabled: bool,
+    #[serde(default = "default_true")]
+    audio_vault_enabled: bool,
+    #[serde(default = "default_warm_stream_hold_secs")]
+    warm_stream_hold_secs: u32,
+    #[serde(default = "default_true")]
+    phonetic_lexicon_enabled: bool,
+    #[serde(default = "default_true")]
+    workspace_symbol_radar_enabled: bool,
+    #[serde(default)]
+    auto_send_enter_apps: Vec<String>,
+    #[serde(default)]
+    privacy_air_gap: PrivacyAirGapConfig,
 }
 
 impl Default for UserPreferencesWire {
@@ -2464,6 +2509,14 @@ impl Default for UserPreferencesWire {
             post_insert_edit_learning_enabled: prefs.post_insert_edit_learning_enabled,
             macos_ax_direct_insert_enabled: prefs.macos_ax_direct_insert_enabled,
             capsule_monitor_policy: prefs.capsule_monitor_policy,
+            inline_meta_commands_enabled: prefs.inline_meta_commands_enabled,
+            semantic_truth_lock_enabled: prefs.semantic_truth_lock_enabled,
+            audio_vault_enabled: prefs.audio_vault_enabled,
+            warm_stream_hold_secs: prefs.warm_stream_hold_secs,
+            phonetic_lexicon_enabled: prefs.phonetic_lexicon_enabled,
+            workspace_symbol_radar_enabled: prefs.workspace_symbol_radar_enabled,
+            auto_send_enter_apps: prefs.auto_send_enter_apps,
+            privacy_air_gap: prefs.privacy_air_gap,
         }
     }
 }
@@ -2587,6 +2640,14 @@ impl<'de> Deserialize<'de> for UserPreferences {
             post_insert_edit_learning_enabled: wire.post_insert_edit_learning_enabled,
             macos_ax_direct_insert_enabled: wire.macos_ax_direct_insert_enabled,
             capsule_monitor_policy: wire.capsule_monitor_policy,
+            inline_meta_commands_enabled: wire.inline_meta_commands_enabled,
+            semantic_truth_lock_enabled: wire.semantic_truth_lock_enabled,
+            audio_vault_enabled: wire.audio_vault_enabled,
+            warm_stream_hold_secs: wire.warm_stream_hold_secs.min(120),
+            phonetic_lexicon_enabled: wire.phonetic_lexicon_enabled,
+            workspace_symbol_radar_enabled: wire.workspace_symbol_radar_enabled,
+            auto_send_enter_apps: wire.auto_send_enter_apps,
+            privacy_air_gap: wire.privacy_air_gap,
         })
     }
 }
@@ -3095,6 +3156,14 @@ impl Default for UserPreferences {
             post_insert_edit_learning_enabled: true,
             macos_ax_direct_insert_enabled: true,
             capsule_monitor_policy: CapsuleMonitorPolicy::ActiveCursor,
+            inline_meta_commands_enabled: true,
+            semantic_truth_lock_enabled: true,
+            audio_vault_enabled: true,
+            warm_stream_hold_secs: default_warm_stream_hold_secs(),
+            phonetic_lexicon_enabled: true,
+            workspace_symbol_radar_enabled: true,
+            auto_send_enter_apps: Vec::new(),
+            privacy_air_gap: PrivacyAirGapConfig::default(),
         }
     }
 }
