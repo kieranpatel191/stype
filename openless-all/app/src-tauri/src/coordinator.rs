@@ -99,7 +99,7 @@ use resources::discard_startup_resources_for_session;
 use resources::{
     acquire_recording_mute, cancel_active_asr, release_recording_mute,
     selected_microphone_device_name, stop_microphone_preview_monitor, stop_qa_recorder,
-    SessionResource, SharedRecordingMuteState,
+    SessionResource, SharedRecordingMuteState, WarmMicPoolState,
 };
 
 enum ActiveAsr {
@@ -157,6 +157,9 @@ struct Inner {
     #[cfg(target_os = "windows")]
     foundry_local_runtime: Arc<FoundryLocalRuntime>,
     recorder: Mutex<Option<SessionResource<Recorder>>>,
+    warm_mic_pool: Mutex<WarmMicPoolState>,
+    session_audio_tap: Mutex<Option<SessionResource<Arc<stype_audio::SessionAudioTap>>>>,
+    session_warm_meta: Mutex<Option<(SessionId, bool, u32)>>,
     background_polishing_count: std::sync::atomic::AtomicU32,
     live_keystroke_streaming_active: AtomicBool,
     active_live_clipboard_attached: AtomicBool,
@@ -308,6 +311,9 @@ impl Coordinator {
                     state: Mutex::new(SessionState::default()),
                     asr: Mutex::new(None),
                     recorder: Mutex::new(None),
+                    warm_mic_pool: Mutex::new(WarmMicPoolState::new()),
+                    session_audio_tap: Mutex::new(None),
+                    session_warm_meta: Mutex::new(None),
                     recording_mute: Mutex::new(SharedRecordingMuteState::new()),
                     hotkey: Mutex::new(None),
                     hotkey_status: Mutex::new(HotkeyStatus::default()),
@@ -391,6 +397,9 @@ impl Coordinator {
                 state: Mutex::new(SessionState::default()),
                 asr: Mutex::new(None),
                 recorder: Mutex::new(None),
+                warm_mic_pool: Mutex::new(WarmMicPoolState::new()),
+                session_audio_tap: Mutex::new(None),
+                session_warm_meta: Mutex::new(None),
                 recording_mute: Mutex::new(SharedRecordingMuteState::new()),
                 hotkey: Mutex::new(None),
                 hotkey_status: Mutex::new(HotkeyStatus::default()),
@@ -1562,6 +1571,71 @@ impl Coordinator {
         )
         .await
         .map_err(|e| e.to_string())
+    }
+
+    pub async fn retranscribe_history_entry(
+        &self,
+        session_id: String,
+    ) -> Result<DictationSession, String> {
+        let wav_path = crate::persistence::recording_path_for_session(&session_id)
+            .map_err(|e| e.to_string())?;
+        if !wav_path.is_file() {
+            return Err("未找到该会话的本地录音缓存（可能已超过24小时清理期）".into());
+        }
+        let wav_bytes = tokio::fs::read(&wav_path)
+            .await
+            .map_err(|e| format!("读取本地录音失败: {e}"))?;
+        let (pcm_bytes, _samples, wav_duration_ms) =
+            stype_audio::decode_wav_pcm16le(&wav_bytes).map_err(|e| format!("解析WAV失败: {e}"))?;
+
+        let existing = self
+            .inner
+            .history
+            .list()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| "未找到对应的历史记录".to_string())?;
+
+        let raw_res = dictation::retranscribe_pcm_bytes(&self.inner, &pcm_bytes).await?;
+        let raw_transcript = raw_res.text.trim().to_string();
+        if raw_transcript.is_empty() {
+            return Err("重新识别未检出有效语音内容".into());
+        }
+
+        let vocab_entries = self.inner.vocab.list().unwrap_or_default();
+        let (after_terms, _) = apply_personal_term_corrections_to_text(
+            &raw_transcript,
+            &vocab_entries,
+            existing.app_name.as_deref(),
+            existing.app_bundle_id.as_deref(),
+        );
+        let rules = self.inner.correction_rules.list().unwrap_or_default();
+        let corrected = crate::correction::apply_correction_rules(&after_terms, &rules);
+
+        let pack_id = existing.style_pack.as_ref().map(|sp| sp.id.clone());
+        let strategy = if pack_id.is_some() {
+            crate::types::RepolishStrategy::OriginalStylePack
+        } else {
+            crate::types::RepolishStrategy::CurrentStylePack
+        };
+        let final_text = match self
+            .repolish_with_style_pack(corrected.clone(), existing.mode, pack_id, strategy)
+            .await
+        {
+            Ok(text) if !text.trim().is_empty() => text,
+            _ => corrected,
+        };
+
+        let duration_ms = if raw_res.duration_ms > 0 {
+            raw_res.duration_ms
+        } else {
+            wav_duration_ms
+        };
+        self.inner
+            .history
+            .update_recovered_transcript(&session_id, &raw_transcript, &final_text, duration_ms)
+            .map_err(|e| e.to_string())
     }
 
     pub fn preview_style_pack_runtime(

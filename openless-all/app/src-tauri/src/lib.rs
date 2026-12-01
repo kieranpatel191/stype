@@ -405,6 +405,8 @@ pub fn run() {
             commands::search_history_entries,
             commands::get_session_trace,
             commands::get_v2_storage_health,
+            commands::has_audio_recording,
+            commands::retranscribe_history_entry,
             commands::delete_history_entry,
             commands::delete_history_entries,
             commands::export_history_entries,

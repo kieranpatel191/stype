@@ -52,6 +52,9 @@ const USAGE_FILE: &str = "usage.json";
 const CORRECTION_NUM_TOKEN: &str = "{num}";
 const VOCAB_PRESETS_FILE: &str = "vocab-presets.json";
 const STYPE_V2_DB_FILE: &str = "stype_v2.db";
+const DEFAULT_TRACE_KEEP_CAP: usize = 300;
+const DEFAULT_AUDIO_VAULT_MAX_HOURS: u64 = 24;
+const DEFAULT_AUDIO_VAULT_MAX_KEEP: usize = 50;
 
 /// 旧版 plaintext JSON 凭据路径。仅作为迁移来源；成功写入系统凭据库后会删除。
 const LEGACY_CREDS_DIR: &str = ".openless";
@@ -1119,6 +1122,31 @@ impl HistoryStore {
         let updated = sessions[idx].clone();
         self.write_locked(&sessions)?;
         Ok((updated, previous))
+    }
+
+    pub fn update_recovered_transcript(
+        &self,
+        id: &str,
+        raw_transcript: &str,
+        final_text: &str,
+        duration_ms: u64,
+    ) -> Result<DictationSession> {
+        let _guard = self.lock.lock();
+        let mut sessions = self.read_locked()?;
+        let idx = sessions
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| anyhow::anyhow!("未找到对应的历史记录"))?;
+        sessions[idx].raw_transcript = raw_transcript.to_string();
+        sessions[idx].final_text = final_text.to_string();
+        sessions[idx].duration_ms = Some(duration_ms);
+        sessions[idx].error_code = None;
+        if sessions[idx].insert_status == crate::types::InsertStatus::Failed {
+            sessions[idx].insert_status = crate::types::InsertStatus::CopiedFallback;
+        }
+        let updated = sessions[idx].clone();
+        self.write_locked(&sessions)?;
+        Ok(updated)
     }
 
     fn read_locked(&self) -> Result<Vec<DictationSession>> {
@@ -2786,11 +2814,56 @@ fn mirror_lexicon_to_v2_db_if_default_path(path: &Path, entries: &[DictionaryEnt
     }
 }
 
+pub fn save_session_trace(trace: &stype_domain::SessionTraceDag) -> Result<()> {
+    if let Some(db) = global_stype_db() {
+        db.put_session_trace(trace, DEFAULT_TRACE_KEEP_CAP)?;
+    }
+    Ok(())
+}
+
 pub fn load_session_trace(session_id: &str) -> Result<Option<stype_domain::SessionTraceDag>> {
     let Some(db) = global_stype_db() else {
         return Ok(None);
     };
     db.get_session_trace(session_id)
+}
+
+pub fn save_session_audio_wav(session_id: &str, wav_bytes: &[u8], duration_ms: u64) -> Result<()> {
+    let path = recording_path_for_session(session_id)?;
+    atomic_write(&path, wav_bytes)?;
+    if let Some(db) = global_stype_db() {
+        let record = stype_storage::AudioRecordingRecord {
+            session_id: session_id.to_string(),
+            created_at_ms: Utc::now().timestamp_millis(),
+            wav_filename: format!("{session_id}.wav"),
+            duration_ms,
+            sample_rate: stype_audio::SAMPLE_RATE_16K,
+            size_bytes: wav_bytes.len() as u64,
+        };
+        let _ = db.register_audio_recording(&record);
+        let cutoff_ms = Utc::now().timestamp_millis()
+            - (DEFAULT_AUDIO_VAULT_MAX_HOURS as i64).saturating_mul(3_600_000);
+        if let Ok(stale_files) =
+            db.drain_stale_audio_recordings(cutoff_ms, DEFAULT_AUDIO_VAULT_MAX_KEEP)
+        {
+            if let Ok(root) = recordings_root() {
+                for file in stale_files {
+                    if let Some(name) = Path::new(&file).file_name().and_then(|n| n.to_str()) {
+                        if name != format!("{session_id}.wav") {
+                            let _ = fs::remove_file(root.join(name));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn has_session_audio_recording(session_id: &str) -> bool {
+    recording_path_for_session(session_id)
+        .map(|p| p.is_file())
+        .unwrap_or(false)
 }
 
 pub fn get_v2_storage_health() -> Option<stype_storage::StorageHealthStats> {

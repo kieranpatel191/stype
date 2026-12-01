@@ -1,0 +1,10 @@
+[package]
+name = "stype-audio"
+version = "2.0.0-alpha.1"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[dependencies]
+anyhow = "1"
+parking_lot = "0.12"

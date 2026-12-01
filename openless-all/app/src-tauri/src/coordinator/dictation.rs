@@ -1600,29 +1600,24 @@ pub(super) async fn start_recorder_for_starting(
     let microphone_device_name = selected_microphone_device_name(inner);
     stop_microphone_preview_monitor(inner, "dictation recorder");
     acquire_recording_mute(inner, "dictation").await;
-    match Recorder::start(microphone_device_name, consumer, level_handler) {
-        Ok((rec, runtime_errors)) => {
-            store_recorder_for_session(inner, session_id, rec);
-            spawn_recorder_error_monitor(inner, runtime_errors);
-            // 不在这里 emit Recording capsule。
-            // Recorder::start Ok 仅代表 cpal Stream::play 完成，不代表 audio
-            // 线程已经在向 consumer 推 PCM —— macOS CoreAudio AudioUnit 启动到
-            // 第一帧 process_callback 中间有 50–200 ms 间隙（Windows 类似）。
-            // 之前在这里立即 emit Recording 会让用户「看到录音条」就开口，但前几个
-            // 字落在 cpal init 窗口里被吞，反映为短录音漏首字（用户报告）。
-            //
-            // 现改为：level_handler 第一次被触发时才 emit Recording capsule。
-            // recorder.rs::process_callback 的顺序是 consume_pcm_chunk → level_handler，
-            // 所以 level_handler 第一次执行 == PCM 已经真实流到 consumer。从这一刻
-            // 起用户说什么都被录到。capsule 自然就晚 50–200 ms 出现，但出现 ==
-            // mic 真的在录，匹配「麦先录、UI 再弹」的预期。
-            //
-            // 原本的竞态保护交还给两条已有路径：
-            //   - stop_recorder_if_pending_start_stop：短按时把 capsule 切到
-            //     Transcribing；recorder 已 stop，level_handler 不会再发火。
-            //   - level_handler 内部 phase 检查：cancel / 错误使 phase 不在
-            //     {Starting, Listening} 时直接 return，不会在错误状态上盖
-            //     Recording。
+    match start_dictation_audio_capture(
+        inner,
+        session_id,
+        microphone_device_name,
+        consumer,
+        level_handler,
+    ) {
+        Ok(outcome) => {
+            match outcome {
+                DictationCaptureStartOutcome::ColdStarted { rx } => {
+                    spawn_recorder_error_monitor(inner, rx);
+                }
+                DictationCaptureStartOutcome::WarmHit { pre_roll_ms } => {
+                    log::info!(
+                        "[coord] warm recorder attached (asr={active_asr}, pre_roll_ms={pre_roll_ms})"
+                    );
+                }
+            }
             stop_recorder_if_pending_start_stop(inner);
             log::info!("[coord] recorder started (asr={active_asr}, phase=Starting)");
         }
@@ -1872,10 +1867,11 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let elapsed = inner.state.lock().started_at.elapsed().as_millis() as u64;
     emit_capsule(inner, CapsuleState::Transcribing, 0.0, elapsed, None, None);
 
-    if let Some(rec) = take_recorder_for_session(inner, current_session_id) {
-        rec.stop();
-        release_recording_mute(inner, "dictation");
-    }
+    let history_session_id = Uuid::new_v4().to_string();
+    let _ = park_or_stop_dictation_recorder(inner, current_session_id);
+    let (warm_stream_hit, pre_roll_ms) = take_session_warm_meta(inner, current_session_id);
+    let saved_wav_duration_ms =
+        persist_session_audio_vault_if_captured(inner, current_session_id, &history_session_id);
 
     let asr_opt = take_asr_for_session(inner, current_session_id);
     let asr = match asr_opt {
@@ -1904,6 +1900,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }
                 Ok(Err(e)) => {
                     log::error!("[coord] await final failed: {e}");
+                    persist_recoverable_failed_asr_session(
+                        inner,
+                        &history_session_id,
+                        captured_front_app.as_deref(),
+                        saved_wav_duration_ms,
+                        "asrFailed",
+                        &latency,
+                    );
                     emit_failed_result_card(
                         inner,
                         "asrFailed",
@@ -1932,6 +1936,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                     );
                     // 清理 ASR session，避免资源泄漏
                     asr.cancel();
+                    persist_recoverable_failed_asr_session(
+                        inner,
+                        &history_session_id,
+                        captured_front_app.as_deref(),
+                        saved_wav_duration_ms,
+                        "asrTimeout",
+                        &latency,
+                    );
                     emit_failed_result_card(
                         inner,
                         "asrTimeout",
@@ -1965,6 +1977,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }
                 Ok(Err(e)) => {
                     log::error!("[coord] whisper transcribe failed: {e}");
+                    persist_recoverable_failed_asr_session(
+                        inner,
+                        &history_session_id,
+                        captured_front_app.as_deref(),
+                        saved_wav_duration_ms,
+                        "asrFailed",
+                        &latency,
+                    );
                     emit_failed_result_card(
                         inner,
                         "asrFailed",
@@ -1989,6 +2009,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                     log::error!(
                         "[coord] whisper 全局超时 {} 秒",
                         COORDINATOR_GLOBAL_TIMEOUT_SECS
+                    );
+                    persist_recoverable_failed_asr_session(
+                        inner,
+                        &history_session_id,
+                        captured_front_app.as_deref(),
+                        saved_wav_duration_ms,
+                        "asrTimeout",
+                        &latency,
                     );
                     emit_failed_result_card(
                         inner,
@@ -2025,6 +2053,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }
                 Ok(Err(e)) => {
                     log::error!("[coord] Bailian await final failed: {e}");
+                    persist_recoverable_failed_asr_session(
+                        inner,
+                        &history_session_id,
+                        captured_front_app.as_deref(),
+                        saved_wav_duration_ms,
+                        "asrFailed",
+                        &latency,
+                    );
                     emit_failed_result_card(
                         inner,
                         "asrFailed",
@@ -2051,6 +2087,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                         COORDINATOR_GLOBAL_TIMEOUT_SECS
                     );
                     asr.cancel();
+                    persist_recoverable_failed_asr_session(
+                        inner,
+                        &history_session_id,
+                        captured_front_app.as_deref(),
+                        saved_wav_duration_ms,
+                        "asrTimeout",
+                        &latency,
+                    );
                     emit_failed_result_card(
                         inner,
                         "asrTimeout",
@@ -3147,7 +3191,6 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     .map(str::to_string);
     let tsf_required_insert_failed = error_code.as_deref() == Some("windowsImeTsfRequired");
 
-    let history_session_id = Uuid::new_v4().to_string();
     let history_created_at = Utc::now().to_rfc3339();
     if status == InsertStatus::Inserted && latency.first_insert_ms.is_none() {
         latency.first_insert_ms = latency.insert_done_ms;
@@ -3171,6 +3214,17 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     );
     context_evidence.applied_style_memory_count =
         applied_style_memory_count.min(u32::MAX as usize) as u32;
+    let trace_dag = build_v2_session_trace_dag(
+        &history_session_id,
+        warm_stream_hit,
+        pre_roll_ms,
+        saved_wav_duration_ms.is_some(),
+        &latency,
+        &style_pack_snapshot,
+        scene_recognition_route.as_ref(),
+        &personal_term_corrections,
+        status,
+    );
     let session = DictationSession {
         id: history_session_id.clone(),
         created_at: history_created_at.clone(),
@@ -3202,6 +3256,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         .append_with_retention(session, inner.prefs.get().history_retention_days)
     {
         log::error!("[coord] history append failed: {e}");
+    }
+    if let Err(e) = crate::persistence::save_session_trace(&trace_dag) {
+        log::warn!("[coord] save session trace failed: {e}");
     }
     if status == InsertStatus::Inserted
         && inner.prefs.get().post_insert_edit_learning_enabled
@@ -3283,6 +3340,259 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
 
 fn elapsed_since(start: std::time::Instant) -> u64 {
     start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+fn persist_session_audio_vault_if_captured(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    history_session_id: &str,
+) -> Option<u64> {
+    let (wav_bytes, duration_ms) = take_session_audio_tap_wav(inner, session_id, 180)?;
+    if let Err(err) =
+        crate::persistence::save_session_audio_wav(history_session_id, &wav_bytes, duration_ms)
+    {
+        log::warn!("[audio-vault] failed to save session wav: {err}");
+        return None;
+    }
+    Some(duration_ms)
+}
+
+fn persist_recoverable_failed_asr_session(
+    inner: &Arc<Inner>,
+    history_session_id: &str,
+    captured_front_app: Option<&str>,
+    saved_wav_duration_ms: Option<u64>,
+    err_code: &str,
+    latency: &DictationLatency,
+) {
+    let Some(duration_ms) = saved_wav_duration_ms else {
+        return;
+    };
+    let (front_app_name, front_app_bundle_id) = split_front_app_label(captured_front_app);
+    let prefs = inner.prefs.get();
+    let style_pack_snapshot = active_style_pack_snapshot(inner);
+    let session = DictationSession {
+        id: history_session_id.to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        raw_transcript: String::new(),
+        final_text: String::new(),
+        mode: prefs.default_mode,
+        app_bundle_id: front_app_bundle_id,
+        app_name: front_app_name,
+        window_title: None,
+        app_profile_id: None,
+        app_profile_label: None,
+        insert_status: InsertStatus::Failed,
+        error_code: Some(err_code.to_string()),
+        duration_ms: Some(duration_ms),
+        dictionary_entry_count: Some(0),
+        latency: Some(latency.clone()),
+        style_pack: style_pack_snapshot,
+        style_pack_format_validation: None,
+        context_usage: ContextUsageSnapshot::default(),
+        context_evidence: ContextEvidenceSnapshot::default(),
+        scene_recognition_route: None,
+        personal_term_correction_count: 0,
+        personal_term_corrections: Vec::new(),
+    };
+    if let Err(err) = inner
+        .history
+        .append_with_retention(session, prefs.history_retention_days)
+    {
+        log::warn!("[audio-vault] failed to persist recoverable failed session: {err}");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_v2_session_trace_dag(
+    history_session_id: &str,
+    warm_stream_hit: bool,
+    pre_roll_ms: u32,
+    audio_archived: bool,
+    latency: &DictationLatency,
+    style_pack: &StylePackSessionSnapshot,
+    scene_route: Option<&SceneRecognitionRouteSnapshot>,
+    term_corrections: &[PersonalTermCorrection],
+    insert_status: InsertStatus,
+) -> stype_domain::SessionTraceDag {
+    use stype_domain::{
+        DictationTrackMode, PipelineStageKind, PipelineStageSpan, SessionTraceDag,
+        StageOutcomeStatus, TruthLockSummaryStatus,
+    };
+
+    let lexicon_hits: Vec<String> = term_corrections
+        .iter()
+        .map(|c| format!("{} -> {}", c.from, c.to))
+        .collect();
+    let scene_match_reason = scene_route.map(|r| {
+        format!(
+            "{} ({}% · {})",
+            r.selected_style_pack_name,
+            r.confidence,
+            if r.applied { "auto-applied" } else { "suggested" }
+        )
+    });
+    let skill_badge = if style_pack.expert_profile_kind.is_some()
+        || scene_route.map(|r| r.applied).unwrap_or(false)
+    {
+        Some(style_pack.name.clone())
+    } else {
+        None
+    };
+
+    let stages = vec![
+        PipelineStageSpan {
+            stage: PipelineStageKind::AudioAndVault,
+            status: StageOutcomeStatus::Applied,
+            duration_ms: latency.asr_final_ms.unwrap_or(0),
+            summary: format!(
+                "warm_hit={warm_stream_hit}, pre_roll={pre_roll_ms}ms, audio_vault={audio_archived}"
+            ),
+            details: Vec::new(),
+        },
+        PipelineStageSpan {
+            stage: PipelineStageKind::PhoneticAndWorkspaceLexicon,
+            status: if lexicon_hits.is_empty() {
+                StageOutcomeStatus::Bypassed
+            } else {
+                StageOutcomeStatus::Applied
+            },
+            duration_ms: latency.correction_ms.unwrap_or(0),
+            summary: format!("命中 {} 处个人词条修订", lexicon_hits.len()),
+            details: lexicon_hits.clone(),
+        },
+        PipelineStageSpan {
+            stage: PipelineStageKind::DualTrackTransform,
+            status: if latency.fast_bypass_reason.is_some() {
+                StageOutcomeStatus::Bypassed
+            } else {
+                StageOutcomeStatus::Applied
+            },
+            duration_ms: latency.llm_done_ms.unwrap_or(0),
+            summary: format!("风格包: {}", style_pack.name),
+            details: latency.fast_bypass_reason.iter().cloned().collect(),
+        },
+        PipelineStageSpan {
+            stage: PipelineStageKind::TargetInsertion,
+            status: match insert_status {
+                InsertStatus::Inserted | InsertStatus::PasteSent => StageOutcomeStatus::Applied,
+                InsertStatus::CopiedFallback => StageOutcomeStatus::Fallback,
+                InsertStatus::Failed => StageOutcomeStatus::Blocked,
+            },
+            duration_ms: latency.insert_done_ms.unwrap_or(0),
+            summary: format!("上屏状态: {:?}", insert_status),
+            details: Vec::new(),
+        },
+    ];
+
+    SessionTraceDag {
+        session_id: history_session_id.to_string(),
+        track_mode: DictationTrackMode::Express,
+        warm_stream_hit,
+        pre_roll_ms,
+        audio_archived,
+        air_gap_enforced: false,
+        air_gap_matched_app: None,
+        meta_commands_applied: Vec::new(),
+        lexicon_hits,
+        workspace_symbols_injected: 0,
+        scene_match_reason,
+        skill_badge,
+        truth_lock_status: TruthLockSummaryStatus::Skipped,
+        stages,
+    }
+}
+
+pub(super) async fn retranscribe_pcm_bytes(
+    inner: &Arc<Inner>,
+    pcm_bytes: &[u8],
+) -> Result<RawTranscript, String> {
+    let active_asr = inner.prefs.get().active_asr_provider;
+
+    #[cfg(target_os = "macos")]
+    if crate::asr::local::is_local_qwen3(&active_asr) {
+        let local = build_local_qwen3(inner)
+            .await
+            .map_err(|e| format!("本地模型初始化失败: {e}"))?;
+        crate::recorder::AudioConsumer::consume_pcm_chunk(local.as_ref(), pcm_bytes);
+        let audio_secs = (local.buffer_duration_ms() as f64) / 1000.0;
+        let timeout_duration = local_qwen_transcribe_timeout(audio_secs);
+        let res = tokio::time::timeout(timeout_duration, local.transcribe())
+            .await
+            .map_err(|_| "本地重新识别超时".to_string())?
+            .map_err(|e| format!("本地重新识别失败: {e}"))?;
+        inner.local_asr_cache.touch();
+        schedule_local_asr_release(inner);
+        return Ok(res);
+    }
+
+    #[cfg(target_os = "windows")]
+    if crate::asr::local::foundry::is_foundry_local_provider(&active_asr) {
+        let prefs = inner.prefs.get();
+        let lang = prefs.foundry_local_asr_language_hint.trim().to_string();
+        let local = Arc::new(FoundryLocalWhisperAsr::new(
+            Arc::clone(&inner.foundry_local_runtime),
+            prefs.foundry_local_asr_model.clone(),
+            prefs.foundry_local_runtime_source.clone(),
+            if lang.is_empty() { None } else { Some(lang) },
+        ));
+        crate::recorder::AudioConsumer::consume_pcm_chunk(local.as_ref(), pcm_bytes);
+        return local
+            .transcribe(foundry_audio_transcribe_timeout_duration())
+            .await
+            .map_err(|e| format!("本地重新识别失败: {e}"));
+    }
+
+    if is_whisper_compatible_provider(&active_asr) {
+        let (api_key, base_url, model) = read_whisper_credentials();
+        let whisper_prompt =
+            crate::asr::whisper::build_prompt_from_phrases(&asr_guidance_phrases(inner));
+        let whisper = WhisperBatchASR::new(api_key, base_url, model, whisper_prompt);
+        crate::recorder::AudioConsumer::consume_pcm_chunk(&whisper, pcm_bytes);
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS),
+            whisper.transcribe(),
+        )
+        .await
+        .map_err(|_| "Whisper 重新识别超时".to_string())?
+        .map_err(|e| format!("Whisper 重新识别失败: {e}"));
+    }
+
+    if is_bailian_provider(&active_asr) {
+        let asr = Arc::new(BailianRealtimeASR::new(read_bailian_credentials()));
+        asr.open_session()
+            .await
+            .map_err(|e| format!("百炼 ASR 连接失败: {e}"))?;
+        for chunk in pcm_bytes.chunks(3_200) {
+            crate::asr::AudioConsumer::consume_pcm_chunk(asr.as_ref(), chunk);
+        }
+        let _ = asr.send_last_frame().await;
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS),
+            asr.await_final_result(),
+        )
+        .await
+        .map_err(|_| "百炼重新识别超时".to_string())?
+        .map_err(|e| format!("百炼重新识别失败: {e}"));
+    }
+
+    let hotwords = enabled_dictation_hotwords(inner);
+    let creds = read_volc_credentials();
+    let asr = Arc::new(VolcengineStreamingASR::new(creds, hotwords));
+    asr.open_session()
+        .await
+        .map_err(|e| format!("火山 ASR 连接失败: {e}"))?;
+    for chunk in pcm_bytes.chunks(3_200) {
+        crate::asr::AudioConsumer::consume_pcm_chunk(asr.as_ref(), chunk);
+    }
+    let _ = asr.send_last_frame().await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS),
+        asr.await_final_result(),
+    )
+    .await
+    .map_err(|_| "火山重新识别超时".to_string())?
+    .map_err(|e| format!("火山重新识别失败: {e}"))
 }
 
 pub(super) fn split_front_app_label(front_app: Option<&str>) -> (Option<String>, Option<String>) {

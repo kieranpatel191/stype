@@ -30,6 +30,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+stype-audio = { path = "crates/stype-audio" }
 stype-domain = { path = "crates/stype-domain" }
 stype-storage = { path = "crates/stype-storage" }
 tokio = { version = "1", features = ["full"] }

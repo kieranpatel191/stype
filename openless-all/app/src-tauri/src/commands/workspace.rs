@@ -273,6 +273,25 @@ pub async fn read_audio_recording(session_id: String) -> Result<Vec<u8>, String>
     })
 }
 
+#[tauri::command]
+pub fn has_audio_recording(session_id: String) -> bool {
+    if !is_valid_session_id(&session_id) {
+        return false;
+    }
+    crate::persistence::has_session_audio_recording(&session_id)
+}
+
+#[tauri::command]
+pub async fn retranscribe_history_entry(
+    coord: CoordinatorState<'_>,
+    session_id: String,
+) -> Result<DictationSession, String> {
+    if !is_valid_session_id(&session_id) {
+        return Err("invalid session id".into());
+    }
+    coord.retranscribe_history_entry(session_id).await
+}
+
 pub(super) fn is_valid_session_id(value: &str) -> bool {
     if value.len() != 36 {
         return false;
