@@ -1,6 +1,6 @@
-# Stype 1.4.0 架构（速览入口）
+# Stype 2.0「Liquid Mind」架构（速览入口）
 
-> **渐进式披露提示**：本文为百行级高密度系统调用链速览。完整系统架构图、状态机、模块规模分布与下一阶段重大结构重构路标请阅 **[HLD 高层系统架构设计](docs/system/HLD.md)**；产品定义请阅 **[PRD 产品需求文档](docs/system/PRD.md)**；全仓文档导航请阅 **[文档总入口 `docs/README.md`](docs/README.md)**。
+> **渐进式披露提示**：本文为百行级高密度系统调用链速览。Stype 2.0 超级结构性重构完整蓝图请阅 **[Stype 2.0 总控中心 `docs/v2/README.md`](docs/v2/README.md)**（含 **[PRD v2](docs/v2/PRD_V2.md)**、**[HLD v2](docs/v2/HLD_V2.md)** 与 **[无损迁移守则](docs/v2/MIGRATION_AND_SAFETY_PLAYBOOK.md)**）；v1.4 基础系统蓝图请阅 **[HLD](docs/system/HLD.md)** 与 **[PRD](docs/system/PRD.md)**；全仓文档导航请阅 **[`docs/README.md`](docs/README.md)**。
 
 2026-11-30 按当前工作树核对。Stype 是运行在菜单栏或系统托盘的语音输入工具。用户在目标应用保持光标，触发热键、说话并结束录音，Stype 将识别结果插回目标。划词问答、翻译、朗读、截图标注和语音助手各有独立入口。
 
@@ -21,11 +21,11 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 `src/main.tsx` 通过 URL 的 `window` 参数选择视图。页面经 `src/lib/ipc.ts` 调用 Tauri 命令，Rust 通过事件回传状态、音量与增量文本。前后端交换结构分别在 `src/lib/types.ts` 和 `src-tauri/src/types.rs`。浏览器开发模式有模拟数据，真实麦克风、权限和目标 App 插入需要 Tauri 进程。UI 状态入口在 `src/state/`，`src/pages/_atoms.tsx` 存放展示组件。文案资源为简中、繁中、英语、日语和韩语。仓库的 `openless-all/design_handoff_openless/` 保存设计参考。
 
-外部工具可以用 `--toggle-dictation`、`--cancel-dictation`、`--toggle-qa`、`--toggle-assistant`、`--assistant-ask` 和 `--reload-prefs` 调起主实例。`src-tauri/src/cli.rs` 解析参数，`lib.rs` 将首次启动与 single-instance 转发交给同一分发函数。修改运行中应用的偏好文件后，要触发热重载以刷新内存状态和监听器。
+外部工具可以用 `--toggle-dictation`、`--cancel-dictation`、`--toggle-qa`、`--toggle-assistant`、`--assistant-ask` 和 `--reload-prefs` 调起主实例，也可以通过 `openless --mcp-server` 启动独立于单实例锁的内置 **Stype Voice MCP 标准 JSON-RPC 2.0 服务**（`src-tauri/src/mcp_server.rs`），供 Claude Code、Cursor 与 Antigravity 读取近期口述上下文、执行 SQLite FTS5 搜索与本地语音播报。`src-tauri/src/cli.rs` 解析参数，`lib.rs` 将首次启动与 single-instance 转发交给同一分发函数。修改运行中应用的偏好文件后，要触发热重载以刷新内存状态和监听器。
 
-## 一次听写如何完成
+## 一次听写如何完成（Cargo 六包微内核与 7 阶流水线）
 
-`coordinator.rs` 组织系统资源，`coordinator_state.rs` 保存可脱离 UI 测试的状态转换，`coordinator/dictation.rs` 编排实际工作，`coordinator/resources.rs` 管理会话资源。以下 Rust 模块均在 `src-tauri/src/`。
+`src-tauri/Cargo.toml` 采用 Cargo Workspace 组织六大包：主宿主 `openless` 与五大纯领域内核 `crates/{stype-domain, stype-storage, stype-audio, stype-intent, stype-lexicon}`（`backend-tests` 独立隔离）。`coordinator.rs` 组织系统资源，`coordinator_state.rs` 保存可脱离 UI 测试的状态转换，`coordinator/dictation.rs` 编排实际工作，`coordinator/resources.rs` 管理会话与温热音频池资源。
 
 1. **捕获目标并启动。** 监听器或 CLI 将请求交给 Coordinator。状态从 `Idle` 进入 `Starting`，记录会话 UUID、原前台应用和可获取的焦点目标。热键支持切换和按住说话。云识别所需配置或麦克风权限缺失时，应用显示错误并释放本次资源。启动期间提前松键或再次按键会设置 `pending_stop`，就绪后立即停止。
 2. **采音、剪贴板锚定和识别。** `recorder.rs` 用 CPAL 生成 16 kHz 单声道 16 位 PCM，同时报告音量。开启录音期剪贴板参考时，`live_clipboard.rs` 仅记录启动基线指纹（旧剪贴板绝不上传），只捕获录音期间用户新按 `Cmd+C`/`Ctrl+C` 复制的文本，完成本地密钥脱敏并在胶囊提示关联状态。按所选提供商，音频经缓冲后送到 WebSocket、收齐后经 HTTP 上传，或交给本机引擎。录音就绪后按 `CapsuleMonitorPolicy` 在鼠标所在屏幕或主屏底部居中显示胶囊。结束录音进入 `Processing`；若前一句仍在后台润色，协调器通过 `detach_processing_for_rapid_next_session_state` 摘离旧会话并立即开启下一句录音，最终上屏由 `FinalizeOrderGuard` 严格保序（FIFO）。
@@ -72,8 +72,8 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 | 数据 | 相对路径及行为 |
 |---|---|
-| 偏好、听写历史和用量 | `preferences.json`、`history.json`、`usage.json`。追加历史时按设定保留天数清理并最多保留 200 条。 |
-| 词条、替换和复用 | `dictionary.json`、`vocab-presets.json`、`correction-rules.json`、`snippets.json`。现有词库使用文件名 `dictionary.json`。 |
+| 偏好、听写历史和用量 | `preferences.json`、`history.json`、`usage.json` 与嵌入式 **`stype_v2.db`（SQLite WAL + FTS5 双写镜像，含 `session_traces` 与 `audio_vault` 表）**。追加历史时按设定保留天数清理并最多保留 200 条 JSON 快照以维持 100% 向前向后无损兼容。 |
+| 词条、替换和复用 | `dictionary.json`（支持搜狗 `.scel` / Rime `.dict.yaml` / CSV 批量导入导出、中英音素容错与前台 IDE 工作区符号雷达）、`vocab-presets.json`、`correction-rules.json`、`snippets.json`。现有词库使用文件名 `dictionary.json`。 |
 | 风格 | `style-packs.json`、`style-pack-assets/`、`style-memory.json`。 |
 | 助手 | `assistant/sessions/`、`assistant/skills/`、`assistant/persona.md`、`assistant/MEMORY.md`、`assistant/USER.md`。与听写历史分别维护。 |
 | 模型与录音路径 | `models/qwen3-asr/` 或 Windows 的 `models/foundry-local/`。录音查询接口会查找 `recordings/<session-id>.wav`，只有实际存在的文件才能读取。 |

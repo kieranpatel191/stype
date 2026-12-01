@@ -1,6 +1,6 @@
 # Stype 工程交接与里程碑总入口
 
-当前工程稳定基线为 **Stype v1.4.0**（Git 里程碑标签 **`v1.4.0-phase4-milestone`**），现已正式开启 **[Stype 2.0「Liquid Mind」超级结构性升级轨道（`docs/v2/README.md`）](docs/v2/README.md)**（实时断点进度见 **[`docs/v2/EXECUTION_PROGRESS.md`](docs/v2/EXECUTION_PROGRESS.md)**）。
+当前工程已完成 **[Stype 2.0「Liquid Mind」超级结构性升级（`docs/v2/README.md`）](docs/v2/README.md)** 全阶段落地与 10/10 门禁封板（里程碑标签 **`v2.0.0-liquid-mind-rc1`**，全切片台账见 **[`docs/v2/EXECUTION_PROGRESS.md`](docs/v2/EXECUTION_PROGRESS.md)**），同时完整保留上一代稳定回滚基线 **`v1.4.0-phase4-milestone`**。
 
 ## 渐进式披露阅读路径
 

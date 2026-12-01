@@ -1,7 +1,8 @@
-# Stype 项目文档总导航（渐进式披露体系 · v1.4 Phase 4 基线）
+# Stype 项目文档总导航（渐进式披露体系 · v2.0 Liquid Mind 里程碑）
 
-> **当前工程权威基线**：`Stype v1.4.0`（Phase 4 完整收口里程碑 · Git Tag `v1.4.0-phase4-milestone` · 2026-11-30）
-> **正在推进的重大升级轨道**：**[Stype 2.0「Liquid Mind」超级结构性重构总控中心 (`docs/v2/README.md`)](v2/README.md)**（含 [`PRD_V2.md`](v2/PRD_V2.md)、[`HLD_V2.md`](v2/HLD_V2.md)、[`安全升级守则`](v2/MIGRATION_AND_SAFETY_PLAYBOOK.md) 与防上下文丢失断点账本 [`EXECUTION_PROGRESS.md`](v2/EXECUTION_PROGRESS.md)）
+> **当前工程最新里程碑**：`Stype v2.0.0-liquid-mind-rc1`（超级结构性重构全量收口 · 六包微内核 + 双轨胶囊 + 真值锁 + 搜狗/Rime 词库 + 隐私气隙 + Voice MCP · 10/10 门禁全绿）
+> **上一代稳定回滚锚点**：`Stype v1.4.0`（Git Tag `v1.4.0-phase4-milestone` · 外部离线保险箱已就绪）
+> **Stype 2.0 架构总控中心**：**[Stype 2.0「Liquid Mind」超级结构性重构总控中心 (`docs/v2/README.md`)](v2/README.md)**（含 [`PRD_V2.md`](v2/PRD_V2.md)、[`HLD_V2.md`](v2/HLD_V2.md)、[`安全升级守则`](v2/MIGRATION_AND_SAFETY_PLAYBOOK.md) 与持久化全绿账本 [`EXECUTION_PROGRESS.md`](v2/EXECUTION_PROGRESS.md)）
 > **设计原则**：采用 **L0 → L1 → L2 → L3 四层渐进式披露（Progressive Disclosure）** 组织全仓 100+ 份文档。任何角色只需 30 秒即可定位当前唯一权威真相源（Single Source of Truth），按需下钻细节，不被历史阶段记录淹没。
 
 ---

@@ -1,8 +1,8 @@
 # Stype 项目演进进度与里程碑台账（Progress & Iteration Ledger）
 
-- **当前最新里程碑**：`v1.4.0-phase4-milestone`（2026-11-30 封板 · 全量门禁 10/10 绿灯）
-- **下一阶段预告**：**v2.0 重大结构性升级与架构现代化**（基于本基线安全启动，随时可一键无损回退）
-- **关联文档**：[文档总导航](../README.md) · [PRD](PRD.md) · [HLD](HLD.md) · [可回滚保存手册](ROLLBACK_AND_RELEASE_RUNBOOK.md)
+- **当前最新里程碑**：`v2.0.0-liquid-mind-rc1`（2026-12-01 封板 · Phase S0–S5 全量竣工 · 10/10 门禁全绿）
+- **上一代回滚基线**：`v1.4.0-phase4-milestone`（2026-11-30 封板 · 外部独立保险箱随时可一键无损回退）
+- **关联文档**：[Stype 2.0 总控中心](../v2/README.md) · [文档总导航](../README.md) · [PRD](PRD.md) · [HLD](HLD.md) · [可回滚保存手册](ROLLBACK_AND_RELEASE_RUNBOOK.md)
 
 ---
 
@@ -14,9 +14,9 @@ flowchart LR
   M1["第二代：工程硬化与接手治理<br/>Phase 0~3 & v1.3.23<br/>ActiveAsr统一 / 剪贴板多UTI / 单Condvar热键 / 67%减包"]
   M2["第三代：旗舰体验跨越与上线<br/>v1.4.0 正式公证发布<br/>速度代理体检仪 / StyleMemory 2.0 / 连说FIFO / 剪贴板锚定"]
   M3["第四代：深度自学习与零损闭环<br/>Phase 4 完整收口 (当前基线)<br/>8s焦点学习 / AppCatalog / IP_BOUND_IF / 截图保护 & AX直写"]
-  M4["第五代（待启动）：重大结构性升级<br/>领域解耦 / Stage管线化 / 仓储统一 / 工作台重构"]
+  M4["第五代：Stype 2.0 Liquid Mind 超级重构 (当前基线)<br/>六包微内核 / SQLite WAL+FTS5 / 零吞字环缓冲+24h录音舱<br/>口语微指令+真值锁 / 搜狗Rime+符号雷达 / 双轨胶囊+Air-Gap+MCP"]
 
-  M0 --> M1 --> M2 --> M3 -.-> M4
+  M0 --> M1 --> M2 --> M3 --> M4
 ```
 
 ---
@@ -72,7 +72,19 @@ flowchart LR
 | `6f26008` | 物理网卡探针与缓存账本 | 新增 macOS `IP_BOUND_IF` 物理网卡直连 RTT 探针识破 `redir-host` TUN 劫持；全链路采集并展示 LLM 前缀缓存命中率与多云 ASR 用量 |
 | `d4b3087` | 截图保护与 AX 直写 | 录音期新截图自动置位保护锁跳过旧剪贴板恢复；macOS 原生控件优先 `AXSelectedText` 零剪贴板直写并立即读回 `AXValue` 校验 |
 | `c00f339` | 静态契约与全量回归 | 同步 `architecture.md` 与静态契约脚本，通过 10/10 门禁与 Developer ID 完整打包启动冒烟验证 |
-| **本提交** | **文档体系与里程碑封板** | **建立 L0–L3 四层渐进式披露文档体系（PRD / HLD / 开发手册 / 进度台账 / 回滚手册 / 归档索引），固化 `v1.4.0-phase4-milestone` 全量可回滚基线** |
+| `2fe3f10` | 文档体系与里程碑封板 | 建立 L0–L3 四层渐进式披露文档体系（PRD / HLD / 开发手册 / 进度台账 / 回滚手册 / 归档索引），固化 `v1.4.0-phase4-milestone` 全量可回滚基线 |
+
+### 阶段 E：Stype 2.0「Liquid Mind」超级结构性重构（`aa44bf0` → `v2.0.0-liquid-mind-rc1`）
+
+| Commit | 阶段模块 | 核心工程交付 |
+|---|---|---|
+| `aa44bf0` | Phase S0 蓝图与防断档体系 | 建立 `docs/v2/{README,PRD_V2,HLD_V2,MIGRATION_AND_SAFETY_PLAYBOOK,EXECUTION_PROGRESS}.md`，确立绞杀者无损双写与断点恢复账本 |
+| `cd95a81` | Phase S1 微内核与 SQLite WAL | 搭建 Cargo Workspace，落地 `stype-domain` 与 `stype-storage`（bundled SQLite WAL + FTS5 全文检索 + JSON 首次幂等导入与实时双写同步） |
+| `cb38593` | Phase S2 零吞字声学与黑匣子 | 落地 `stype-audio`（320ms `PreRollRingBuffer` + 15s 隐私合规温热流池 + 24h 本地 WAV `AudioVault` 循环黑匣子 + 一键重转写 IPC + `SessionTraceDag`） |
+| `6734a06` | Phase S3–S4.1 真值锁、词库与气隙 | 落地 `stype-intent`（顺嘴拆字纠偏 + 话尾指令剥离 + Semantic Truth Lock™ 数值/否定词锁定与 LCS 词级对比）、`stype-lexicon`（音素匹配 + 搜狗 `.scel`/Rime/CSV 解析 + IDE 符号雷达）、`TapOrHold` 自适应手势、无焦点保护舱与 Privacy Air-Gap™ 断网气隙 |
+| `2191fd9` | Phase S4.2 双轨胶囊与透视工作台 | 落地 `✦ AI 指令` 原位抽屉与净文填入、X-Ray 真值锁红绿对比与 7 阶流水线面板、搜狗/Rime 一键搬家向导、隐私气隙盾配置及中/繁/英/日/韩五语种完整同步 |
+| `4904aae` | Phase S5.1 双向 Voice MCP | 落地 `mcp_server.rs`（`openless --mcp-server` 标准 JSON-RPC 2.0 服务，支持状态巡检、近期口述脱敏读取、FTS5 搜索与本地语音播报） |
+| **本提交** | **Phase S5.2 总回归与封板** | **通过全仓 10/10 质量门禁、完成无损 TCC 本地签名打包与 MCP 实机协议冒烟，固化 `v2.0.0-liquid-mind-rc1` 里程碑** |
 
 ---
 
