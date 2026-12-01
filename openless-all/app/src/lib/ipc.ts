@@ -49,8 +49,13 @@ import type {
   UpdateHistoryFinalTextResult,
   ObservedPostInsertEdit,
   AppCatalogCategory,
+  InlineCommandExecutionResult,
+  SessionTraceDag,
+  StorageHealthStats,
+  TruthLockAuditResult,
   UsageSummary,
   UserPreferences,
+  VocabBatchImportResult,
   VocabPresetStore,
   WindowsImeStatus,
 } from './types';
@@ -365,6 +370,19 @@ let mockSettings: UserPreferences = {
   shortUtteranceMaxChars: 6,
   liveClipboardContextEnabled: true,
   capsuleMonitorPolicy: 'activeCursor',
+  inlineMetaCommandsEnabled: true,
+  semanticTruthLockEnabled: true,
+  audioVaultEnabled: true,
+  warmStreamHoldSecs: 15,
+  phoneticLexiconEnabled: true,
+  workspaceSymbolRadarEnabled: true,
+  autoSendEnterApps: [],
+  privacyAirGap: {
+    enabled: false,
+    protectedAppPatterns: ['com.1password', '1password', 'com.bitwarden', 'bitwarden', 'com.apple.keychainaccess', 'keepassxc'],
+    blockCloudAsr: true,
+    blockCloudLlm: true,
+  },
 };
 
 const mockFullStylePrompts: StyleSystemPrompts = {
@@ -2536,6 +2554,156 @@ export async function exportErrorLog(suggestedFileName: string): Promise<string 
   if (!target) return null;
   await invokeOrMock<void>('export_error_log', { targetPath: target }, () => undefined);
   return target;
+}
+
+// ── Stype 2.0 (Liquid Mind) IPC Bridge ─────────────────────────────────
+
+export function searchHistoryEntries(query: string, limit = 200): Promise<DictationSession[]> {
+  return invokeOrMock('search_history_entries', { query, limit }, () => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [...mockHistory].slice(0, limit);
+    return mockHistory
+      .filter(s => s.finalText.toLowerCase().includes(q) || s.rawTranscript.toLowerCase().includes(q) || (s.appName || '').toLowerCase().includes(q))
+      .slice(0, limit);
+  });
+}
+
+export function getSessionTrace(sessionId: string): Promise<SessionTraceDag | null> {
+  return invokeOrMock('get_session_trace', { sessionId }, () => ({
+    sessionId,
+    trackMode: 'express',
+    warmStreamHit: true,
+    preRollMs: 320,
+    audioArchived: true,
+    airGapEnforced: false,
+    airGapMatchedApp: null,
+    metaCommandsApplied: [],
+    lexiconHits: [],
+    workspaceSymbolsInjected: 8,
+    sceneMatchReason: 'frontmost_app',
+    skillBadge: 'builtin.structured',
+    truthLockStatus: 'verified',
+    stages: [
+      { stage: 'captureAndAirGap', status: 'applied', durationMs: 2, summary: 'Focus captured · Air-Gap clear', details: [] },
+      { stage: 'audioAndVault', status: 'applied', durationMs: 310, summary: 'Warm stream hit (320ms pre-roll) · 24h WAV archived', details: [] },
+      { stage: 'spokenMetaCommand', status: 'bypassed', durationMs: 1, summary: 'No spoken directive triggered', details: [] },
+      { stage: 'phoneticAndWorkspaceLexicon', status: 'applied', durationMs: 3, summary: '8 workspace symbols injected', details: [] },
+      { stage: 'dualTrackTransform', status: 'applied', durationMs: 340, summary: 'Express polish completed', details: [] },
+      { stage: 'semanticTruthLock', status: 'applied', durationMs: 1, summary: 'Numeric & polarity anchors verified', details: [] },
+      { stage: 'targetInsertion', status: 'applied', durationMs: 8, summary: 'Inserted into focused control', details: [] },
+    ],
+  }));
+}
+
+export function getV2StorageHealth(): Promise<StorageHealthStats | null> {
+  return invokeOrMock('get_v2_storage_health', undefined, () => ({
+    dbPath: '~/Library/Application Support/OpenLess/stype_v2.db',
+    schemaVersion: 1,
+    historyCount: mockHistory.length,
+    lexiconCount: mockVocab.length,
+    traceCount: mockHistory.length,
+    audioVaultCount: 3,
+  }));
+}
+
+export function hasAudioRecording(sessionId: string): Promise<boolean> {
+  return invokeOrMock('has_audio_recording', { sessionId }, () => Boolean(sessionId));
+}
+
+export function retranscribeHistoryEntry(sessionId: string): Promise<DictationSession> {
+  return invokeOrMock('retranscribe_history_entry', { sessionId }, () => {
+    const found = mockHistory.find(h => h.id === sessionId) ?? mockHistory[0];
+    return { ...found };
+  });
+}
+
+export async function importVocabFromFile(): Promise<VocabBatchImportResult | null> {
+  if (!isTauri) {
+    return {
+      detectedFormat: 'rime_yaml',
+      parsedCount: 42,
+      addedCount: 38,
+      skippedDuplicates: 4,
+    };
+  }
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const selected = await open({
+    multiple: false,
+    filters: [
+      {
+        name: 'Lexicon (.scel / .yaml / .csv / .txt)',
+        extensions: ['scel', 'yaml', 'yml', 'csv', 'tsv', 'txt'],
+      },
+    ],
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return invokeOrMock('import_vocab_from_file', { path: selected }, () => ({
+    detectedFormat: 'rime_yaml',
+    parsedCount: 0,
+    addedCount: 0,
+    skippedDuplicates: 0,
+  }));
+}
+
+export async function exportVocabToFile(
+  format: 'rime' | 'csv' = 'rime',
+): Promise<{ path: string; count: number } | null> {
+  const defaultName = format === 'csv' ? 'stype_vocab.csv' : 'stype_custom.dict.yaml';
+  if (!isTauri) {
+    return { path: `~/Downloads/${defaultName}`, count: mockVocab.length };
+  }
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const target = await save({
+    defaultPath: defaultName,
+    filters: format === 'csv'
+      ? [{ name: 'CSV', extensions: ['csv'] }]
+      : [{ name: 'Rime Dict YAML', extensions: ['yaml', 'yml'] }],
+  });
+  if (!target) return null;
+  const count = await invokeOrMock<number>('export_vocab_to_file', { path: target, format }, () => 0);
+  return { path: target, count };
+}
+
+export function computeTruthLockDiff(
+  rawText: string,
+  finalText: string,
+  lockedTerms: string[] = [],
+  isTranslation = false,
+): Promise<TruthLockAuditResult> {
+  return invokeOrMock(
+    'compute_truth_lock_diff',
+    { rawText, finalText, lockedTerms, isTranslation },
+    () => ({
+      status: rawText.trim() && finalText.trim() ? 'verified' : 'skipped',
+      lockedAnchors: [],
+      missingNumbers: [],
+      missingLockedTerms: [],
+      negationDropped: false,
+      diffSegments: rawText === finalText
+        ? [{ op: 'equal', text: finalText }]
+        : [
+            ...(rawText ? [{ op: 'delete' as const, text: rawText }] : []),
+            ...(finalText ? [{ op: 'insert' as const, text: finalText }] : []),
+          ],
+    }),
+  );
+}
+
+export function executeInlineVoiceCommand(
+  instruction: string,
+  selectedText?: string | null,
+): Promise<InlineCommandExecutionResult> {
+  return invokeOrMock(
+    'execute_inline_voice_command',
+    { instruction, selectedText: selectedText ?? null },
+    () => ({
+      mode: selectedText && selectedText.trim() ? 'selectionRewrite' : 'cursorGenerate',
+      outputText: selectedText && selectedText.trim()
+        ? `${selectedText.trim()}\n\n[${instruction.trim()}]`
+        : `[AI] ${instruction.trim()}`,
+      diffSegments: [{ op: 'insert', text: instruction.trim() }],
+    }),
+  );
 }
 
 export { isTauri };

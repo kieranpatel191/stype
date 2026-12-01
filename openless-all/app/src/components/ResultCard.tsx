@@ -11,6 +11,7 @@ import type {
   StylePackFormatValidationResult,
 } from '../lib/types';
 import { getResultCardStatusInfo } from '../lib/resultCardStatus';
+import { XRayTruthLockPanel } from '../features/v2/XRayTruthLockPanel';
 import { Icon } from './Icon';
 
 interface ResultCardProps {
@@ -253,6 +254,17 @@ export function ResultCard({ payload, onDismiss }: ResultCardProps) {
           <MetaRow label={t('resultCard.sources')} value={contextChips(payload.contextUsage, t).join(' · ') || t('resultCard.noSources')} />
           {sceneRecognitionText && <MetaRow label={t('resultCard.sceneRecognition')} value={sceneRecognitionText} />}
           {evidence && <MetaRow label={t('resultCard.evidence')} value={evidence} />}
+          {payload.sessionId && (
+            <XRayTruthLockPanel
+              compact
+              sessionId={payload.sessionId}
+              rawText=""
+              finalText={previewDisplay || payload.finalTextPreview || ''}
+              onRetranscribed={updated => {
+                setPreviewDisplay(updated.finalText);
+              }}
+            />
+          )}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, gap: 6 }}>
             {payload.sessionId && !editing ? (
               <button

@@ -19,6 +19,7 @@ import type {
   SnippetConfirmationPayload,
   UserPreferences,
 } from '../lib/types';
+import { InlineCommandDrawer } from '../features/v2/InlineCommandDrawer';
 
 interface AudioBarsProps {
   level: number;
@@ -435,6 +436,7 @@ export function Capsule() {
   const [bgPolishingCount, setBgPolishingCount] = useState<number>(0);
   const [clipboardAttached, setClipboardAttached] = useState<boolean>(false);
   const [clipboardImageAttached, setClipboardImageAttached] = useState<boolean>(false);
+  const [commandDrawerOpen, setCommandDrawerOpen] = useState<boolean>(false);
   // Windows 端 host 在翻译模式从 84 长到 118；macOS / Linux 上 capsuleLayout 已固定 42 忽略此参数。
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
@@ -949,6 +951,46 @@ export function Capsule() {
             </div>
           </div>
         </div>
+      </div>
+      <InlineCommandDrawer
+        open={commandDrawerOpen}
+        onClose={() => setCommandDrawerOpen(false)}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          transform: 'translate(-156px, -50%)',
+          pointerEvents: 'auto',
+          zIndex: 12,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setCommandDrawerOpen(v => !v)}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '4px 9px',
+            borderRadius: 999,
+            border: commandDrawerOpen ? '0.5px solid var(--ol-blue)' : '0.5px solid rgba(255,255,255,0.65)',
+            background: commandDrawerOpen ? 'var(--ol-blue)' : 'rgba(255, 255, 255, 0.88)',
+            color: commandDrawerOpen ? '#fff' : 'var(--ol-blue)',
+            backdropFilter: 'blur(20px) saturate(180%)',
+            WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+            boxShadow: '0 8px 18px -10px rgba(15, 23, 42, 0.28)',
+            fontSize: 10.5,
+            fontWeight: 650,
+            fontFamily: 'var(--ol-font-sans)',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span>✦</span>
+          <span>{t('v2.capsule.trackCommand')}</span>
+        </button>
       </div>
       <Pill
         os={os}

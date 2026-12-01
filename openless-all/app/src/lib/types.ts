@@ -290,7 +290,7 @@ export type HotkeyTrigger =
   | 'rightAlt'
   | 'custom';
 
-export type HotkeyMode = 'toggle' | 'hold' | 'doubleClick';
+export type HotkeyMode = 'toggle' | 'hold' | 'doubleClick' | 'tapOrHold';
 
 export interface HotkeyKey {
   code: string;
@@ -498,7 +498,7 @@ export interface UserPreferences {
   /** 语音助手快捷键。null = 未绑定。 */
   assistantHotkey: ShortcutBinding | null;
   /** 语音助手热键触发方式：按住式或切换式。 */
-  assistantHotkeyMode: Exclude<HotkeyMode, 'doubleClick'>;
+  assistantHotkeyMode: 'hold' | 'toggle';
   assistantModelId: string;
   assistantCustomBaseUrl: string;
   assistantExpertModelId: string;
@@ -581,6 +581,107 @@ export interface UserPreferences {
   postInsertEditLearningEnabled?: boolean;
   macosAxDirectInsertEnabled?: boolean;
   capsuleMonitorPolicy?: CapsuleMonitorPolicy;
+  inlineMetaCommandsEnabled?: boolean;
+  semanticTruthLockEnabled?: boolean;
+  audioVaultEnabled?: boolean;
+  warmStreamHoldSecs?: number;
+  phoneticLexiconEnabled?: boolean;
+  workspaceSymbolRadarEnabled?: boolean;
+  autoSendEnterApps?: string[];
+  privacyAirGap?: PrivacyAirGapConfig;
+}
+
+export interface PrivacyAirGapConfig {
+  enabled: boolean;
+  protectedAppPatterns: string[];
+  blockCloudAsr: boolean;
+  blockCloudLlm: boolean;
+}
+
+export type DictationTrackMode = 'express' | 'command';
+
+export type PipelineStageKind =
+  | 'captureAndAirGap'
+  | 'audioAndVault'
+  | 'spokenMetaCommand'
+  | 'phoneticAndWorkspaceLexicon'
+  | 'dualTrackTransform'
+  | 'semanticTruthLock'
+  | 'targetInsertion';
+
+export type StageOutcomeStatus = 'applied' | 'bypassed' | 'fallback' | 'blocked';
+
+export interface PipelineStageSpan {
+  stage: PipelineStageKind;
+  status: StageOutcomeStatus;
+  durationMs: number;
+  summary: string;
+  details: string[];
+}
+
+export type TruthLockSummaryStatus = 'skipped' | 'verified' | 'warning';
+
+export interface SessionTraceDag {
+  sessionId: string;
+  trackMode: DictationTrackMode;
+  warmStreamHit: boolean;
+  preRollMs: number;
+  audioArchived: boolean;
+  airGapEnforced: boolean;
+  airGapMatchedApp?: string | null;
+  metaCommandsApplied: string[];
+  lexiconHits: string[];
+  workspaceSymbolsInjected: number;
+  sceneMatchReason?: string | null;
+  skillBadge?: string | null;
+  truthLockStatus: TruthLockSummaryStatus;
+  stages: PipelineStageSpan[];
+}
+
+export type TruthAnchorKind = 'numeric' | 'negation' | 'lockedTerm';
+
+export interface TruthAnchor {
+  kind: TruthAnchorKind;
+  rawToken: string;
+  normalizedValue: string;
+}
+
+export type DiffOp = 'equal' | 'delete' | 'insert';
+
+export interface DiffSegment {
+  op: DiffOp;
+  text: string;
+}
+
+export interface TruthLockAuditResult {
+  status: TruthLockSummaryStatus;
+  lockedAnchors: TruthAnchor[];
+  missingNumbers: string[];
+  missingLockedTerms: string[];
+  negationDropped: boolean;
+  diffSegments: DiffSegment[];
+}
+
+export interface VocabBatchImportResult {
+  detectedFormat: string;
+  parsedCount: number;
+  addedCount: number;
+  skippedDuplicates: number;
+}
+
+export interface InlineCommandExecutionResult {
+  mode: string;
+  outputText: string;
+  diffSegments: DiffSegment[];
+}
+
+export interface StorageHealthStats {
+  dbPath: string;
+  schemaVersion: number;
+  historyCount: number;
+  lexiconCount: number;
+  traceCount: number;
+  audioVaultCount: number;
 }
 
 export type CapsuleMonitorPolicy = 'activeCursor' | 'primary';

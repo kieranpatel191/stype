@@ -17,6 +17,7 @@ import {
 import type { CorrectionRule, DictionaryEntry, TermPriority, VocabPreset } from '../lib/types';
 import type { VocabPrefillDraft } from '../lib/vocabPrefill';
 import { DEFAULT_VOCAB_PRESETS, loadVocabPresets, persistVocabPresets } from '../lib/vocabPresets';
+import { LexiconMigrationCard } from '../features/v2/LexiconMigrationCard';
 import { Btn, Card, Collapsible, PageHeader } from './_atoms';
 
 const NEW_PRESET_DRAFT_ID = '__new__';
@@ -388,6 +389,7 @@ export function Vocab({ prefillDraft, onPrefillConsumed }: VocabProps = {}) {
           </div>
         }
       />
+      <LexiconMigrationCard onImported={refreshAll} />
       <Card padding={0}>
         <Collapsible
           embedded

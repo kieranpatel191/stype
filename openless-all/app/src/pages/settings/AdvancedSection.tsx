@@ -5,6 +5,7 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LocalAsr } from '../LocalAsr';
 import { detectOS } from '../../components/WindowChrome';
+import { PrivacyAirGapSection } from '../../features/v2/PrivacyAirGapSection';
 import { setActiveAsrProvider, setTrayLeftClickOpensPanel } from '../../lib/ipc';
 import type { CapsuleMonitorPolicy } from '../../lib/types';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
@@ -155,6 +156,8 @@ export function AdvancedSection() {
           />
         </SettingRow>
       </Card>
+
+      <PrivacyAirGapSection />
 
       {/* ─── 托盘左键行为 ────────────────────────────────────────────────
           开 = 左键弹出自绘快捷面板（默认）；关 = 旧行为，左键直接打开主窗口。

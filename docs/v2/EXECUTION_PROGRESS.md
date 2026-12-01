@@ -2,7 +2,7 @@
 
 > **用途说明**：本文件是防上下文溢出（Anti-Context-Loss）的**唯一持久化进度真相源**。每完成一个工程切片，必须同步更新本表并随代码一同 Commit。若发生会话切换或 `/compact`，直接从第一个 `IN_PROGRESS` 或 `PENDING` 切片继续推进。
 
-- **当前总体阶段**：`Phase S4.2 进行中（Phase S1~S4.1 全量六大 Rust 微内核 Crates、真值锁、搜狗/Rime 词库、工作区符号雷达、隐私气隙与双轨后端已全部落地）`
+- **当前总体阶段**：`Phase S5.1 进行中（Phase S1~S4 前后端微内核、双轨胶囊、X-Ray 真值锁透视、词库搬家向导与五语种 i18n 已全量打通）`
 - **基线回滚锚点**：Git Tag `v1.4.0-phase4-milestone`（外部全量保险箱：`~/.local/share/appops/backups/stype-milestone-v1.4.0-phase4/`）
 - **最近验证指标**：Workspace 六包单测（`openless` + `stype-domain` + `stype-storage` + `stype-audio` + `stype-intent` + `stype-lexicon`）`PASS` · `backend-tests` `PASS` · 编译警告 `0`
 
@@ -17,18 +17,18 @@
 | **S1.2** | **Phase S1：微内核与 SQLite 底座** | 落地 `crates/stype-storage`（`rusqlite` bundled WAL + FTS5 全文搜索 + `history/dictionary` 首次幂等导入与双写同步 + `session_traces` & `audio_vault` 表）并接入 `persistence.rs` 与查询 IPC | `DONE` | `cd95a81` · 0 Warning |
 | **S2.1** | **Phase S2：零吞字声学与黑匣子** | 落地 `crates/stype-audio`（无锁 `PreRollRingBuffer` + 15s 隐私合规温热租约控制器 + 24h 本地 WAV 录音黑匣子落盘与轮转清理）并接入 `resources.rs` / `dictation.rs` | `DONE` | `cb38593` · 0 Warning |
 | **S2.2** | **Phase S2：零吞字声学与黑匣子** | 打通失败会话自动保底入库、**一键重转写 IPC（`retranscribe_history_entry`）** + 全链路可解释 **`SessionTraceDag`** 采集查询 | `DONE` | `cb38593` · 0 Warning |
-| **S3.1** | **Phase S3：音素词库与真值锁** | 落地 `crates/stype-intent`：**口语顺嘴微指令引擎**（60+ 汉字拆字纠偏如“女字旁的她/弓长张” + 大小写/驼峰纠偏 + 话尾“翻译成XX/列成要点”指令剥离）+ **Semantic Truth Lock™**（数值/否定词/专名审计与词级 X-Ray Diff） | `DONE` | 本提交 · 0 Warning |
-| **S3.2** | **Phase S3：音素词库与真值锁** | 落地 `crates/stype-lexicon`：**拼音音素 + 英文谐音自动机**、**搜狗 `.scel` / Rime `.dict.yaml` / CSV 批量词库解析器**与**前台 IDE/Git 工作区代码符号动态雷达**，接入主听写热路径 | `DONE` | 本提交 · 0 Warning |
-| **S4.1** | **Phase S4：双轨胶囊与隐私气隙** | 后端接入 **Privacy Air-Gap™ 应用级断网气隙熔断**、`Smart Tap-or-Hold` 单键自适应手势、按应用 `Auto-Enter` 自动发送、无焦点安全保护舱及 **`✦` AI 指令轨（选区原位改写 / 无选区光标生成）** | `DONE` | 本提交 · 0 Warning |
-| **S4.2** | **Phase S4：双轨胶囊与隐私气隙** | 前端工作台与胶囊大升级：`Capsule.tsx` 双轨视觉（`🎙️` vs `✦` + 呼吸滚动字幕 + 技能归因提示 + 指令轻卡片净文填入）、`ResultCard/History` **X-Ray Diff 透视 & SessionTrace 流水线面板 & 重转写按钮**、`Vocab` **搜狗/Rime 一键搬家向导**、`Settings` **隐私气隙盾配置**（五语种 i18n 完整同步） | `IN_PROGRESS` | 执行中 |
-| **S5.1** | **Phase S5：Voice MCP 与终局封板** | 落地内置 **`--mcp-server` 双向 Voice MCP 桥接**（供 Claude Code / Cursor / Antigravity 调用）+ 前端一键复制 MCP 配置 | `PENDING` | 待执行 |
+| **S3.1** | **Phase S3：音素词库与真值锁** | 落地 `crates/stype-intent`：**口语顺嘴微指令引擎**（60+ 汉字拆字纠偏如“女字旁的她/弓长张” + 大小写/驼峰纠偏 + 话尾“翻译成XX/列成要点”指令剥离）+ **Semantic Truth Lock™**（数值/否定词/专名审计与词级 X-Ray Diff） | `DONE` | `6734a06` · 0 Warning |
+| **S3.2** | **Phase S3：音素词库与真值锁** | 落地 `crates/stype-lexicon`：**拼音音素 + 英文谐音自动机**、**搜狗 `.scel` / Rime `.dict.yaml` / CSV 批量词库解析器**与**前台 IDE/Git 工作区代码符号动态雷达**，接入主听写热路径 | `DONE` | `6734a06` · 0 Warning |
+| **S4.1** | **Phase S4：双轨胶囊与隐私气隙** | 后端接入 **Privacy Air-Gap™ 应用级断网气隙熔断**、`Smart Tap-or-Hold` 单键自适应手势、按应用 `Auto-Enter` 自动发送、无焦点安全保护舱及 **`✦` AI 指令轨（选区原位改写 / 无选区光标生成）** | `DONE` | `6734a06` · 0 Warning |
+| **S4.2** | **Phase S4：双轨胶囊与隐私气隙** | 前端工作台与胶囊大升级：`Capsule.tsx` 双轨视觉（`🎙️` vs `✦` + 呼吸滚动字幕 + 技能归因提示 + 指令轻卡片净文填入）、`ResultCard/History` **X-Ray Diff 透视 & SessionTrace 流水线面板 & 重转写按钮**、`Vocab` **搜狗/Rime 一键搬家向导**、`Settings` **隐私气隙盾配置**（五语种 i18n 完整同步） | `DONE` | 本提交 · 构建与静态门禁全绿 |
+| **S5.1** | **Phase S5：Voice MCP 与终局封板** | 落地内置 **`--mcp-server` 双向 Voice MCP 桥接**（供 Claude Code / Cursor / Antigravity 调用）+ 前端一键复制 MCP 配置 | `IN_PROGRESS` | 执行中 |
 | **S5.2** | **Phase S5：Voice MCP 与终局封板** | 全仓 10 大工程门禁总回归、本地签名打包冒烟验证（`INSTALL=0 ./scripts/build-mac.sh`）、同步更新架构总览文档并固化 `v2.0` 里程碑 | `PENDING` | 待执行 |
 
 ---
 
 ## 2. 下一棒立即执行入口（Next Action Pointer）
 
-- **当前目标切片**：`S4.2` → 紧接着连续推进 `S5.1`、`S5.2`
+- **当前目标切片**：`S5.1` → 紧接着连续推进 `S5.2`
 - **关键注意事项**：
   1. 修改 `openless-all/app/src-tauri/Cargo.toml` 时，必须声明 `[workspace] members = ["crates/*"] exclude = ["backend-tests"]`，确保 `cargo test --manifest-path src-tauri/backend-tests/Cargo.toml` 不受影响。
   2. 所有新增前端文案必须同步写入 `zh-CN.ts`、`zh-TW.ts`、`en.ts`、`ja.ts`、`ko.ts` 以通过 `npm run check:i18n-visible-copy`。

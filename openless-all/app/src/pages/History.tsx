@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
 import { Waveform } from '../components/ui/Waveform';
 import { detectOS } from '../components/WindowChrome';
+import { XRayTruthLockPanel } from '../features/v2/XRayTruthLockPanel';
 import { filterHistorySessions } from '../lib/historyFilters';
 import { formatComboLabel } from '../lib/hotkey';
 import {
@@ -944,6 +945,15 @@ export function History({
                   {busyAction === 'restoreRaw' ? t('common.copied') : t('history.restoreRaw')}
                 </Btn>
               </div>
+              <XRayTruthLockPanel
+                sessionId={item.id}
+                rawText={item.rawTranscript}
+                finalText={item.finalText}
+                lockedTerms={(item.personalTermCorrections ?? []).map(c => c.to)}
+                onRetranscribed={updated => {
+                  setItems(prev => prev.map(s => (s.id === updated.id ? updated : s)));
+                }}
+              />
               {sceneRecognitionRoute && (
                 <div style={{ marginTop: 12, padding: '9px 11px', borderRadius: 'var(--ol-r-md)', border: '0.5px solid var(--ol-blue-ring)', background: 'var(--ol-blue-soft)', color: 'var(--ol-ink)', fontSize: 12, lineHeight: 1.5 }}>
                   <div>
