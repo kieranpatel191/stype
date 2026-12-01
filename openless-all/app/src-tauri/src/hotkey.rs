@@ -436,6 +436,7 @@ pub(crate) mod platform {
     type CgEventField = u32;
     type CgEventFlags = u64;
 
+    const HID_EVENT_TAP: CgEventTapLocation = 0;
     const SESSION_EVENT_TAP: CgEventTapLocation = 1;
     const HEAD_INSERT: CgEventTapPlacement = 0;
     const TAP_OPTION_DEFAULT: CgEventTapOptions = 0;
@@ -519,14 +520,26 @@ pub(crate) mod platform {
         }));
 
         unsafe {
-            let tap = CGEventTapCreate(
-                SESSION_EVENT_TAP,
+            let mut tap_location = "HID_EVENT_TAP";
+            let mut tap = CGEventTapCreate(
+                HID_EVENT_TAP,
                 HEAD_INSERT,
                 TAP_OPTION_DEFAULT,
                 mask,
                 tap_callback,
                 context as *mut c_void,
             );
+            if tap.is_null() {
+                tap_location = "SESSION_EVENT_TAP";
+                tap = CGEventTapCreate(
+                    SESSION_EVENT_TAP,
+                    HEAD_INSERT,
+                    TAP_OPTION_DEFAULT,
+                    mask,
+                    tap_callback,
+                    context as *mut c_void,
+                );
+            }
             if tap.is_null() {
                 log::warn!(
                     "[hotkey] CGEventTapCreate 失败 — Accessibility 权限未授予。Coordinator 会重试。"
@@ -546,7 +559,7 @@ pub(crate) mod platform {
             CFRunLoopAddSource(runloop, source, kCFRunLoopCommonModes);
             CGEventTapEnable(tap, true);
 
-            log::info!("[hotkey] CGEventTap 已启动");
+            log::info!("[hotkey] CGEventTap 已启动 ({tap_location})");
             let _ = status_tx.send(Ok(handles));
             // CFRunLoopRun 阻塞直到 CFRunLoopStop 被调用（由 MacHotkeyAdapter::shutdown
             // 触发）。返回后 listener 线程清理 context 并自然退出。
@@ -647,11 +660,11 @@ pub(crate) mod platform {
                 && bare_trigger
                 && no_regular_key
                 && prev_ms > 0
-                && now_ms.saturating_sub(prev_ms) <= 450
+                && now_ms.saturating_sub(prev_ms) <= 650
             {
                 ctx.shared
                     .last_bare_trigger_down_ms
-                    .store(0, Ordering::SeqCst);
+                    .store(now_ms, Ordering::SeqCst);
                 ctx.shared
                     .suppressing_second_tap
                     .store(true, Ordering::SeqCst);

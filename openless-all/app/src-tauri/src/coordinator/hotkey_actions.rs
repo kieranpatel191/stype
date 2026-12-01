@@ -66,6 +66,39 @@ pub(super) fn handle_action_hotkey_pressed(inner: &Arc<Inner>, kind: ActionHotke
                 schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
             }
         }
+        ActionHotkeyKind::AiCommand => {
+            let inner = Arc::clone(inner);
+            async_runtime::spawn(async move {
+                let (phase, current_sid) = {
+                    let st = inner.state.lock();
+                    (st.phase, st.session_id)
+                };
+                match phase {
+                    SessionPhase::Idle => {
+                        inner.command_modifier_pending.store(true, Ordering::SeqCst);
+                        let _ = super::dictation::begin_session(&inner).await;
+                    }
+                    SessionPhase::Starting | SessionPhase::Listening => {
+                        if !inner.command_modifier_seen.load(Ordering::SeqCst) {
+                            inner.command_modifier_seen.store(true, Ordering::SeqCst);
+                            super::dictation::backfill_selection_for_command_mode(
+                                &inner,
+                                current_sid,
+                            );
+                            super::refresh_active_capsule_snapshot(&inner);
+                        } else if phase == SessionPhase::Listening {
+                            let _ = super::dictation::end_session(&inner).await;
+                        } else {
+                            super::dictation::request_stop_during_starting(
+                                &inner,
+                                "ai command stop edge",
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
         // 截图两键:冻屏/截屏放独立线程,不占 async 运行时。
         // 区域截图 = 冻屏蒙层(微信式):整屏瞬间冻结 → 蒙层上原位拖选 →
         // 就地标注 → 双击/Enter 确认才裁剪进剪贴板,Esc 放弃。

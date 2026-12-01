@@ -18,8 +18,8 @@ use super::*;
 
 /// 硬件微动回弹消抖阈值（40ms）：既能过滤物理按键微动抖动，又完整保留 70..450ms 的人类有意双击（用于四合一双按进入 ✦ AI 指令）。
 const HOTKEY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(40);
-/// 四合一「双按」窗口（450ms）：首次按键开录后 450ms 内再次按下，无缝将该轮会话升级为 `✦ AI 指令 / 划词改写` 模式（不断流、不丢首字）。
-const DOUBLE_TAP_COMMAND_WINDOW: std::time::Duration = std::time::Duration::from_millis(450);
+/// 四合一「双按」窗口（600ms）：首次按键开录后 600ms 内再次按下，无缝将该轮会话升级为 `✦ AI 指令 / 划词改写` 模式（不断流、不丢首字）。
+const DOUBLE_TAP_COMMAND_WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
 /// 四合一「长按快说」阈值（280ms）：按住超过 280ms 松开即刻上屏；低于 280ms 轻点松开则保持免提连说。
 const HOLD_TO_SEND_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(280);
 const EXPERT_CONTEXT_MAX_TURNS: usize = 4;
@@ -1123,13 +1123,15 @@ pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
         && elapsed_since_start <= DOUBLE_TAP_COMMAND_WINDOW
         && !inner.command_modifier_seen.load(Ordering::SeqCst)
     {
-        {
+        let current_sid = {
             let mut state = inner.state.lock();
             state.pending_stop = false;
-        }
+            state.session_id
+        };
         inner.command_modifier_seen.store(true, Ordering::SeqCst);
         inner.hold_gesture_active.store(false, Ordering::SeqCst);
         *inner.double_tap_elevated_at.lock() = Some(std::time::Instant::now());
+        backfill_selection_for_command_mode(inner, current_sid);
         log::info!("[coord] 4-in-1 double-tap detected -> elevated active session to ✦ AI Command mode");
         super::refresh_active_capsule_snapshot(inner);
         return;
@@ -1226,6 +1228,40 @@ pub(super) async fn handle_released(inner: &Arc<Inner>) {
     }
 }
 
+pub(super) fn backfill_selection_for_command_mode(
+    inner: &Arc<Inner>,
+    expected_session_id: SessionId,
+) {
+    if inner.active_selection_attached.load(Ordering::SeqCst) {
+        return;
+    }
+    let inner_bg = Arc::clone(inner);
+    tauri::async_runtime::spawn(async move {
+        let captured = tokio::task::spawn_blocking(|| {
+            crate::selection::capture_selection().map(|sel| sel.text)
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+        let Some(text) = captured else {
+            return;
+        };
+        let still_same_session = {
+            let st = inner_bg.state.lock();
+            st.session_id == expected_session_id
+                && matches!(st.phase, SessionPhase::Starting | SessionPhase::Listening)
+        };
+        if still_same_session && !inner_bg.active_selection_attached.load(Ordering::SeqCst) {
+            *inner_bg.active_dictation_selection.lock() = Some(text);
+            inner_bg
+                .active_selection_attached
+                .store(true, Ordering::SeqCst);
+            super::refresh_active_capsule_snapshot(&inner_bg);
+        }
+    });
+}
+
 pub(super) fn request_stop_during_starting(inner: &Arc<Inner>, reason: &str) {
     {
         let mut state = inner.state.lock();
@@ -1265,7 +1301,10 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
     }
     // 翻译模式与四合一模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
     reset_translation_modifier_for_new_session(inner);
-    inner.command_modifier_seen.store(false, Ordering::SeqCst);
+    let initial_command_mode = inner.command_modifier_pending.swap(false, Ordering::SeqCst);
+    inner
+        .command_modifier_seen
+        .store(initial_command_mode, Ordering::SeqCst);
     inner.hold_gesture_active.store(false, Ordering::SeqCst);
     *inner.double_tap_elevated_at.lock() = None;
     let initial_selection = crate::selection::capture_selection_ax_only();
@@ -1273,6 +1312,9 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         .active_selection_attached
         .store(initial_selection.is_some(), Ordering::SeqCst);
     *inner.active_dictation_selection.lock() = initial_selection;
+    if initial_command_mode {
+        backfill_selection_for_command_mode(inner, current_session_id);
+    }
     if inner.prefs.get().hotkey.mode == HotkeyMode::TapOrHold {
         let inner_for_hold = Arc::clone(inner);
         tauri::async_runtime::spawn(async move {

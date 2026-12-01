@@ -12,7 +12,7 @@ import type { HotkeyConflictReport, HotkeyTrigger } from '../../lib/types';
 import { Btn } from '../../pages/_atoms';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 
-export function HotkeyConflictRadar() {
+export function HotkeyConflictRadar({ hideGestureMatrix = false }: { hideGestureMatrix?: boolean } = {}) {
   const { t } = useTranslation();
   const { prefs, refresh } = useHotkeySettings();
   const [report, setReport] = useState<HotkeyConflictReport | null>(null);
@@ -72,57 +72,61 @@ export function HotkeyConflictRadar() {
       }}
     >
       {/* 1. Single-Key 4-in-1 Gesture Matrix */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-        <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
-          {t('v2.hotkey.omniMatrixTitle')}
-        </div>
-        {!isOmniActive && (
-          <Btn
-            size="sm"
-            variant="primary"
-            disabled={busy}
-            onClick={() => void handleAction('enableOmni4In1')}
-          >
-            {t('v2.hotkey.enableOmniBtn')}
-          </Btn>
-        )}
-      </div>
+      {!hideGestureMatrix && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
+              {t('v2.hotkey.omniMatrixTitle')}
+            </div>
+            {!isOmniActive && (
+              <Btn
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => void handleAction('enableOmni4In1')}
+              >
+                {t('v2.hotkey.enableOmniBtn')}
+              </Btn>
+            )}
+          </div>
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-          gap: 6,
-        }}
-      >
-        {[
-          { text: t('v2.hotkey.omniSingle'), accent: 'var(--ol-ink-2)' },
-          { text: t('v2.hotkey.omniHold'), accent: 'var(--ol-blue)' },
-          { text: t('v2.hotkey.omniDouble'), accent: '#4f46e5' },
-          { text: t('v2.hotkey.omniShift'), accent: 'var(--ol-ok)' },
-        ].map((item, idx) => (
           <div
-            key={idx}
             style={{
-              padding: '6px 9px',
-              borderRadius: 'var(--ol-r-sm)',
-              background: 'var(--ol-surface)',
-              border: '0.5px solid var(--ol-line)',
-              fontSize: 11.5,
-              fontWeight: 550,
-              color: item.accent,
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+              gap: 6,
             }}
           >
-            {item.text}
+            {[
+              { text: t('v2.hotkey.omniSingle'), accent: 'var(--ol-ink-2)' },
+              { text: t('v2.hotkey.omniHold'), accent: 'var(--ol-blue)' },
+              { text: t('v2.hotkey.omniDouble'), accent: '#4f46e5' },
+              { text: t('v2.hotkey.omniShift'), accent: 'var(--ol-ok)' },
+            ].map((item, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: 'var(--ol-r-sm)',
+                  background: 'var(--ol-surface)',
+                  border: '0.5px solid var(--ol-line)',
+                  fontSize: 11.5,
+                  fontWeight: 550,
+                  color: item.accent,
+                }}
+              >
+                {item.text}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </>
+      )}
 
       {/* 2. Global Hotkey Conflict Radar */}
       <div
         style={{
-          paddingTop: 8,
-          borderTop: '0.5px solid var(--ol-line-soft)',
+          paddingTop: hideGestureMatrix ? 0 : 8,
+          borderTop: hideGestureMatrix ? 'none' : '0.5px solid var(--ol-line-soft)',
           display: 'grid',
           gap: 8,
         }}

@@ -3,9 +3,11 @@
 import { useTranslation } from 'react-i18next';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { KbdCap } from '../../components/ui/KbdCap';
+import { HotkeyConflictRadar } from '../../features/v2/HotkeyConflictRadar';
 import { defaultQaShortcut } from '../../lib/hotkey';
 import {
   setAcceptSceneSuggestionHotkey,
+  setAiCommandHotkey,
   setAssistantHotkey,
   setAssistantHotkeyMode,
   setReadAloudHotkey,
@@ -21,6 +23,7 @@ import {
   setSwitchStyleHotkey,
   setTranslationHotkey,
 } from '../../lib/ipc';
+import type { HotkeyMode } from '../../lib/types';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Card } from '../_atoms';
 import { SettingRow } from './shared';
@@ -58,7 +61,7 @@ export function ShortcutsSection() {
       <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{t('settings.shortcuts.title')}</div>
       <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginBottom: 6 }}>{desc}</div>
       <SettingRow label={t('settings.shortcuts.startStop')}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
           <ShortcutRecorder
             value={prefs.dictationHotkey}
             alignRecordButton
@@ -68,12 +71,66 @@ export function ShortcutsSection() {
               await savePrefs({ ...prefs, dictationHotkey: binding });
             }}
           />
+          <div style={{ display: 'inline-flex', padding: 2, borderRadius: 'var(--ol-r-md)', background: 'var(--ol-line-soft)', alignSelf: 'flex-start', flexWrap: 'wrap', gap: 2 }}>
+            {([
+              ['tapOrHold', t('v2.hotkey.modeTapOrHold')],
+              ['toggle', t('settings.recording.modeToggle')],
+              ['hold', t('settings.recording.modeHold')],
+            ] as Array<[HotkeyMode, string]>).map(([mode, label]) => {
+              const active = hotkey.mode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={async () => {
+                    await savePrefs({
+                      ...prefs,
+                      hotkey: { ...prefs.hotkey, mode },
+                      v2OmniHotkeyInitialized: true,
+                    });
+                  }}
+                  style={{
+                    padding: '5px 11px',
+                    fontSize: 11.5,
+                    fontWeight: 550,
+                    border: 0,
+                    borderRadius: 'var(--ol-r-sm)',
+                    fontFamily: 'inherit',
+                    background: active ? 'var(--ol-surface)' : 'transparent',
+                    color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                    boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                    cursor: 'default',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
           <div style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
-            {hotkey.mode === 'hold' ? t('hotkey.modeHoldSuffix') : t('hotkey.modeToggleSuffix')}
+            {hotkey.mode === 'tapOrHold'
+              ? t('v2.hotkey.modeTapOrHoldSuffix')
+              : hotkey.mode === 'hold'
+                ? t('hotkey.modeHoldSuffix')
+                : t('hotkey.modeToggleSuffix')}
           </div>
         </div>
       </SettingRow>
+      <HotkeyConflictRadar />
       <div style={groupHeaderStyle}>{t('settings.shortcuts.groupFeatures', '功能快捷键')}</div>
+      <SettingRow
+        label={t('settings.shortcuts.aiCommandRow')}
+        desc={t('settings.shortcuts.aiCommandHint')}
+      >
+        <ShortcutRecorder
+          value={prefs.aiCommandHotkey ?? { primary: '2', modifiers: ['cmd'] }}
+          alignRecordButton
+          onSave={async binding => {
+            await setAiCommandHotkey(binding);
+            await refresh();
+          }}
+        />
+      </SettingRow>
       <SettingRow label={t('translation.hotkey.title', 'Translation shortcut')}>
         <ShortcutRecorder
           value={prefs.translationHotkey}

@@ -353,6 +353,7 @@ let mockSettings: UserPreferences = {
   pasteLastResultHotkey: { primary: 'L', modifiers: defaultAppShortcutModifiers() },
   acceptSceneSuggestionHotkey: { primary: 'Enter', modifiers: defaultAppShortcutModifiers() },
   rawModeHotkey: { primary: '0', modifiers: defaultAppShortcutModifiers() },
+  aiCommandHotkey: { primary: '2', modifiers: ['cmd'] },
   snippetsAfterDictationEnabled: false,
   localAsrActiveModel: 'qwen3-asr-0.6b',
   localAsrMirror: 'huggingface',
@@ -2516,6 +2517,13 @@ export function setAcceptSceneSuggestionHotkey(binding: ShortcutBinding): Promis
 export function setRawModeHotkey(binding: ShortcutBinding): Promise<UserPreferences> {
   return invokeOrMock('set_raw_mode_hotkey', { binding }, () => {
     mockSettings = { ...mockSettings, rawModeHotkey: binding };
+    return { ...mockSettings };
+  });
+}
+
+export function setAiCommandHotkey(binding: ShortcutBinding): Promise<UserPreferences> {
+  return invokeOrMock('set_ai_command_hotkey', { binding }, () => {
+    mockSettings = { ...mockSettings, aiCommandHotkey: binding };
     return { ...mockSettings };
   });
 }

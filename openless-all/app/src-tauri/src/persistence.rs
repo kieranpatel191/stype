@@ -1211,7 +1211,8 @@ impl PreferencesStore {
         let dir = data_dir()?;
         ensure_dir(&dir)?;
         let path = dir.join(PREFERENCES_FILE);
-        let prefs = if path.exists() {
+        #[cfg(not(test))]
+        let mut prefs = if path.exists() {
             read_or_default::<UserPreferences>(&path).unwrap_or_else(|e| {
                 log::warn!(
                     "[prefs] load {} failed, using defaults: {}",
@@ -1223,6 +1224,25 @@ impl PreferencesStore {
         } else {
             UserPreferences::default()
         };
+        #[cfg(test)]
+        let prefs = if path.exists() {
+            read_or_default::<UserPreferences>(&path).unwrap_or_else(|_| UserPreferences::default())
+        } else {
+            UserPreferences::default()
+        };
+        #[cfg(not(test))]
+        if path.exists() && !prefs.v2_omni_hotkey_initialized {
+            if prefs.hotkey.mode == crate::types::HotkeyMode::Toggle {
+                prefs.hotkey.mode = crate::types::HotkeyMode::TapOrHold;
+                log::info!(
+                    "[prefs] migrated legacy Toggle hotkey mode to Stype 2.0 4-in-1 TapOrHold"
+                );
+            }
+            prefs.v2_omni_hotkey_initialized = true;
+            if let Ok(json) = serde_json::to_vec_pretty(&prefs) {
+                let _ = atomic_write(&path, &json);
+            }
+        }
         Ok(Self {
             path,
             state: Mutex::new(prefs),

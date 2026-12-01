@@ -189,6 +189,7 @@ struct Inner {
     paste_last_result_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     accept_scene_suggestion_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     raw_mode_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
+    ai_command_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     read_aloud_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     assistant_hotkey: Mutex<Option<AssistantHotkeyMonitor>>,
     screenshot_area_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
@@ -202,6 +203,8 @@ struct Inner {
     translation_modifier_pending_at: Mutex<Option<Instant>>,
     /// Stype 2.0 四合一「双按 / 显式 ✦ AI 指令」状态标记。
     command_modifier_seen: AtomicBool,
+    /// Stype 2.0 独立 ✦ AI 指令热键触发的新会话预置标记。
+    command_modifier_pending: AtomicBool,
     /// Stype 2.0 四合一「长按快说 (≥280ms)」状态标记。
     hold_gesture_active: AtomicBool,
     /// Stype 2.0 本轮启动时无损读取到的目标应用选区快照。
@@ -266,6 +269,7 @@ enum ActionHotkeyKind {
     PasteLastResult,
     AcceptSceneSuggestion,
     RawMode,
+    AiCommand,
     ReadAloud,
     ScreenshotArea,
     ScreenshotFull,
@@ -339,6 +343,7 @@ impl Coordinator {
                     paste_last_result_hotkey: Mutex::new(None),
                     accept_scene_suggestion_hotkey: Mutex::new(None),
                     raw_mode_hotkey: Mutex::new(None),
+                    ai_command_hotkey: Mutex::new(None),
                     read_aloud_hotkey: Mutex::new(None),
                     assistant_hotkey: Mutex::new(None),
                     screenshot_area_hotkey: Mutex::new(None),
@@ -348,6 +353,7 @@ impl Coordinator {
                     translation_modifier_seen: AtomicBool::new(false),
                     translation_modifier_pending_at: Mutex::new(None),
                     command_modifier_seen: AtomicBool::new(false),
+                command_modifier_pending: AtomicBool::new(false),
                     hold_gesture_active: AtomicBool::new(false),
                     active_selection_attached: AtomicBool::new(false),
                     active_dictation_selection: Mutex::new(None),
@@ -431,6 +437,7 @@ impl Coordinator {
                 paste_last_result_hotkey: Mutex::new(None),
                 accept_scene_suggestion_hotkey: Mutex::new(None),
                 raw_mode_hotkey: Mutex::new(None),
+                ai_command_hotkey: Mutex::new(None),
                 read_aloud_hotkey: Mutex::new(None),
                 assistant_hotkey: Mutex::new(None),
                 screenshot_area_hotkey: Mutex::new(None),
@@ -440,6 +447,7 @@ impl Coordinator {
                 translation_modifier_seen: AtomicBool::new(false),
                 translation_modifier_pending_at: Mutex::new(None),
                 command_modifier_seen: AtomicBool::new(false),
+                command_modifier_pending: AtomicBool::new(false),
                 hold_gesture_active: AtomicBool::new(false),
                 active_selection_attached: AtomicBool::new(false),
                 active_dictation_selection: Mutex::new(None),
@@ -685,6 +693,19 @@ impl Coordinator {
             .enable_mask(&self.inner, action_hotkey_mask(ActionHotkeyKind::RawMode));
     }
 
+    pub fn start_ai_command_hotkey_listener(&self) {
+        self.inner
+            .hotkey_registry
+            .enable_mask(&self.inner, action_hotkey_mask(ActionHotkeyKind::AiCommand));
+    }
+
+    pub fn stop_ai_command_hotkey_listener(&self) {
+        self.inner
+            .hotkey_registry
+            .disable_mask(action_hotkey_mask(ActionHotkeyKind::AiCommand));
+        take_action_hotkey_on_main_thread(&self.inner, ActionHotkeyKind::AiCommand);
+    }
+
     pub fn start_read_aloud_hotkey_listener(&self) {
         self.inner
             .hotkey_registry
@@ -921,6 +942,10 @@ impl Coordinator {
 
     pub fn update_raw_mode_hotkey_binding(&self) {
         self.update_action_hotkey_binding(ActionHotkeyKind::RawMode);
+    }
+
+    pub fn update_ai_command_hotkey_binding(&self) {
+        self.update_action_hotkey_binding(ActionHotkeyKind::AiCommand);
     }
 
     pub fn update_read_aloud_hotkey_binding(&self) {

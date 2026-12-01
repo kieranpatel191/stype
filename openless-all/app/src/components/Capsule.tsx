@@ -24,11 +24,12 @@ import type {
 interface AudioBarsProps {
   level: number;
   commandMode?: boolean;
+  holdMode?: boolean;
 }
 
-function AudioBars({ level, commandMode = false }: AudioBarsProps) {
-  const envelope = [0.55, 0.85, 1.0, 0.85, 0.55];
-  const base = 2;
+function AudioBars({ level, commandMode = false, holdMode = false }: AudioBarsProps) {
+  const envelope = commandMode ? [0.45, 0.72, 0.92, 1.0, 0.92, 0.72, 0.45] : [0.55, 0.85, 1.0, 0.85, 0.55];
+  const base = 2.5;
   const max = 24;
   const voice = Math.min(1, Math.max(0, level));
   const silenceGate = 0.012;
@@ -42,8 +43,8 @@ function AudioBars({ level, commandMode = false }: AudioBarsProps) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 3,
-        width: 42,
+        gap: commandMode ? 2.5 : 3,
+        width: commandMode ? 52 : 42,
         height: max,
       }}
     >
@@ -55,12 +56,13 @@ function AudioBars({ level, commandMode = false }: AudioBarsProps) {
             width: 3,
             height: base + (max - base) * visualVoice * env,
             borderRadius: 999,
-            background: commandMode ? '#4f46e5' : 'var(--ol-rec)',
-            opacity: 0.95,
+            background: commandMode
+              ? 'linear-gradient(180deg, #c7d2fe 0%, #818cf8 100%)'
+              : holdMode
+                ? 'var(--ol-blue)'
+                : 'var(--ol-rec)',
+            opacity: 0.96,
             transformOrigin: 'center',
-            // 0.08s 在 60Hz audio-level 更新下太快，每次 re-render 都重启 transition，
-            // 视觉上是阶梯式跳变。延长到 0.18s 让多次 update 在曲线内平滑混合，
-            // easeOutExpo-like 缓动让圆点→长条的形变自然顺滑（用户原话"圆形跳成矩形"）。
             transition: 'height 0.18s cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         />
@@ -106,13 +108,13 @@ function CenterText({ os, kind, text, color = 'var(--ol-ink-3)' }: CenterTextPro
 interface CircleButtonProps {
   variant: 'cancel' | 'confirm';
   enabled: boolean;
+  darkSurface?: boolean;
   onClick: () => void;
 }
 
-function CircleButton({ variant, enabled, onClick }: CircleButtonProps) {
+function CircleButton({ variant, enabled, darkSurface = false, onClick }: CircleButtonProps) {
   const { t } = useTranslation();
   const isCancel = variant === 'cancel';
-  // confirm 是主操作锚点，纯白；cancel 半透 + 自带 backdrop blur 跟 pill 拉开层级。
   const useBackdrop = isCancel;
   return (
     <button
@@ -123,11 +125,17 @@ function CircleButton({ variant, enabled, onClick }: CircleButtonProps) {
         width: 28,
         height: 28,
         borderRadius: 999,
-        background: isCancel ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.92)',
+        background: darkSurface
+          ? isCancel
+            ? 'rgba(255, 255, 255, 0.14)'
+            : 'rgba(224, 231, 255, 0.95)'
+          : isCancel
+            ? 'rgba(255, 255, 255, 0.55)'
+            : 'rgba(255, 255, 255, 0.92)',
         backdropFilter: useBackdrop ? 'blur(12px) saturate(160%)' : 'none',
         WebkitBackdropFilter: useBackdrop ? 'blur(12px) saturate(160%)' : 'none',
-        color: 'var(--ol-ink)',
-        border: '0.8px solid rgba(0, 0, 0, 0.08)',
+        color: darkSurface ? (isCancel ? '#f8fafc' : '#1e1b4b') : 'var(--ol-ink)',
+        border: darkSurface ? '0.8px solid rgba(255, 255, 255, 0.18)' : '0.8px solid rgba(0, 0, 0, 0.08)',
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -162,6 +170,7 @@ interface PillProps {
   liveTranscript?: string;
   captionBottom: number | string;
   commandMode?: boolean;
+  holdMode?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -207,7 +216,7 @@ function latestCaptionSentences(text: string): string[] {
   return sentences.slice(-2);
 }
 
-function Pill({ os, state, level, insertedChars, message, liveTranscript, captionBottom, commandMode = false, onCancel, onConfirm }: PillProps) {
+function Pill({ os, state, level, insertedChars, message, liveTranscript, captionBottom, commandMode = false, holdMode = false, onCancel, onConfirm }: PillProps) {
   const { t } = useTranslation();
   const metrics = getCapsulePillMetrics(os);
   const processingLayout = getCapsuleMessageLayout(os, 'processing');
@@ -251,13 +260,13 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
 
   let center: JSX.Element;
   if (state === 'recording') {
-    center = <AudioBars level={level} commandMode={commandMode} />;
+    center = <AudioBars level={level} commandMode={commandMode} holdMode={holdMode} />;
   } else {
     switch (state) {
       case 'transcribing':
       case 'polishing':
         center = message ? (
-          <CenterText os={os} kind="processing" text={message} color={commandMode ? '#4f46e5' : 'var(--ol-ink-2)'} />
+          <CenterText os={os} kind="processing" text={message} color={commandMode ? '#e0e7ff' : 'var(--ol-ink-2)'} />
         ) : (
           <div
             style={{
@@ -285,7 +294,7 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
                 paddingBlock: 1,
                 color: 'var(--ol-ink-2)',
                 backgroundImage: commandMode
-                  ? 'linear-gradient(100deg, #4338ca 0%, #4338ca 35%, #a855f7 50%, #4338ca 65%, #4338ca 100%)'
+                  ? 'linear-gradient(100deg, #e0e7ff 0%, #e0e7ff 32%, #c084fc 50%, #e0e7ff 68%, #e0e7ff 100%)'
                   : 'linear-gradient(100deg, var(--ol-ink) 0%, var(--ol-ink) 35%, var(--ol-blue) 50%, var(--ol-ink) 65%, var(--ol-ink) 100%)',
                 backgroundSize: '220% auto',
                 WebkitBackgroundClip: 'text',
@@ -380,28 +389,36 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
           height: metrics.height,
           boxSizing: metrics.boxSizing,
           borderRadius: 999,
-          background: 'rgba(255, 255, 255, 0.85)',
+          background: commandMode
+            ? 'linear-gradient(135deg, rgba(16, 18, 30, 0.96) 0%, rgba(44, 41, 108, 0.95) 100%)'
+            : 'rgba(255, 255, 255, 0.88)',
           backdropFilter: useBackdrop ? 'blur(28px) saturate(180%)' : 'none',
           WebkitBackdropFilter: useBackdrop ? 'blur(28px) saturate(180%)' : 'none',
           border: commandMode
-            ? '1px solid rgba(79, 70, 229, 0.52)'
-            : '1px solid rgba(255, 255, 255, 0.55)',
+            ? '1px solid rgba(129, 140, 248, 0.62)'
+            : holdMode
+              ? '1px solid rgba(37, 99, 235, 0.55)'
+              : '1px solid rgba(255, 255, 255, 0.55)',
           boxShadow: os === 'win'
             ? `0 10px 24px -14px rgba(0, 0, 0, ${(0.24 + ambient * 0.06).toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.55)`
-            : `0 18px 50px -10px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.55)`,
-          color: 'var(--ol-ink)',
+            : commandMode
+              ? `0 20px 52px -10px rgba(49, 46, 129, ${(0.46 + ambient * 0.14).toFixed(3)}), 0 0 0 1px rgba(129, 140, 248, 0.22)`
+              : holdMode
+                ? `0 18px 50px -10px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 2px var(--ol-blue-ring)`
+                : `0 18px 50px -10px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.55)`,
+          color: commandMode ? '#f8fafc' : 'var(--ol-ink)',
           fontFamily: 'var(--ol-font-sans)',
           transform: `scale(${scale.toFixed(4)})`,
           transformOrigin: 'center',
-          transition: 'transform 0.08s var(--ol-motion-quick), box-shadow 0.08s var(--ol-motion-quick)',
+          transition: 'transform 0.08s var(--ol-motion-quick), box-shadow 0.16s var(--ol-motion-quick), background 0.18s var(--ol-motion-soft)',
           willChange: 'transform, box-shadow',
         }}
       >
-        <CircleButton variant="cancel" enabled={enabled} onClick={onCancel} />
+        <CircleButton variant="cancel" enabled={enabled} darkSurface={commandMode} onClick={onCancel} />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           {center}
         </div>
-        <CircleButton variant="confirm" enabled={enabled} onClick={onConfirm} />
+        <CircleButton variant="confirm" enabled={enabled} darkSurface={commandMode} onClick={onConfirm} />
       </div>
     </>
   );
@@ -1046,6 +1063,7 @@ export function Capsule() {
           ? hostMetrics.bottomInset + metrics.height + 10
           : 'calc(50% + 48px)'}
         commandMode={commandMode}
+        holdMode={gestureHint === 'holdToSend'}
         onCancel={onCancel}
         onConfirm={onConfirm}
       />

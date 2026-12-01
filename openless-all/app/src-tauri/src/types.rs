@@ -2074,6 +2074,9 @@ pub struct UserPreferences {
     /// 切回原文模式并把最近一次听写原文重新输出。默认 Cmd/Ctrl+Shift+0。
     #[serde(default = "default_raw_mode_hotkey")]
     pub raw_mode_hotkey: ShortcutBinding,
+    /// Stype 2.0：独立 ✦ AI 指令 / 选区原位改写快捷键（默认 ⌘2 / Ctrl+2；与四合一双按主键并存）。
+    #[serde(default = "default_ai_command_hotkey")]
+    pub ai_command_hotkey: ShortcutBinding,
     /// 朗读选中/指向内容(默认 ⌘3,与划词问答 ⌘1 心智一致)。
     #[serde(default = "default_read_aloud_hotkey")]
     pub read_aloud_hotkey: ShortcutBinding,
@@ -2234,6 +2237,9 @@ pub struct UserPreferences {
     /// Stype 2.0：当四合一主键与外部软件（如 Claude Desktop 双击 Option）冲突时，开启内核级双按独占接管。
     #[serde(default)]
     pub exclusive_hotkey_takeover: bool,
+    /// Stype 2.0：是否已完成旧版切换式热键向四合一全能键（tapOrHold）的首次无损升级。
+    #[serde(default)]
+    pub v2_omni_hotkey_initialized: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2350,6 +2356,7 @@ struct UserPreferencesWire {
     paste_last_result_hotkey: Option<ShortcutBinding>,
     accept_scene_suggestion_hotkey: Option<ShortcutBinding>,
     raw_mode_hotkey: Option<ShortcutBinding>,
+    ai_command_hotkey: Option<ShortcutBinding>,
     read_aloud_hotkey: Option<ShortcutBinding>,
     screenshot_area_hotkey: Option<ShortcutBinding>,
     screenshot_full_hotkey: Option<ShortcutBinding>,
@@ -2432,6 +2439,8 @@ struct UserPreferencesWire {
     privacy_air_gap: PrivacyAirGapConfig,
     #[serde(default)]
     exclusive_hotkey_takeover: bool,
+    #[serde(default)]
+    v2_omni_hotkey_initialized: bool,
 }
 
 impl Default for UserPreferencesWire {
@@ -2479,6 +2488,7 @@ impl Default for UserPreferencesWire {
             paste_last_result_hotkey: None,
             accept_scene_suggestion_hotkey: None,
             raw_mode_hotkey: None,
+            ai_command_hotkey: None,
             read_aloud_hotkey: None,
             screenshot_area_hotkey: None,
             screenshot_full_hotkey: None,
@@ -2523,6 +2533,7 @@ impl Default for UserPreferencesWire {
             auto_send_enter_apps: prefs.auto_send_enter_apps,
             privacy_air_gap: prefs.privacy_air_gap,
             exclusive_hotkey_takeover: prefs.exclusive_hotkey_takeover,
+            v2_omni_hotkey_initialized: prefs.v2_omni_hotkey_initialized,
         }
     }
 }
@@ -2602,6 +2613,9 @@ impl<'de> Deserialize<'de> for UserPreferences {
                 .accept_scene_suggestion_hotkey
                 .unwrap_or_else(default_accept_scene_suggestion_hotkey),
             raw_mode_hotkey: wire.raw_mode_hotkey.unwrap_or_else(default_raw_mode_hotkey),
+            ai_command_hotkey: wire
+                .ai_command_hotkey
+                .unwrap_or_else(default_ai_command_hotkey),
             read_aloud_hotkey: wire
                 .read_aloud_hotkey
                 .unwrap_or_else(default_read_aloud_hotkey),
@@ -2655,7 +2669,25 @@ impl<'de> Deserialize<'de> for UserPreferences {
             auto_send_enter_apps: wire.auto_send_enter_apps,
             privacy_air_gap: wire.privacy_air_gap,
             exclusive_hotkey_takeover: wire.exclusive_hotkey_takeover,
+            v2_omni_hotkey_initialized: wire.v2_omni_hotkey_initialized,
         })
+    }
+}
+
+fn default_ai_command_hotkey() -> ShortcutBinding {
+    #[cfg(target_os = "macos")]
+    {
+        ShortcutBinding {
+            primary: "2".into(),
+            modifiers: vec!["cmd".into()],
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ShortcutBinding {
+            primary: "2".into(),
+            modifiers: vec!["ctrl".into()],
+        }
     }
 }
 
@@ -3128,6 +3160,7 @@ impl Default for UserPreferences {
             paste_last_result_hotkey: default_paste_last_result_hotkey(),
             accept_scene_suggestion_hotkey: default_accept_scene_suggestion_hotkey(),
             raw_mode_hotkey: default_raw_mode_hotkey(),
+            ai_command_hotkey: default_ai_command_hotkey(),
             read_aloud_hotkey: default_read_aloud_hotkey(),
             screenshot_area_hotkey: default_screenshot_area_hotkey(),
             screenshot_full_hotkey: default_screenshot_full_hotkey(),
@@ -3172,6 +3205,7 @@ impl Default for UserPreferences {
             auto_send_enter_apps: Vec::new(),
             privacy_air_gap: PrivacyAirGapConfig::default(),
             exclusive_hotkey_takeover: false,
+            v2_omni_hotkey_initialized: true,
         }
     }
 }

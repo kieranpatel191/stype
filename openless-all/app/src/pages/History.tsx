@@ -24,6 +24,7 @@ import {
   pasteLastResult,
   repolishWithStylePack,
   saveStyleMemory,
+  searchHistoryEntries,
   updateHistoryFinalText,
 } from '../lib/ipc';
 import { commitStyleLearningCandidate } from '../lib/styleLearningActions';
@@ -124,6 +125,8 @@ export function History({
   const MODE_LABEL = useModeLabel();
   const [filter, setFilter] = useState<'all' | PolishMode>('all');
   const [query, setQuery] = useState('');
+  const [ftsMatches, setFtsMatches] = useState<DictationSession[] | null>(null);
+  const [ftsElapsedMs, setFtsElapsedMs] = useState<string | null>(null);
   const [changedOnly, setChangedOnly] = useState(false);
   const [items, setItems] = useState<DictationSession[]>([]);
   const [snippetItems, setSnippetItems] = useState<Snippet[]>([]);
@@ -182,9 +185,39 @@ export function History({
     }
   }, []);
 
+  useEffect(() => {
+    const clean = query.trim();
+    if (!clean) {
+      setFtsMatches(null);
+      setFtsElapsedMs(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const t0 = performance.now();
+    void searchHistoryEntries(clean, 100)
+      .then(rows => {
+        if (cancelled) return;
+        const ms = Math.max(0.1, performance.now() - t0).toFixed(1);
+        setFtsMatches(rows);
+        setFtsElapsedMs(ms);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFtsMatches(null);
+          setFtsElapsedMs(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [query, items.length]);
+
   const filtered = useMemo(
-    () => filterHistorySessions(items, { mode: filter, query, changedOnly }),
-    [items, filter, query, changedOnly],
+    () =>
+      ftsMatches && query.trim()
+        ? filterHistorySessions(ftsMatches, { mode: filter, query: '', changedOnly })
+        : filterHistorySessions(items, { mode: filter, query, changedOnly }),
+    [items, ftsMatches, filter, query, changedOnly],
   );
   const item = useMemo(
     () => filtered.find(s => s.id === selectedId) || filtered[0],
@@ -623,8 +656,24 @@ export function History({
                 </button>
               )}
             </div>
-            <div style={{ marginTop: 7, fontSize: 11, color: 'var(--ol-ink-4)' }}>
-              {t('history.summary', { total: items.length, shown: filtered.length })}
+            <div style={{ marginTop: 7, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: 'var(--ol-ink-4)' }}>
+              <span>{t('history.summary', { total: items.length, shown: filtered.length })}</span>
+              {ftsElapsedMs && (
+                <span
+                  style={{
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    background: 'var(--ol-blue-soft)',
+                    color: 'var(--ol-accent-text)',
+                    fontFamily: 'var(--ol-font-mono)',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {t('v2.omniHub.ftsBadge', { ms: ftsElapsedMs })}
+                </span>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 10 }}>
               {FILTERS.map(f => (

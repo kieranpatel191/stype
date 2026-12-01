@@ -553,6 +553,7 @@ pub fn run() {
             commands::inspect_hotkey_conflicts,
             commands::resolve_hotkey_conflict,
             commands::toggle_dictation_command_mode,
+            commands::set_ai_command_hotkey,
             commands::validate_provider_credentials,
             commands::list_provider_models,
             commands::local_asr_get_settings,
@@ -596,6 +597,7 @@ pub fn run() {
                 coordinator.start_paste_last_result_hotkey_listener();
                 coordinator.start_accept_scene_suggestion_hotkey_listener();
                 coordinator.start_raw_mode_hotkey_listener();
+                coordinator.start_ai_command_hotkey_listener();
                 coordinator.start_read_aloud_hotkey_listener();
                 coordinator.start_assistant_hotkey_listener();
                 coordinator.start_screenshot_hotkey_listeners();
@@ -644,6 +646,7 @@ pub fn run() {
                 coordinator.stop_paste_last_result_hotkey_listener();
                 coordinator.stop_accept_scene_suggestion_hotkey_listener();
                 coordinator.stop_raw_mode_hotkey_listener();
+                coordinator.stop_ai_command_hotkey_listener();
                 coordinator.stop_read_aloud_hotkey_listener();
                 coordinator.stop_assistant_hotkey_listener();
                 coordinator.stop_screenshot_hotkey_listeners();

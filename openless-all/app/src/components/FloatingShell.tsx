@@ -24,20 +24,30 @@ import {
   confirmPendingSnippet,
   dismissPendingSnippet,
   getCredentials,
+  inspectHotkeyConflicts,
   isTauri,
   listenDictationResultCard,
   listenSnippetConfirmation,
   listenSnippetConfirmationResolved,
+  resolveHotkeyConflict,
 } from '../lib/ipc';
-import type { DictationResultCardPayload, InsertStatus, SnippetConfirmationPayload, SnippetDraft } from '../lib/types';
+import type {
+  DictationResultCardPayload,
+  HotkeyConflictItem,
+  InsertStatus,
+  SnippetConfirmationPayload,
+  SnippetDraft,
+} from '../lib/types';
 import {
   PROVIDER_SETUP_PROMPT_DEFERRED_KEY,
   shouldShowProviderSetupPrompt,
 } from '../lib/providerSetup';
 import { type SettingsSectionId } from '../pages/Settings';
+import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { useAppState, type AppTab } from '../state/useAppState';
 
 const SettingsModal = lazy(() => import('./SettingsModal').then(module => ({ default: module.SettingsModal })));
+const OmniCommandHub = lazy(() => import('../pages/OmniCommandHub').then(module => ({ default: module.OmniCommandHub })));
 const History = lazy(() => import('../pages/History').then(module => ({ default: module.History })));
 const Snippets = lazy(() => import('../pages/Snippets').then(module => ({ default: module.Snippets })));
 const Vocab = lazy(() => import('../pages/Vocab').then(module => ({ default: module.Vocab })));
@@ -60,6 +70,7 @@ interface NavItem {
 
 const NAV_BASE: Array<Omit<NavItem, 'name'>> = [
   { id: 'overview', icon: 'overview', cmp: Overview },
+  { id: 'omniHub', icon: 'bolt', cmp: OmniCommandHub },
   { id: 'assistant', icon: 'assistant', cmp: AssistantHub },
   { id: 'history', icon: 'history', cmp: History },
   { id: 'snippets', icon: 'doc', cmp: Snippets },
@@ -89,10 +100,14 @@ export function FloatingShell({ os: osProp, initialTab = 'overview', initialSett
 
 function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initialTab: AppTab; initialSettings: boolean }) {
   const { t } = useTranslation();
+  const { prefs, refresh: refreshHotkeySettings } = useHotkeySettings();
   const { currentTab, setCurrentTab, settingsOpen, setSettingsOpen } = useAppState(initialTab, initialSettings);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSectionId | undefined>();
   const [providerPromptOpen, setProviderPromptOpen] = useState(false);
   const [hotkeyModePromptOpen, setHotkeyModePromptOpen] = useState(false);
+  const [activeConflict, setActiveConflict] = useState<HotkeyConflictItem | null>(null);
+  const [conflictBannerDismissed, setConflictBannerDismissed] = useState(false);
+  const [conflictBusy, setConflictBusy] = useState(false);
   const [vocabPrefillDraft, setVocabPrefillDraft] = useState<VocabPrefillDraft | null>(null);
   const [snippetPrefillDraft, setSnippetPrefillDraft] = useState<SnippetDraft | null>(null);
   const [resultCard, setResultCard] = useState<DictationResultCardPayload | null>(null);
@@ -156,6 +171,20 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
       setHotkeyModePromptOpen(true);
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void inspectHotkeyConflicts()
+      .then(report => {
+        if (cancelled) return;
+        const unresolved = report.conflicts.find(c => c.severity !== 'resolved') ?? null;
+        setActiveConflict(unresolved);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [prefs?.hotkey.trigger, prefs?.hotkey.mode, prefs?.exclusiveHotkeyTakeover]);
 
   // 之前监听的 NAVIGATE_LOCAL_ASR_EVENT 已无意义——「模型设置」独立 tab 已下线，
   // 模型管理 UI 现在通过 Settings → Advanced 的 <LocalAsr embedded /> 渲染，
@@ -465,6 +494,99 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                 flexDirection: 'column',
               }}
             >
+              {activeConflict && !conflictBannerDismissed && displayTab !== 'omniHub' && (
+                <div
+                  style={{
+                    marginBottom: 14,
+                    padding: '10px 14px',
+                    borderRadius: 'var(--ol-r-md)',
+                    background: 'var(--ol-warn-soft)',
+                    border: '0.5px solid rgba(217, 119, 6, 0.38)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ minWidth: 220, flex: 1 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ol-warn)' }}>
+                      {t('v2.omniHub.bannerConflictTitle', {
+                        app: activeConflict.appName,
+                        shortcut: activeConflict.shortcutLabel,
+                      })}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ol-ink-2)', marginTop: 2 }}>
+                      {t('v2.omniHub.bannerConflictDesc')}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {activeConflict.canTakeover && (
+                      <button
+                        type="button"
+                        disabled={conflictBusy}
+                        onClick={async () => {
+                          setConflictBusy(true);
+                          try {
+                            await resolveHotkeyConflict('takeover', {
+                              conflictId: activeConflict.id,
+                              enableOmniMode: true,
+                            });
+                            await refreshHotkeySettings();
+                            setActiveConflict(null);
+                          } finally {
+                            setConflictBusy(false);
+                          }
+                        }}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: 'var(--ol-r-sm)',
+                          border: 0,
+                          background: 'var(--ol-blue)',
+                          color: 'var(--ol-white)',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          fontFamily: 'inherit',
+                          cursor: 'default',
+                        }}
+                      >
+                        {t('v2.omniHub.bannerTakeoverBtn')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCurrentTab('omniHub')}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: 'var(--ol-r-sm)',
+                        border: '0.5px solid var(--ol-line-strong)',
+                        background: 'var(--ol-surface)',
+                        color: 'var(--ol-ink)',
+                        fontSize: 12,
+                        fontWeight: 550,
+                        fontFamily: 'inherit',
+                        cursor: 'default',
+                      }}
+                    >
+                      {t('v2.omniHub.bannerManageBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConflictBannerDismissed(true)}
+                      aria-label={t('common.close')}
+                      style={{
+                        padding: 4,
+                        border: 0,
+                        background: 'transparent',
+                        color: 'var(--ol-ink-3)',
+                        cursor: 'default',
+                      }}
+                    >
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
               <Suspense fallback={<PageLoading label={t('common.loading')} />}>
                 {displayTab === 'overview' ? (
                   <Overview
@@ -472,6 +594,8 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                     onOpenSettings={openSettings}
                     onNavigate={navigateFromOverview}
                   />
+                ) : displayTab === 'omniHub' ? (
+                  <OmniCommandHub onOpenSettings={openSettings} onNavigate={setCurrentTab} />
                 ) : displayTab === 'history' ? (
                   <History
                     onLearnFromHistory={draft => {

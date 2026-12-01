@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 export type AppTab =
   | 'overview'
+  | 'omniHub'
   | 'history'
   | 'vocab'
   | 'snippets'

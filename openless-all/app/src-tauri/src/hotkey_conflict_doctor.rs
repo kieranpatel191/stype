@@ -195,6 +195,11 @@ fn inspect_internal_stype_conflicts(
     let internal_bindings: &[(&str, &str, Option<&ShortcutBinding>)] = &[
         ("stype_qa", "Stype 划词问答热键", prefs.qa_hotkey.as_ref()),
         (
+            "stype_ai_command",
+            "Stype AI 指令热键",
+            Some(&prefs.ai_command_hotkey),
+        ),
+        (
             "stype_assistant",
             "Stype 语音助手热键",
             prefs.assistant_hotkey.as_ref(),

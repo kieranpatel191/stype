@@ -30,7 +30,7 @@ interface OverviewProps {
 }
 
 type PermissionProbeStatus = PermissionStatus | 'loading' | 'error';
-type OverviewNavTarget = 'history' | 'assistant' | 'snippets' | 'vocab' | 'style' | 'styleMemory' | 'translation' | 'selectionAsk';
+type OverviewNavTarget = 'omniHub' | 'history' | 'assistant' | 'snippets' | 'vocab' | 'style' | 'styleMemory' | 'translation' | 'selectionAsk';
 type FirstTestKind =
   | 'checking'
   | 'ready'
@@ -347,6 +347,36 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
         )}
 
         {showToolkit && guidanceStack}
+
+        <div
+          style={{
+            marginBottom: 14,
+            padding: '10px 14px',
+            borderRadius: 'var(--ol-r-md)',
+            background: 'var(--ol-surface-2)',
+            border: '0.5px solid var(--ol-line)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Pill tone="blue">{t('v2.omniHub.overviewEntryBadge')}</Pill>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
+                {t('v2.omniHub.overviewEntryTitle')}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>
+                {t('v2.omniHub.overviewEntryDesc')}
+              </div>
+            </div>
+          </div>
+          <Btn size="sm" variant="ghost" icon="bolt" onClick={() => onNavigate?.('omniHub')}>
+            {t('v2.omniHub.overviewEntryBtn')}
+          </Btn>
+        </div>
 
         <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
           <TodayCard

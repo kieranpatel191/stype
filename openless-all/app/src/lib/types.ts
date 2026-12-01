@@ -538,6 +538,8 @@ export interface UserPreferences {
   acceptSceneSuggestionHotkey: ShortcutBinding;
   /** 切回原文模式并把最近一次听写原文重新输出。 */
   rawModeHotkey: ShortcutBinding;
+  /** 独立 ✦ AI 指令 / 选区原位改写快捷键（默认 ⌘2 / Ctrl+2；与四合一双按主键并存）。 */
+  aiCommandHotkey?: ShortcutBinding;
   /** 听写结束后是否用 ASR 文本做本地 Snippets 触发检测。默认关闭。 */
   snippetsAfterDictationEnabled: boolean;
   /** 本地 Qwen3-ASR 当前激活的模型 id。仅在 activeAsrProvider === 'local-qwen3' 时有意义。 */
@@ -590,6 +592,7 @@ export interface UserPreferences {
   autoSendEnterApps?: string[];
   privacyAirGap?: PrivacyAirGapConfig;
   exclusiveHotkeyTakeover?: boolean;
+  v2OmniHotkeyInitialized?: boolean;
 }
 
 export type HotkeyConflictGesture = 'singleTap' | 'doubleTap' | 'hold' | 'combo';

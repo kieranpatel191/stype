@@ -430,6 +430,52 @@ pub fn set_raw_mode_hotkey(
     Ok(prefs)
 }
 
+#[tauri::command]
+pub fn set_ai_command_hotkey(
+    coord: CoordinatorState<'_>,
+    app: AppHandle,
+    binding: ShortcutBinding,
+) -> Result<UserPreferences, String> {
+    crate::shortcut_binding::validate_binding(&binding).map_err(|e| e.to_string())?;
+    reject_modifier_only_action_shortcut(&binding)?;
+    let prefs = coord
+        .prefs()
+        .update(|prefs| {
+            reject_hotkey_overlap(
+                &prefs.dictation_hotkey,
+                &binding,
+                "AI 指令快捷键不能和听写快捷键相同",
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(qa_hotkey) = prefs.qa_hotkey.as_ref() {
+                reject_hotkey_overlap(
+                    qa_hotkey,
+                    &binding,
+                    "AI 指令快捷键不能和划词问答快捷键相同",
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+            }
+            reject_hotkey_overlap(
+                &prefs.read_aloud_hotkey,
+                &binding,
+                "AI 指令快捷键不能和朗读快捷键相同",
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            reject_hotkey_overlap(
+                &prefs.raw_mode_hotkey,
+                &binding,
+                "AI 指令快捷键不能和原文模式快捷键相同",
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            prefs.ai_command_hotkey = binding.clone();
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    coord.update_ai_command_hotkey_binding();
+    emit_prefs_changed(&app, &prefs);
+    Ok(prefs)
+}
+
 pub(super) fn reject_modifier_only_action_shortcut(binding: &ShortcutBinding) -> Result<(), String> {
     if binding.modifiers.is_empty()
         && (binding.primary.eq_ignore_ascii_case("shift")

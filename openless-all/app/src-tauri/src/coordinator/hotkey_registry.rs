@@ -12,7 +12,7 @@ pub(super) const HOTKEY_MASK_COMBO: u32 = 1 << 1;
 pub(super) const HOTKEY_MASK_TRANSLATION: u32 = 1 << 2;
 pub(super) const HOTKEY_MASK_ASSISTANT: u32 = 1 << 3;
 
-const ALL_ACTION_HOTKEY_KINDS: [ActionHotkeyKind; 16] = [
+const ALL_ACTION_HOTKEY_KINDS: [ActionHotkeyKind; 17] = [
     ActionHotkeyKind::SwitchStyle,
     ActionHotkeyKind::OpenApp,
     ActionHotkeyKind::SceneRecognition,
@@ -26,6 +26,7 @@ const ALL_ACTION_HOTKEY_KINDS: [ActionHotkeyKind; 16] = [
     ActionHotkeyKind::PasteLastResult,
     ActionHotkeyKind::AcceptSceneSuggestion,
     ActionHotkeyKind::RawMode,
+    ActionHotkeyKind::AiCommand,
     ActionHotkeyKind::ReadAloud,
     ActionHotkeyKind::ScreenshotArea,
     ActionHotkeyKind::ScreenshotFull,
@@ -43,6 +44,7 @@ pub(super) fn action_hotkey_mask(kind: ActionHotkeyKind) -> u32 {
         ActionHotkeyKind::ReadAloud => 1 << 17,
         ActionHotkeyKind::ScreenshotArea => 1 << 18,
         ActionHotkeyKind::ScreenshotFull => 1 << 19,
+        ActionHotkeyKind::AiCommand => 1 << 20,
     }
 }
 
@@ -851,6 +853,7 @@ pub(super) fn action_hotkey_slot(
         ActionHotkeyKind::PasteLastResult => &inner.paste_last_result_hotkey,
         ActionHotkeyKind::AcceptSceneSuggestion => &inner.accept_scene_suggestion_hotkey,
         ActionHotkeyKind::RawMode => &inner.raw_mode_hotkey,
+        ActionHotkeyKind::AiCommand => &inner.ai_command_hotkey,
         ActionHotkeyKind::ReadAloud => &inner.read_aloud_hotkey,
         ActionHotkeyKind::ScreenshotArea => &inner.screenshot_area_hotkey,
         ActionHotkeyKind::ScreenshotFull => &inner.screenshot_full_hotkey,
@@ -876,6 +879,7 @@ fn action_hotkey_binding_from_prefs(
         ActionHotkeyKind::PasteLastResult => prefs.paste_last_result_hotkey.clone(),
         ActionHotkeyKind::AcceptSceneSuggestion => prefs.accept_scene_suggestion_hotkey.clone(),
         ActionHotkeyKind::RawMode => prefs.raw_mode_hotkey.clone(),
+        ActionHotkeyKind::AiCommand => prefs.ai_command_hotkey.clone(),
         ActionHotkeyKind::ReadAloud => prefs.read_aloud_hotkey.clone(),
         ActionHotkeyKind::ScreenshotArea => prefs.screenshot_area_hotkey.clone(),
         ActionHotkeyKind::ScreenshotFull => prefs.screenshot_full_hotkey.clone(),
@@ -915,6 +919,7 @@ pub(super) fn action_hotkey_bridge_thread_name(kind: ActionHotkeyKind) -> &'stat
         ActionHotkeyKind::PasteLastResult => "openless-paste-last-result-hotkey-bridge",
         ActionHotkeyKind::AcceptSceneSuggestion => "openless-accept-scene-suggestion-hotkey-bridge",
         ActionHotkeyKind::RawMode => "openless-raw-mode-hotkey-bridge",
+        ActionHotkeyKind::AiCommand => "openless-ai-command-hotkey-bridge",
         ActionHotkeyKind::ReadAloud => "openless-read-aloud-hotkey-bridge",
         ActionHotkeyKind::ScreenshotArea => "openless-shot-area-hotkey-bridge",
         ActionHotkeyKind::ScreenshotFull => "openless-shot-full-hotkey-bridge",
@@ -975,7 +980,7 @@ mod tests {
             assert_eq!(bit.count_ones(), 1);
             assert!(seen.insert(bit), "duplicate bitmask for {kind:?}");
         }
-        assert_eq!(seen.len(), 20);
+        assert_eq!(seen.len(), 21);
     }
 
     #[test]
