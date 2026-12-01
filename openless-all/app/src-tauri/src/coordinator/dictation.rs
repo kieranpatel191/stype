@@ -1108,23 +1108,26 @@ pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
     let phase = inner.state.lock().phase;
     log::info!("[coord] hotkey pressed (mode={mode:?}, phase={phase:?})");
     match (mode, phase) {
-        (HotkeyMode::Toggle, SessionPhase::Idle) => {
+        (HotkeyMode::Toggle | HotkeyMode::TapOrHold, SessionPhase::Idle) => {
             let _ = begin_session(inner).await;
         }
-        (HotkeyMode::Toggle, SessionPhase::Listening) => {
+        (HotkeyMode::Toggle | HotkeyMode::TapOrHold, SessionPhase::Listening) => {
             let _ = end_session(inner).await;
         }
         (HotkeyMode::Hold, SessionPhase::Idle) => {
             let _ = begin_session(inner).await;
         }
-        // Toggle 模式 Starting 阶段第二次按 → 用户想停。
+        // Toggle / TapOrHold 模式 Starting 阶段第二次按 → 用户想停。
         // 不能直接 end_session（ASR session 还没建好），存边沿，握手完成后立即触发。
-        (HotkeyMode::Toggle, SessionPhase::Starting) => {
+        (HotkeyMode::Toggle | HotkeyMode::TapOrHold, SessionPhase::Starting) => {
             request_stop_during_starting(inner, "toggle stop edge");
         }
         // 连续抢话队列：上一句已停止麦克风录制、正在后台等待云端润色（且未占用直写按键流）时，
         // 允许立即解绑前台状态机开启新一句录音；后台按 FIFO 队列保证前句先落屏、后句再落屏。
-        (HotkeyMode::Toggle | HotkeyMode::Hold, SessionPhase::Processing) => {
+        (
+            HotkeyMode::Toggle | HotkeyMode::Hold | HotkeyMode::TapOrHold,
+            SessionPhase::Processing,
+        ) => {
             let can_detach = inner.recorder.lock().is_none()
                 && !inner.live_keystroke_streaming_active.load(Ordering::SeqCst);
             if can_detach {
@@ -1169,12 +1172,20 @@ pub(super) async fn handle_released(inner: &Arc<Inner>) {
     let mode = inner.prefs.get().hotkey.mode;
     let phase = inner.state.lock().phase;
     log::info!("[coord] hotkey released (mode={mode:?}, phase={phase:?})");
-    if mode == HotkeyMode::Hold {
+    let should_stop_on_release = match mode {
+        HotkeyMode::Hold => true,
+        HotkeyMode::TapOrHold => {
+            let held_ms = inner.state.lock().started_at.elapsed().as_millis();
+            held_ms >= 260
+        }
+        _ => false,
+    };
+    if should_stop_on_release {
         match phase {
             SessionPhase::Listening => {
                 let _ = end_session(inner).await;
             }
-            // Hold 模式 Starting 阶段松开 → 用户想停。同上：握手完成后再 end。
+            // Hold / 长按模式 Starting 阶段松开 → 用户想停。同上：握手完成后再 end。
             SessionPhase::Starting => {
                 request_stop_during_starting(inner, "hold release edge");
             }
@@ -1243,22 +1254,56 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Err(message) = ensure_asr_credentials() {
-        log::warn!("[coord] ASR credential gate failed: {message}");
-        emit_capsule(
-            inner,
-            CapsuleState::Error,
-            0.0,
-            0,
-            Some(message.clone()),
-            None,
-        );
-        restore_prepared_windows_ime_session(inner, current_session_id);
-        inner.state.lock().phase = SessionPhase::Idle;
-        return Err(message);
-    }
+    let start_front_label = inner.state.lock().front_app.clone();
+    let (start_app_name, start_bundle_id) = split_front_app_label(start_front_label.as_deref());
+    let start_air_gap = stype_domain::evaluate_privacy_air_gap(
+        &inner.prefs.get().privacy_air_gap,
+        start_app_name.as_deref(),
+        start_bundle_id.as_deref(),
+    );
 
-    let active_asr = CredentialsVault::get_active_asr();
+    let active_asr = if start_air_gap.enforced && start_air_gap.block_cloud_asr {
+        #[cfg(target_os = "macos")]
+        {
+            log::info!(
+                "[air-gap] Privacy Air-Gap enforced for {:?}; forcing local-qwen3 offline ASR",
+                start_air_gap.matched_pattern
+            );
+            "local-qwen3".to_string()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            log::info!(
+                "[air-gap] Privacy Air-Gap enforced for {:?}; forcing Foundry local offline ASR",
+                start_air_gap.matched_pattern
+            );
+            crate::asr::local::foundry::PROVIDER_ID.to_string()
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        {
+            let msg = "🔒 隐私气隙保护已拦截云端语音识别（当前平台无内置离线引擎）".to_string();
+            emit_capsule(inner, CapsuleState::Error, 0.0, 0, Some(msg.clone()), None);
+            inner.state.lock().phase = SessionPhase::Idle;
+            schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+            return Err(msg);
+        }
+    } else {
+        if let Err(message) = ensure_asr_credentials() {
+            log::warn!("[coord] ASR credential gate failed: {message}");
+            emit_capsule(
+                inner,
+                CapsuleState::Error,
+                0.0,
+                0,
+                Some(message.clone()),
+                None,
+            );
+            restore_prepared_windows_ime_session(inner, current_session_id);
+            inner.state.lock().phase = SessionPhase::Idle;
+            return Err(message);
+        }
+        CredentialsVault::get_active_asr()
+    };
 
     if let Err(message) = ensure_microphone_permission(inner) {
         log::warn!("[coord] microphone permission gate failed: {message}");
@@ -2359,6 +2404,26 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             Vec::new()
         }
     };
+    let prefs_for_accuracy = inner.prefs.get();
+    let inline_cmd_result = if prefs_for_accuracy.inline_meta_commands_enabled {
+        let parsed = stype_intent::parse_and_apply_inline_commands(&raw.text);
+        if !parsed.applied_commands.is_empty() && !parsed.cleaned_transcript.is_empty() {
+            log::info!(
+                "[inline-cmd] applied {} spoken meta-commands ({} -> {} chars)",
+                parsed.applied_commands.len(),
+                raw.text.chars().count(),
+                parsed.cleaned_transcript.chars().count()
+            );
+            raw.text = parsed.cleaned_transcript.clone();
+        }
+        parsed
+    } else {
+        stype_domain::InlineCommandParseResult {
+            cleaned_transcript: raw.text.clone(),
+            ..Default::default()
+        }
+    };
+
     let personal_term_correction_available = has_personal_term_correction_candidates(
         &vocab_entries,
         front_app_name.as_deref(),
@@ -2371,16 +2436,36 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             front_app_name.as_deref(),
             front_app_bundle_id.as_deref(),
         );
-    let mut personal_term_correction_count = personal_term_corrections.len();
     if personal_resolved_text != raw.text {
         log::info!(
             "[coord] personal terms adjusted raw transcript (matches={} chars {} → {})",
-            personal_term_correction_count,
+            personal_term_corrections.len(),
             raw.text.chars().count(),
             personal_resolved_text.chars().count()
         );
         raw.text = personal_resolved_text;
     }
+    if prefs_for_accuracy.phonetic_lexicon_enabled {
+        let canonical_for_phonetic: Vec<String> = vocab_entries
+            .iter()
+            .filter(|e| e.enabled && !e.phrase.trim().is_empty())
+            .map(|e| e.phrase.clone())
+            .collect();
+        let (phonetic_text, phonetic_hits) =
+            stype_lexicon::apply_phonetic_lexicon_pass(&raw.text, &canonical_for_phonetic);
+        if !phonetic_hits.is_empty() {
+            for hit in phonetic_hits {
+                personal_term_corrections.push(PersonalTermCorrection {
+                    from: hit.from,
+                    to: hit.to.clone(),
+                    phrase: hit.to,
+                    app_matchers: Vec::new(),
+                });
+            }
+            raw.text = phonetic_text;
+        }
+    }
+    let mut personal_term_correction_count = personal_term_corrections.len();
     let mut correction_rules_applied = false;
     if !correction_rules.is_empty() {
         let corrected = apply_correction_rules(&raw.text, &correction_rules);
@@ -2623,9 +2708,20 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             crate::types::builtin_style_pack_for_mode(PolishMode::Light)
         }
     };
-    let translation_target = prefs.translation_target_language.trim().to_string();
-    let translation_active =
+    let mut translation_target = prefs.translation_target_language.trim().to_string();
+    let mut translation_active =
         inner.translation_modifier_seen.load(Ordering::SeqCst) && !translation_target.is_empty();
+    let mut inline_format_hint: Option<String> = None;
+    match &inline_cmd_result.trailing_directive {
+        stype_domain::TrailingActionDirective::Translate { target_language } => {
+            translation_target = target_language.clone();
+            translation_active = true;
+        }
+        stype_domain::TrailingActionDirective::FormatStructure { style_hint } => {
+            inline_format_hint = Some(style_hint.clone());
+        }
+        stype_domain::TrailingActionDirective::None => {}
+    }
     let scene_route_started_at = std::time::Instant::now();
     let skip_scene_once = inner.skip_scene_recognition_once.swap(false, Ordering::SeqCst);
     let scene_recognition_enabled = !translation_active
@@ -2681,9 +2777,29 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         );
         emit_scene_recognition_notice(inner, route);
     }
-    let mode = pack.base_mode;
+    let mut mode = pack.base_mode;
+    if inline_format_hint.is_some() && mode == PolishMode::Light {
+        mode = PolishMode::Structured;
+    }
     let style_pack_snapshot = StylePackSessionSnapshot::from_pack(&pack);
-    let hotword_strs = enabled_phrases(inner);
+    let mut hotword_strs = enabled_phrases(inner);
+    let mut workspace_symbols_injected = 0usize;
+    if prefs.workspace_symbol_radar_enabled
+        && stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
+            front_app_name.as_deref(),
+            front_app_bundle_id.as_deref(),
+        )
+    {
+        if let Ok(cwd) = std::env::current_dir() {
+            let symbols = inner.symbol_radar.collect_symbols_for_root(&cwd);
+            for sym in symbols.into_iter().take(24) {
+                if !hotword_strs.iter().any(|h| h.eq_ignore_ascii_case(&sym)) {
+                    hotword_strs.push(sym);
+                    workspace_symbols_injected += 1;
+                }
+            }
+        }
+    }
     let working_languages = prefs.working_languages.clone();
     let chinese_script_preference = prefs.chinese_script_preference;
     let output_language_preference = prefs.output_language_preference;
@@ -2858,6 +2974,18 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     }
 
+    if let Some(fmt_hint) = inline_format_hint.as_deref() {
+        style_system_prompt.push_str(&format!(
+            "\n\n# 本次口头排版微指令\n用户要求将本段内容整理为：{fmt_hint}。请严格按该结构排版且不添加引导废话。"
+        ));
+    }
+
+    let air_gap_eval = stype_domain::evaluate_privacy_air_gap(
+        &prefs.privacy_air_gap,
+        front_app_name.as_deref(),
+        front_app_bundle_id.as_deref(),
+    );
+
     let scene_route_applied = scene_recognition_route
         .as_ref()
         .map(|route| route.applied)
@@ -2893,7 +3021,16 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             &raw.text,
         );
 
-    let (polished, polish_error, already_streamed, llm_first_token_ms) = if fast_short_bypass {
+    let (polished, polish_error, already_streamed, llm_first_token_ms) = if air_gap_eval.enforced
+        && air_gap_eval.block_cloud_llm
+    {
+        log::info!(
+            "[air-gap] Privacy Air-Gap blocked cloud LLM polish for {:?}; keeping local deterministic text",
+            air_gap_eval.matched_pattern
+        );
+        latency.fast_bypass_reason = Some("privacyAirGap".into());
+        (raw.text.trim().to_string(), None, false, None)
+    } else if fast_short_bypass {
         log::info!(
             "[coord] short-utterance fast bypass triggered (chars={})",
             raw.text.trim().chars().count()
@@ -3159,6 +3296,20 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     };
     log::info!("[coord] insertion result: {status:?}");
+    if matches!(status, InsertStatus::Inserted | InsertStatus::PasteSent)
+        && matches_auto_send_enter_app(
+            &prefs.auto_send_enter_apps,
+            front_app_name.as_deref(),
+            front_app_bundle_id.as_deref(),
+        )
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+        if let Err(err) = inner.inserter.simulate_return_key() {
+            log::warn!("[insertion] auto-send Return key failed: {err}");
+        } else {
+            log::info!("[insertion] auto-send Return key dispatched for {:?}", front_app_name);
+        }
+    }
     restore_prepared_windows_ime_session(inner, current_session_id);
     latency.insert_done_ms = Some(elapsed_since(processing_started_at));
     let inserted_chars = polished.chars().count() as u32;
@@ -3214,7 +3365,22 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     );
     context_evidence.applied_style_memory_count =
         applied_style_memory_count.min(u32::MAX as usize) as u32;
-    let trace_dag = build_v2_session_trace_dag(
+    let locked_terms_for_audit: Vec<String> = personal_term_corrections
+        .iter()
+        .map(|c| c.to.clone())
+        .collect();
+    let truth_audit = if prefs.semantic_truth_lock_enabled {
+        stype_intent::audit_truth_lock_and_diff(
+            &asr_raw_transcript,
+            &polished,
+            &locked_terms_for_audit,
+            translation_active,
+        )
+    } else {
+        stype_domain::TruthLockAuditResult::default()
+    };
+
+    let mut trace_dag = build_v2_session_trace_dag(
         &history_session_id,
         warm_stream_hit,
         pre_roll_ms,
@@ -3225,6 +3391,51 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         &personal_term_corrections,
         status,
     );
+    trace_dag.air_gap_enforced = air_gap_eval.enforced;
+    trace_dag.air_gap_matched_app = air_gap_eval.matched_pattern.clone();
+    trace_dag.workspace_symbols_injected = workspace_symbols_injected;
+    trace_dag.truth_lock_status = truth_audit.status;
+    trace_dag.meta_commands_applied = inline_cmd_result
+        .applied_commands
+        .iter()
+        .map(|c| c.replacement_summary.clone())
+        .collect();
+    if !trace_dag.meta_commands_applied.is_empty() {
+        trace_dag.stages.insert(
+            1,
+            stype_domain::PipelineStageSpan {
+                stage: stype_domain::PipelineStageKind::SpokenMetaCommand,
+                status: stype_domain::StageOutcomeStatus::Applied,
+                duration_ms: 0,
+                summary: format!("执行 {} 项口头顺嘴微指令", trace_dag.meta_commands_applied.len()),
+                details: trace_dag.meta_commands_applied.clone(),
+            },
+        );
+    }
+    if prefs.semantic_truth_lock_enabled {
+        let mut details = Vec::new();
+        if !truth_audit.missing_numbers.is_empty() {
+            details.push(format!("数值变动提示: {:?}", truth_audit.missing_numbers));
+        }
+        if truth_audit.negation_dropped {
+            details.push("否定词极性可能被弱化".to_string());
+        }
+        trace_dag.stages.push(stype_domain::PipelineStageSpan {
+            stage: stype_domain::PipelineStageKind::SemanticTruthLock,
+            status: if truth_audit.status == stype_domain::TruthLockSummaryStatus::Warning {
+                stype_domain::StageOutcomeStatus::Fallback
+            } else {
+                stype_domain::StageOutcomeStatus::Applied
+            },
+            duration_ms: 0,
+            summary: format!(
+                "真值锁状态: {:?} (锚点 {} 处)",
+                truth_audit.status,
+                truth_audit.locked_anchors.len()
+            ),
+            details,
+        });
+    }
     let session = DictationSession {
         id: history_session_id.clone(),
         created_at: history_created_at.clone(),
@@ -3340,6 +3551,24 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
 
 fn elapsed_since(start: std::time::Instant) -> u64 {
     start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+fn matches_auto_send_enter_app(
+    patterns: &[String],
+    app_name: Option<&str>,
+    bundle_id: Option<&str>,
+) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let name_l = app_name.unwrap_or_default().trim().to_ascii_lowercase();
+    let bundle_l = bundle_id.unwrap_or_default().trim().to_ascii_lowercase();
+    patterns.iter().any(|raw| {
+        let pat = raw.trim().to_ascii_lowercase();
+        !pat.is_empty()
+            && ((!name_l.is_empty() && name_l.contains(&pat))
+                || (!bundle_l.is_empty() && bundle_l.contains(&pat)))
+    })
 }
 
 fn persist_session_audio_vault_if_captured(

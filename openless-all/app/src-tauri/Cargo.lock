@@ -3828,6 +3828,8 @@ dependencies = [
  "simplelog",
  "stype-audio",
  "stype-domain",
+ "stype-intent",
+ "stype-lexicon",
  "stype-storage",
  "tauri",
  "tauri-build",
@@ -5474,6 +5476,24 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "stype-intent"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "regex",
+ "stype-domain",
+]
+
+[[package]]
+name = "stype-lexicon"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "parking_lot",
+ "serde",
 ]
 
 [[package]]

@@ -112,6 +112,16 @@ impl TextInserter {
         if text.is_empty() {
             return InsertStatus::CopiedFallback;
         }
+        // Safe Harbor: if user is on Finder / Desktop with no active text field (e.g. clicked desktop wallpaper),
+        // do not fire a blind Cmd+V (which could paste a file or beep); preserve in clipboard cleanly.
+        if front_app_bundle_id == Some("com.apple.finder")
+            && !macos_ax_direct::is_focused_element_text_input()
+        {
+            log::info!(
+                "[insertion] Finder/Desktop has no focused text input; routing to safe clipboard fallback"
+            );
+            return self.copy_fallback(text);
+        }
         if prefer_ax_direct
             && is_safe_native_cocoa_bundle(front_app_bundle_id)
             && macos_ax_direct::try_verified_selected_text_insert(text)
@@ -154,6 +164,21 @@ impl TextInserter {
             InsertStatus::CopiedFallback
         } else {
             InsertStatus::Failed
+        }
+    }
+
+    pub fn simulate_return_key(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            macos::post_return_key()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+            let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+            enigo
+                .key(Key::Return, Direction::Click)
+                .map_err(|e| e.to_string())
         }
     }
 }
@@ -377,6 +402,35 @@ mod macos_ax_direct {
                 return false;
             };
             after_val != before_val && after_val.contains(text)
+        }
+    }
+
+    pub fn is_focused_element_text_input() -> bool {
+        unsafe {
+            let sys = AXUIElementCreateSystemWide();
+            if sys.is_null() {
+                return false;
+            }
+            let _sys_guard = CfGuard(sys as CFTypeRef);
+            let Some(attr_focused) = cf_str_from_bytes(b"AXFocusedUIElement\0") else {
+                return false;
+            };
+            let mut focused_ref: CFTypeRef = std::ptr::null();
+            if AXUIElementCopyAttributeValue(sys, attr_focused.0, &mut focused_ref)
+                != AX_ERROR_SUCCESS
+                || focused_ref.is_null()
+            {
+                return false;
+            }
+            let _focused_guard = CfGuard(focused_ref);
+            let focused = focused_ref as AxUiElementRef;
+            let Some(role) = read_string_attr(focused, b"AXRole\0") else {
+                return false;
+            };
+            matches!(
+                role.as_str(),
+                "AXTextArea" | "AXTextField" | "AXComboBox" | "AXSearchField" | "AXWebArea"
+            )
         }
     }
 }
@@ -722,6 +776,8 @@ mod macos {
     const KCG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x00100000;
     /// Virtual keycode for "V" on US/ANSI layouts (kVK_ANSI_V).
     const KEY_V: CGKeyCode = 9;
+    /// Virtual keycode for Return (kVK_Return = 0x24).
+    const KEY_RETURN: CGKeyCode = 36;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -766,6 +822,36 @@ mod macos {
             CGEventPost(KCG_HID_EVENT_TAP, down);
             CGEventPost(KCG_HID_EVENT_TAP, up);
 
+            CFRelease(down as *const c_void);
+            CFRelease(up as *const c_void);
+            if !source.is_null() {
+                CFRelease(source as *const c_void);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn post_return_key() -> Result<(), String> {
+        unsafe {
+            let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
+            let down = CGEventCreateKeyboardEvent(source, KEY_RETURN, true);
+            let up = CGEventCreateKeyboardEvent(source, KEY_RETURN, false);
+            if down.is_null() || up.is_null() {
+                if !source.is_null() {
+                    CFRelease(source as *const c_void);
+                }
+                if !down.is_null() {
+                    CFRelease(down as *const c_void);
+                }
+                if !up.is_null() {
+                    CFRelease(up as *const c_void);
+                }
+                return Err("CGEventCreateKeyboardEvent(Return) returned null".into());
+            }
+            CGEventSetFlags(down, 0);
+            CGEventSetFlags(up, 0);
+            CGEventPost(KCG_HID_EVENT_TAP, down);
+            CGEventPost(KCG_HID_EVENT_TAP, up);
             CFRelease(down as *const c_void);
             CFRelease(up as *const c_void);
             if !source.is_null() {

@@ -3340,6 +3340,25 @@ pub enum HotkeyMode {
     Toggle,
     Hold,
     DoubleClick,
+    TapOrHold,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VocabBatchImportResult {
+    pub detected_format: String,
+    pub parsed_count: usize,
+    pub added_count: usize,
+    pub skipped_duplicates: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineCommandExecutionResult {
+    pub mode: String,
+    pub output_text: String,
+    #[serde(default)]
+    pub diff_segments: Vec<stype_domain::DiffSegment>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

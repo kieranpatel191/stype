@@ -32,6 +32,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 stype-audio = { path = "crates/stype-audio" }
 stype-domain = { path = "crates/stype-domain" }
+stype-intent = { path = "crates/stype-intent" }
+stype-lexicon = { path = "crates/stype-lexicon" }
 stype-storage = { path = "crates/stype-storage" }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }

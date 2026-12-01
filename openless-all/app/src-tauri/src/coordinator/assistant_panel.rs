@@ -114,7 +114,7 @@ fn route_assistant_hotkey_edge(
             },
             AssistantHotkeyEvent::Released => AssistantHotkeyAction::Ignore,
         },
-        HotkeyMode::Hold => match event {
+        HotkeyMode::Hold | HotkeyMode::TapOrHold => match event {
             AssistantHotkeyEvent::Pressed => match state.phase {
                 AssistantPhase::Idle => {
                     state.assistant_hotkey_hold_active = true;

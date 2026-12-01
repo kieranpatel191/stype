@@ -166,6 +166,7 @@ struct Inner {
     active_live_clipboard_image_attached: AtomicBool,
     live_clipboard: Mutex<crate::live_clipboard::LiveClipboardTracker>,
     post_insert_learning: Mutex<crate::post_insert_learner::PostInsertLearningStore>,
+    symbol_radar: stype_lexicon::WorkspaceSymbolRadar,
     last_finalize_done_rx: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     recording_mute: Mutex<SharedRecordingMuteState>,
     hotkey: Mutex<Option<HotkeyMonitor>>,
@@ -357,6 +358,7 @@ impl Coordinator {
                     post_insert_learning: Mutex::new(
                         crate::post_insert_learner::PostInsertLearningStore::new(),
                     ),
+                    symbol_radar: stype_lexicon::WorkspaceSymbolRadar::new(),
                     last_finalize_done_rx: Mutex::new(None),
                     hotkey_registry: HotkeyRegistryControl::new(),
                     shutdown: AtomicBool::new(false),
@@ -444,6 +446,7 @@ impl Coordinator {
                 post_insert_learning: Mutex::new(
                     crate::post_insert_learner::PostInsertLearningStore::new(),
                 ),
+                symbol_radar: stype_lexicon::WorkspaceSymbolRadar::new(),
                 last_finalize_done_rx: Mutex::new(None),
                 hotkey_registry: HotkeyRegistryControl::new(),
                 shutdown: AtomicBool::new(false),
@@ -1638,6 +1641,78 @@ impl Coordinator {
             .map_err(|e| e.to_string())
     }
 
+    /// Chatterfly-inspired `✦` AI Command Track:
+    /// - With `selected_text`: performs surgical selection rewrite with strict fact/number preservation + X-Ray diff.
+    /// - Without `selected_text`: performs concise cursor-ready drafting/answering without markdown wrapper fluff.
+    pub async fn execute_inline_voice_command(
+        &self,
+        instruction: String,
+        selected_text: Option<String>,
+    ) -> Result<crate::types::InlineCommandExecutionResult, String> {
+        let trimmed_inst = instruction.trim();
+        if trimmed_inst.is_empty() {
+            return Err("指令内容不能为空".into());
+        }
+        let prefs = self.inner.prefs.get();
+        let front_app = capture_frontmost_app();
+        let (app_name, bundle_id) = split_front_app_label(front_app.as_deref());
+        let air_gap = stype_domain::evaluate_privacy_air_gap(
+            &prefs.privacy_air_gap,
+            app_name.as_deref(),
+            bundle_id.as_deref(),
+        );
+        if air_gap.enforced && air_gap.block_cloud_llm {
+            return Err("🔒 当前应用处于隐私气隙保护模式，已拦截云端 AI 指令请求".into());
+        }
+
+        let hotwords = enabled_phrases(&self.inner);
+        let sel_clean = selected_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (mode_label, system_prompt, user_payload, diff_base) = if let Some(sel) = sel_clean {
+            let sys = "# 角色：手术刀级原位文本改写引擎\n\
+                你将收到用户的【原始选中文本】与【口头修改指令】。\n\
+                严格遵守：\n\
+                1. 只输出改写后的最终正文，严禁输出任何解释、寒暄或 Markdown 代码块围栏（除非指令明确要求代码块）。\n\
+                2. 严守原始事实、数值、日期与任务归属，仅执行指令要求的结构重组、名称替换、语气调整或翻译；禁止捏造未提及的事实。";
+            let payload = format!("【原始选中文本】\n{sel}\n\n【口头修改指令】\n{trimmed_inst}");
+            ("selectionRewrite", sys.to_string(), payload, Some(sel.to_string()))
+        } else {
+            let sys = "# 角色：光标级极简内容生成与知识助手\n\
+                直接根据用户的口头指令产出可立即粘贴进当前文档/输入框的纯净成稿。\n\
+                严禁输出“好的”“为您整理如下”等废话前后缀，保持结构清晰、信息高密度。";
+            ("cursorGenerate", sys.to_string(), trimmed_inst.to_string(), None)
+        };
+
+        let output_text = polish_text(
+            &user_payload,
+            PolishMode::Structured,
+            &hotwords,
+            &system_prompt,
+            &prefs.working_languages,
+            prefs.chinese_script_preference,
+            prefs.output_language_preference,
+            prefs.llm_thinking_enabled,
+            front_app.as_deref(),
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let diff_segments = match diff_base {
+            Some(base) => stype_intent::compute_compact_diff(&base, &output_text),
+            None => Vec::new(),
+        };
+
+        Ok(crate::types::InlineCommandExecutionResult {
+            mode: mode_label.to_string(),
+            output_text,
+            diff_segments,
+        })
+    }
+
     pub fn preview_style_pack_runtime(
         &self,
         style_pack: &crate::types::StylePack,
@@ -1826,7 +1901,7 @@ async fn handle_translation_hotkey_pressed_edge(inner: &Arc<Inner>) {
 
     if launched_by_translation {
         handle_pressed_edge_routed(inner, false).await;
-        if mode == HotkeyMode::Toggle
+        if matches!(mode, HotkeyMode::Toggle | HotkeyMode::TapOrHold)
             && matches!(phase, SessionPhase::Starting | SessionPhase::Listening)
         {
             inner
@@ -1851,7 +1926,7 @@ async fn handle_translation_hotkey_released_edge(inner: &Arc<Inner>) {
     }
     let mode = inner.prefs.get().hotkey.mode;
     handle_released_edge(inner).await;
-    if mode == HotkeyMode::Hold {
+    if matches!(mode, HotkeyMode::Hold | HotkeyMode::TapOrHold) {
         inner
             .translation_hotkey_session_active
             .store(false, Ordering::SeqCst);

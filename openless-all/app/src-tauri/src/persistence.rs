@@ -2735,6 +2735,49 @@ impl DictionaryStore {
         mirror_lexicon_to_v2_db_if_default_path(&self.path, entries);
         Ok(())
     }
+
+    pub fn import_batch(&self, incoming: Vec<DictionaryEntry>) -> Result<(usize, usize)> {
+        if incoming.is_empty() {
+            return Ok((0, 0));
+        }
+        let _guard = self.lock.lock();
+        let mut entries = self.read_locked()?;
+        let mut seen: std::collections::HashSet<String> = entries
+            .iter()
+            .map(|e| e.phrase.trim().to_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        let mut new_items = Vec::new();
+        for mut candidate in incoming {
+            let trimmed = candidate.phrase.trim().to_string();
+            if trimmed.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let key = trimmed.to_lowercase();
+            if !seen.insert(key) {
+                skipped += 1;
+                continue;
+            }
+            candidate.phrase = trimmed;
+            if candidate.id.trim().is_empty() {
+                candidate.id = Uuid::new_v4().to_string();
+            }
+            if candidate.created_at.trim().is_empty() {
+                candidate.created_at = Utc::now().to_rfc3339();
+            }
+            new_items.push(candidate);
+            added += 1;
+        }
+        if added > 0 {
+            new_items.extend(entries);
+            entries = new_items;
+            self.write_locked(&entries)?;
+        }
+        Ok((added, skipped))
+    }
 }
 
 // ───────────────────────── Stype v2 SQLite Mirror Facade ─────────────────────────

@@ -455,6 +455,101 @@ pub fn set_vocab_enabled(
 }
 
 #[tauri::command]
+pub fn import_vocab_from_file(
+    coord: CoordinatorState<'_>,
+    path: String,
+) -> Result<crate::types::VocabBatchImportResult, String> {
+    let file_path = std::path::Path::new(&path);
+    let bytes = std::fs::read(file_path).map_err(|e| format!("读取词库文件失败: {e}"))?;
+    let hint = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&path);
+    let summary = stype_lexicon::parse_lexicon_bytes(hint, &bytes)
+        .map_err(|e| format!("解析词库失败: {e}"))?;
+    let incoming: Vec<crate::types::DictionaryEntry> = summary
+        .items
+        .into_iter()
+        .map(|item| crate::types::DictionaryEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            phrase: item.phrase,
+            note: item.note,
+            enabled: true,
+            hits: 0,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            pronunciation_aliases: item.pronunciation_aliases,
+            wrong_transcripts: Vec::new(),
+            app_matchers: Vec::new(),
+            priority: crate::types::TermPriority::Normal,
+        })
+        .collect();
+    let (added_count, skipped_duplicates) = coord
+        .vocab()
+        .import_batch(incoming)
+        .map_err(|e| e.to_string())?;
+    Ok(crate::types::VocabBatchImportResult {
+        detected_format: summary.detected_format,
+        parsed_count: summary.parsed_count,
+        added_count,
+        skipped_duplicates,
+    })
+}
+
+#[tauri::command]
+pub fn export_vocab_to_file(
+    coord: CoordinatorState<'_>,
+    path: String,
+    format: Option<String>,
+) -> Result<usize, String> {
+    let entries = coord.vocab().list().map_err(|e| e.to_string())?;
+    let count = entries.len();
+    let fmt = format.unwrap_or_else(|| "rime".into()).to_ascii_lowercase();
+    let content = if fmt == "csv" {
+        let mut csv = String::from("phrase,pronunciation_aliases,note\n");
+        for entry in &entries {
+            let aliases = entry.pronunciation_aliases.join(";");
+            let note = entry.note.as_deref().unwrap_or_default().replace(',', " ");
+            csv.push_str(&format!("{},{},{}\n", entry.phrase, aliases, note));
+        }
+        csv
+    } else {
+        let pairs: Vec<(String, Vec<String>)> = entries
+            .into_iter()
+            .map(|e| (e.phrase, e.pronunciation_aliases))
+            .collect();
+        stype_lexicon::export_rime_dict_yaml("stype_custom", &pairs)
+    };
+    std::fs::write(&path, content).map_err(|e| format!("导出词库失败: {e}"))?;
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn compute_truth_lock_diff(
+    raw_text: String,
+    final_text: String,
+    locked_terms: Option<Vec<String>>,
+    is_translation: Option<bool>,
+) -> stype_domain::TruthLockAuditResult {
+    stype_intent::audit_truth_lock_and_diff(
+        &raw_text,
+        &final_text,
+        &locked_terms.unwrap_or_default(),
+        is_translation.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub async fn execute_inline_voice_command(
+    coord: CoordinatorState<'_>,
+    instruction: String,
+    selected_text: Option<String>,
+) -> Result<crate::types::InlineCommandExecutionResult, String> {
+    coord
+        .execute_inline_voice_command(instruction, selected_text)
+        .await
+}
+
+#[tauri::command]
 pub fn list_correction_rules(coord: CoordinatorState<'_>) -> Result<Vec<CorrectionRule>, String> {
     coord.correction_rules().list().map_err(|e| e.to_string())
 }
