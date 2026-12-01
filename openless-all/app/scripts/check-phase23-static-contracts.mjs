@@ -47,6 +47,11 @@ const requiredFiles = [
   'docs/system/PROGRESS_AND_ITERATION_LOG.md',
   'docs/system/ROLLBACK_AND_RELEASE_RUNBOOK.md',
   'docs/system/ARCHIVE_INDEX.md',
+  'docs/v2/README.md',
+  'docs/v2/PRD_V2.md',
+  'docs/v2/HLD_V2.md',
+  'docs/v2/MIGRATION_AND_SAFETY_PLAYBOOK.md',
+  'docs/v2/EXECUTION_PROGRESS.md',
 ];
 
 const checks = [];

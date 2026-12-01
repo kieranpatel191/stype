@@ -1,6 +1,6 @@
 # Stype 工程交接与里程碑总入口
 
-当前工程权威基线为 **Stype v1.4.0（Phase 4 完整工程里程碑）**，封板日期 **2026-11-30**，对应 Git 里程碑标签 **`v1.4.0-phase4-milestone`**。
+当前工程稳定基线为 **Stype v1.4.0**（Git 里程碑标签 **`v1.4.0-phase4-milestone`**），现已正式开启 **[Stype 2.0「Liquid Mind」超级结构性升级轨道（`docs/v2/README.md`）](docs/v2/README.md)**（实时断点进度见 **[`docs/v2/EXECUTION_PROGRESS.md`](docs/v2/EXECUTION_PROGRESS.md)**）。
 
 ## 渐进式披露阅读路径
 
