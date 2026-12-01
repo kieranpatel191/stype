@@ -106,6 +106,23 @@ fn truncate_context(context: &str) -> String {
     trimmed.chars().take(MAX).collect()
 }
 
+pub fn capture_selection_ax_only() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((text, _)) = macos_ax::read_selected_text_with_context() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(truncate_selection(trimmed));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 pub fn capture_selection() -> Option<SelectionContext> {
     let source_app = current_front_app();
 

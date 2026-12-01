@@ -430,6 +430,142 @@ fn extract_trailing_directive(
     TrailingActionDirective::None
 }
 
+/// Determines whether a spoken utterance should automatically route to the `✦ AI Command` track
+/// instead of literal dictation polish.
+///
+/// - When `has_selection` is `true`, detects surgical edit/rewrite/translate/summarize instructions
+///   aimed at the active text selection.
+/// - When `has_selection` is `false`, detects explicit utterance-leading generative imperatives
+///   (e.g. "帮我写一段…", "请起草…", "用 Python 写…", "Write a …") while never hijacking mid-sentence speech.
+pub fn classify_voice_command_intent(text: &str, has_selection: bool) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if has_selection {
+        const SELECTION_EDIT_CUES: &[&str] = &[
+            "把这段",
+            "把这个",
+            "把上面",
+            "把选中",
+            "把这句",
+            "改写",
+            "重写",
+            "润色一下",
+            "修改一下",
+            "改成",
+            "改为",
+            "翻译",
+            "译成",
+            "总结",
+            "概括",
+            "提炼",
+            "精简",
+            "缩写",
+            "缩短",
+            "扩写",
+            "展开写",
+            "语气",
+            "委婉",
+            "礼貌一点",
+            "正式一点",
+            "解释一下",
+            "纠错",
+            "检查语法",
+            "整理成",
+            "列成",
+        ];
+        if SELECTION_EDIT_CUES.iter().any(|cue| trimmed.contains(cue)) {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        const EN_SELECTION_CUES: &[&str] = &[
+            "rewrite",
+            "rephrase",
+            "translate",
+            "summarize",
+            "shorten",
+            "make this",
+            "make it more",
+            "fix grammar",
+            "explain this",
+            "turn this into",
+        ];
+        if EN_SELECTION_CUES.iter().any(|cue| lower.contains(cue)) {
+            return true;
+        }
+    }
+
+    // Strip optional polite conversational openers before checking leading generative imperatives.
+    let mut lead = trimmed;
+    for opener in [
+        "请问", "请帮我", "麻烦帮我", "麻烦你", "麻烦", "请你", "请", "帮我", "给我", "替我",
+        "喂，", "嘿，", "AI，", "AI ",
+    ] {
+        if let Some(rest) = lead.strip_prefix(opener) {
+            let rest = rest.trim_start_matches(['，', ',', ' ']);
+            // Note: if the opener itself was "帮我"/"请帮我"/"给我"/"替我", check generative verbs directly!
+            if matches!(opener, "请帮我" | "麻烦帮我" | "帮我" | "给我" | "替我") {
+                const AFTER_HELP_VERBS: &[&str] = &[
+                    "写", "起草", "生成", "拟", "列一个", "列一下", "列几", "编一个", "编一段",
+                    "回复", "回一条", "回一封", "想一个", "想几个", "总结", "翻译", "解释",
+                    "构思", "设计一段", "写段", "写封", "写篇", "写个",
+                ];
+                if AFTER_HELP_VERBS.iter().any(|v| rest.starts_with(v)) {
+                    return true;
+                }
+            }
+            lead = rest;
+            break;
+        }
+    }
+
+    const DIRECT_GENERATIVE_PREFIXES: &[&str] = &[
+        "写一封",
+        "写一段",
+        "写一篇",
+        "写一个",
+        "写个",
+        "写条",
+        "起草一",
+        "生成一",
+        "拟一封",
+        "拟一段",
+        "列一个",
+        "列一份",
+        "用英文写",
+        "用中文写",
+        "用日文写",
+        "用韩文写",
+        "用python写",
+        "用rust写",
+        "用typescript写",
+        "用js写",
+        "用sql写",
+    ];
+    let lead_lower = lead.to_lowercase();
+    let compact_lead: String = lead_lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if DIRECT_GENERATIVE_PREFIXES
+        .iter()
+        .any(|p| compact_lead.starts_with(p))
+    {
+        return true;
+    }
+
+    const EN_GENERATIVE_PREFIXES: &[&str] = &[
+        "write a ",
+        "write an ",
+        "draft a ",
+        "draft an ",
+        "generate a ",
+        "compose a ",
+    ];
+    EN_GENERATIVE_PREFIXES
+        .iter()
+        .any(|p| lead_lower.starts_with(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +603,16 @@ mod tests {
         assert!(res.cleaned_transcript.contains("小张跟进"));
         assert!(!res.cleaned_transcript.contains("弓长张"));
         assert!(res.cleaned_transcript.contains("API"));
+    }
+
+    #[test]
+    fn classifies_generative_and_selection_voice_commands_safely() {
+        assert!(classify_voice_command_intent("帮我写一段委婉拒绝加班的回复", false));
+        assert!(classify_voice_command_intent("请起草一封项目延期说明邮件", false));
+        assert!(classify_voice_command_intent("用 Rust 写一个二分查找", false));
+        assert!(!classify_voice_command_intent("今天下午三点我们开产品评审会", false));
+        assert!(!classify_voice_command_intent("你跟王总说一下帮我写进会议纪要", false));
+        assert!(classify_voice_command_intent("把这段语气改委婉一点", true));
+        assert!(classify_voice_command_intent("翻译成英文", true));
     }
 }

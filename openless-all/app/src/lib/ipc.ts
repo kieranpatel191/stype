@@ -19,7 +19,9 @@ import type {
   ExpertProfile,
   ExpertProfileKind,
   HotkeyCapability,
+  HotkeyConflictReport,
   HotkeyStatus,
+  HotkeyTrigger,
   InsertStatus,
   MicrophoneDevice,
   PermissionStatus,
@@ -2703,6 +2705,81 @@ export function executeInlineVoiceCommand(
         : `[AI] ${instruction.trim()}`,
       diffSegments: [{ op: 'insert', text: instruction.trim() }],
     }),
+  );
+}
+
+export function toggleDictationCommandMode(): Promise<boolean> {
+  return invokeOrMock('toggle_dictation_command_mode', undefined, () => true);
+}
+
+export function inspectHotkeyConflicts(): Promise<HotkeyConflictReport> {
+  return invokeOrMock('inspect_hotkey_conflicts', undefined, () => ({
+    activeTrigger: mockSettings.hotkey.trigger,
+    activeMode: mockSettings.hotkey.mode,
+    exclusiveTakeoverEnabled: Boolean(mockSettings.exclusiveHotkeyTakeover),
+    hasActiveConflict: !mockSettings.exclusiveHotkeyTakeover,
+    conflicts: [
+      {
+        id: 'claude_double_option',
+        appName: 'Claude Desktop',
+        shortcutLabel: 'Double-Tap Option (⌥⌥)',
+        gesture: 'doubleTap',
+        severity: mockSettings.exclusiveHotkeyTakeover ? 'resolved' : 'high',
+        detail: 'Claude Desktop listens for Double-Tap Option.',
+        canTakeover: true,
+        takenOver: Boolean(mockSettings.exclusiveHotkeyTakeover),
+        settingsPane: null,
+      },
+    ],
+    recommendedCleanTriggers: ['rightCommand', 'rightControl'],
+  }));
+}
+
+export function resolveHotkeyConflict(
+  action: 'takeover' | 'restoreTakeover' | 'rebind' | 'enableOmni4In1',
+  opts?: {
+    conflictId?: string;
+    targetTrigger?: HotkeyTrigger;
+    enableOmniMode?: boolean;
+  },
+): Promise<HotkeyConflictReport> {
+  return invokeOrMock(
+    'resolve_hotkey_conflict',
+    {
+      action,
+      conflictId: opts?.conflictId ?? null,
+      targetTrigger: opts?.targetTrigger ?? null,
+      enableOmniMode: opts?.enableOmniMode ?? true,
+    },
+    () => {
+      if (action === 'takeover') {
+        mockSettings = {
+          ...mockSettings,
+          exclusiveHotkeyTakeover: true,
+          hotkey: { ...mockSettings.hotkey, mode: 'tapOrHold' },
+        };
+      } else if (action === 'restoreTakeover') {
+        mockSettings = { ...mockSettings, exclusiveHotkeyTakeover: false };
+      } else if (action === 'rebind' && opts?.targetTrigger) {
+        mockSettings = {
+          ...mockSettings,
+          hotkey: { ...mockSettings.hotkey, trigger: opts.targetTrigger, mode: 'tapOrHold' },
+        };
+      } else if (action === 'enableOmni4In1') {
+        mockSettings = {
+          ...mockSettings,
+          hotkey: { ...mockSettings.hotkey, mode: 'tapOrHold' },
+        };
+      }
+      return {
+        activeTrigger: mockSettings.hotkey.trigger,
+        activeMode: mockSettings.hotkey.mode,
+        exclusiveTakeoverEnabled: Boolean(mockSettings.exclusiveHotkeyTakeover),
+        hasActiveConflict: false,
+        conflicts: [],
+        recommendedCleanTriggers: ['rightCommand', 'rightControl'],
+      };
+    },
   );
 }
 

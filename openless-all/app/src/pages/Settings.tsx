@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
 import { SpeedDoctorPanel } from '../components/SpeedDoctorPanel';
 import { ShortcutRecorder } from '../components/ShortcutRecorder';
+import { HotkeyConflictRadar } from '../features/v2/HotkeyConflictRadar';
 import { detectOS } from '../components/WindowChrome';
 import { isHotkeyModeMigrationNoticeActive } from '../lib/hotkeyMigration';
 import {
@@ -341,9 +342,9 @@ function RecordingSection() {
     savePrefs({ ...prefs, startMinimized });
 
   const choices: Array<[HotkeyMode, string]> = [
+    ['tapOrHold', t('v2.hotkey.modeTapOrHold')],
     ['toggle', t('settings.recording.modeToggle')],
     ['hold', t('settings.recording.modeHold')],
-    ['tapOrHold', t('v2.hotkey.modeTapOrHold')],
   ];
   const hotkeyDesc = capability.requiresAccessibilityPermission
     ? t('settings.recording.hotkeyDescAcc')
@@ -415,6 +416,7 @@ function RecordingSection() {
           ))}
         </div>
       </SettingRow>
+      <HotkeyConflictRadar />
       <SettingRow label={t('settings.recording.microphoneLabel')} desc={t('settings.recording.microphoneDesc')}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           <button

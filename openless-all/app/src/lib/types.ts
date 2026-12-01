@@ -589,6 +589,31 @@ export interface UserPreferences {
   workspaceSymbolRadarEnabled?: boolean;
   autoSendEnterApps?: string[];
   privacyAirGap?: PrivacyAirGapConfig;
+  exclusiveHotkeyTakeover?: boolean;
+}
+
+export type HotkeyConflictGesture = 'singleTap' | 'doubleTap' | 'hold' | 'combo';
+export type HotkeyConflictSeverity = 'high' | 'medium' | 'resolved';
+
+export interface HotkeyConflictItem {
+  id: string;
+  appName: string;
+  shortcutLabel: string;
+  gesture: HotkeyConflictGesture;
+  severity: HotkeyConflictSeverity;
+  detail: string;
+  canTakeover: boolean;
+  takenOver: boolean;
+  settingsPane?: string | null;
+}
+
+export interface HotkeyConflictReport {
+  activeTrigger: HotkeyTrigger;
+  activeMode: HotkeyMode;
+  exclusiveTakeoverEnabled: boolean;
+  hasActiveConflict: boolean;
+  conflicts: HotkeyConflictItem[];
+  recommendedCleanTriggers: HotkeyTrigger[];
 }
 
 export interface PrivacyAirGapConfig {
@@ -883,6 +908,9 @@ export interface CapsulePayload {
   backgroundPolishingCount?: number;
   liveClipboardAttached?: boolean;
   liveClipboardImageAttached?: boolean;
+  commandMode?: boolean;
+  selectionAttached?: boolean;
+  gestureHint?: string | null;
 }
 
 export interface CredentialsStatus {

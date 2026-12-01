@@ -2231,6 +2231,9 @@ pub struct UserPreferences {
     /// Stype 2.0：Privacy Air-Gap™ 应用级物理断网离线保护策略。
     #[serde(default)]
     pub privacy_air_gap: PrivacyAirGapConfig,
+    /// Stype 2.0：当四合一主键与外部软件（如 Claude Desktop 双击 Option）冲突时，开启内核级双按独占接管。
+    #[serde(default)]
+    pub exclusive_hotkey_takeover: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2427,6 +2430,8 @@ struct UserPreferencesWire {
     auto_send_enter_apps: Vec<String>,
     #[serde(default)]
     privacy_air_gap: PrivacyAirGapConfig,
+    #[serde(default)]
+    exclusive_hotkey_takeover: bool,
 }
 
 impl Default for UserPreferencesWire {
@@ -2517,6 +2522,7 @@ impl Default for UserPreferencesWire {
             workspace_symbol_radar_enabled: prefs.workspace_symbol_radar_enabled,
             auto_send_enter_apps: prefs.auto_send_enter_apps,
             privacy_air_gap: prefs.privacy_air_gap,
+            exclusive_hotkey_takeover: prefs.exclusive_hotkey_takeover,
         }
     }
 }
@@ -2648,6 +2654,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             workspace_symbol_radar_enabled: wire.workspace_symbol_radar_enabled,
             auto_send_enter_apps: wire.auto_send_enter_apps,
             privacy_air_gap: wire.privacy_air_gap,
+            exclusive_hotkey_takeover: wire.exclusive_hotkey_takeover,
         })
     }
 }
@@ -3164,6 +3171,7 @@ impl Default for UserPreferences {
             workspace_symbol_radar_enabled: true,
             auto_send_enter_apps: Vec::new(),
             privacy_air_gap: PrivacyAirGapConfig::default(),
+            exclusive_hotkey_takeover: false,
         }
     }
 }
@@ -3718,6 +3726,54 @@ pub struct CapsulePayload {
     pub live_clipboard_attached: bool,
     #[serde(default)]
     pub live_clipboard_image_attached: bool,
+    #[serde(default)]
+    pub command_mode: bool,
+    #[serde(default)]
+    pub selection_attached: bool,
+    #[serde(default)]
+    pub gesture_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HotkeyConflictGesture {
+    SingleTap,
+    DoubleTap,
+    Hold,
+    Combo,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HotkeyConflictSeverity {
+    High,
+    Medium,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyConflictItem {
+    pub id: String,
+    pub app_name: String,
+    pub shortcut_label: String,
+    pub gesture: HotkeyConflictGesture,
+    pub severity: HotkeyConflictSeverity,
+    pub detail: String,
+    pub can_takeover: bool,
+    pub taken_over: bool,
+    pub settings_pane: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyConflictReport {
+    pub active_trigger: HotkeyTrigger,
+    pub active_mode: HotkeyMode,
+    pub exclusive_takeover_enabled: bool,
+    pub has_active_conflict: bool,
+    pub conflicts: Vec<HotkeyConflictItem>,
+    pub recommended_clean_triggers: Vec<HotkeyTrigger>,
 }
 
 /// 判断给定域名是否属于国内云厂商/网关直连白名单（默认绕过系统代理以避免绕行海外节点）。

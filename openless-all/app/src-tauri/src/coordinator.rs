@@ -200,6 +200,15 @@ struct Inner {
     /// 这个 flag + translation_target_language 决定走哪条管线。详见 issue #4。
     translation_modifier_seen: AtomicBool,
     translation_modifier_pending_at: Mutex<Option<Instant>>,
+    /// Stype 2.0 四合一「双按 / 显式 ✦ AI 指令」状态标记。
+    command_modifier_seen: AtomicBool,
+    /// Stype 2.0 四合一「长按快说 (≥280ms)」状态标记。
+    hold_gesture_active: AtomicBool,
+    /// Stype 2.0 本轮启动时无损读取到的目标应用选区快照。
+    active_selection_attached: AtomicBool,
+    active_dictation_selection: Mutex<Option<String>>,
+    /// Stype 2.0 双按升级为 ✦ AI 指令的时间点（用于支持双按后第二下长按松手即发）。
+    double_tap_elevated_at: Mutex<Option<Instant>>,
     /// 自定义翻译快捷键是否启动了当前听写会话。用于让独立翻译快捷键复用主听写
     /// 状态机，同时避免用户在普通听写中途按翻译键时被意外停止录音。
     translation_hotkey_session_active: AtomicBool,
@@ -338,6 +347,11 @@ impl Coordinator {
                 skip_scene_recognition_once: AtomicBool::new(false),
                     translation_modifier_seen: AtomicBool::new(false),
                     translation_modifier_pending_at: Mutex::new(None),
+                    command_modifier_seen: AtomicBool::new(false),
+                    hold_gesture_active: AtomicBool::new(false),
+                    active_selection_attached: AtomicBool::new(false),
+                    active_dictation_selection: Mutex::new(None),
+                    double_tap_elevated_at: Mutex::new(None),
                     translation_hotkey_session_active: AtomicBool::new(false),
                     qa_hotkey: Mutex::new(None),
                     qa_state: Mutex::new(QaSessionState::default()),
@@ -425,6 +439,11 @@ impl Coordinator {
                 skip_scene_recognition_once: AtomicBool::new(false),
                 translation_modifier_seen: AtomicBool::new(false),
                 translation_modifier_pending_at: Mutex::new(None),
+                command_modifier_seen: AtomicBool::new(false),
+                hold_gesture_active: AtomicBool::new(false),
+                active_selection_attached: AtomicBool::new(false),
+                active_dictation_selection: Mutex::new(None),
+                double_tap_elevated_at: Mutex::new(None),
                 translation_hotkey_session_active: AtomicBool::new(false),
                 qa_hotkey: Mutex::new(None),
                 qa_state: Mutex::new(QaSessionState::default()),
@@ -1377,13 +1396,16 @@ impl Coordinator {
     }
 
     fn ensure_modifier_hotkey_monitor(&self, binding: crate::types::HotkeyBinding) {
+        let exclusive_takeover = self.inner.prefs.get().exclusive_hotkey_takeover;
         if let Some(monitor) = self.inner.hotkey.lock().as_ref() {
             monitor.update_binding(binding);
+            monitor.set_exclusive_double_tap_takeover(exclusive_takeover);
             return;
         }
         let (tx, rx) = mpsc::channel::<HotkeyEvent>();
         match HotkeyMonitor::start(binding, tx) {
             Ok(monitor) => {
+                monitor.set_exclusive_double_tap_takeover(exclusive_takeover);
                 let adapter = monitor.kind();
                 *self.inner.hotkey.lock() = Some(monitor);
                 *self.inner.hotkey_status.lock() = HotkeyStatus {
@@ -1644,6 +1666,19 @@ impl Coordinator {
     /// Chatterfly-inspired `✦` AI Command Track:
     /// - With `selected_text`: performs surgical selection rewrite with strict fact/number preservation + X-Ray diff.
     /// - Without `selected_text`: performs concise cursor-ready drafting/answering without markdown wrapper fluff.
+    pub fn toggle_dictation_command_mode(&self) -> bool {
+        let phase = self.inner.state.lock().phase;
+        if !can_toggle_translation_for_phase(phase) {
+            return self.inner.command_modifier_seen.load(Ordering::SeqCst);
+        }
+        let next = !self.inner.command_modifier_seen.load(Ordering::SeqCst);
+        self.inner
+            .command_modifier_seen
+            .store(next, Ordering::SeqCst);
+        refresh_active_capsule_snapshot(&self.inner);
+        next
+    }
+
     pub async fn execute_inline_voice_command(
         &self,
         instruction: String,
@@ -1956,6 +1991,7 @@ fn hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<HotkeyEvent>) {
                         .is_some()
                 {
                     toggle_translation_modifier_seen(&inner_cloned);
+                    refresh_active_capsule_snapshot(&inner_cloned);
                 }
             }
             HotkeyEvent::QaShortcutPressed => {
@@ -3966,6 +4002,19 @@ fn schedule_post_insert_observation(
     });
 }
 
+fn refresh_active_capsule_snapshot(inner: &Arc<Inner>) {
+    let (phase, elapsed_ms) = {
+        let state = inner.state.lock();
+        (state.phase, state.started_at.elapsed().as_millis() as u64)
+    };
+    let cap_state = match phase {
+        SessionPhase::Starting | SessionPhase::Listening => CapsuleState::Recording,
+        SessionPhase::Processing => CapsuleState::Polishing,
+        _ => return,
+    };
+    emit_capsule(inner, cap_state, 0.0, elapsed_ms, None, None);
+}
+
 fn emit_capsule(
     inner: &Arc<Inner>,
     state: CapsuleState,
@@ -3977,6 +4026,18 @@ fn emit_capsule(
     let app_opt = inner.app.lock().clone();
     let Some(app) = app_opt else { return };
     let translation = inner.translation_modifier_seen.load(Ordering::SeqCst);
+    let command_mode = inner.command_modifier_seen.load(Ordering::SeqCst);
+    let selection_attached = inner.active_selection_attached.load(Ordering::SeqCst);
+    let hold_active = inner.hold_gesture_active.load(Ordering::SeqCst);
+    let gesture_hint = if translation {
+        Some("translate".to_string())
+    } else if command_mode {
+        Some("doubleTapCommand".to_string())
+    } else if hold_active {
+        Some("holdToSend".to_string())
+    } else {
+        Some("handsFree".to_string())
+    };
     let payload = CapsulePayload {
         state,
         level,
@@ -3989,6 +4050,9 @@ fn emit_capsule(
         live_clipboard_image_attached: inner
             .active_live_clipboard_image_attached
             .load(Ordering::SeqCst),
+        command_mode,
+        selection_attached,
+        gesture_hint,
     };
 
     // visible / translation 是「这一帧 capsule:state event 的 payload」内容 ——

@@ -16,9 +16,12 @@ use super::qa::handle_qa_option_edge;
 use super::resources::*;
 use super::*;
 
-/// 同一个 hotkey 边沿之间的最小间隔。低于此阈值的连按整体作为误触丢弃 ——
-/// 避免微动开关回弹 / 用户手抖双击造成的空转写报错和 ASR session 抢资源。
-const HOTKEY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+/// 硬件微动回弹消抖阈值（40ms）：既能过滤物理按键微动抖动，又完整保留 70..450ms 的人类有意双击（用于四合一双按进入 ✦ AI 指令）。
+const HOTKEY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(40);
+/// 四合一「双按」窗口（450ms）：首次按键开录后 450ms 内再次按下，无缝将该轮会话升级为 `✦ AI 指令 / 划词改写` 模式（不断流、不丢首字）。
+const DOUBLE_TAP_COMMAND_WINDOW: std::time::Duration = std::time::Duration::from_millis(450);
+/// 四合一「长按快说」阈值（280ms）：按住超过 280ms 松开即刻上屏；低于 280ms 轻点松开则保持免提连说。
+const HOLD_TO_SEND_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(280);
 const EXPERT_CONTEXT_MAX_TURNS: usize = 4;
 const EXPERT_CONTEXT_NOTE_MAX_CHARS: usize = 180;
 const STYLE_MEMORY_SUMMARY_MAX_CHARS: usize = 520;
@@ -1105,27 +1108,50 @@ pub(super) async fn handle_pressed_edge_routed(inner: &Arc<Inner>, allow_qa_rout
 
 pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
     let mode = inner.prefs.get().hotkey.mode;
-    let phase = inner.state.lock().phase;
-    log::info!("[coord] hotkey pressed (mode={mode:?}, phase={phase:?})");
+    let (phase, elapsed_since_start) = {
+        let state = inner.state.lock();
+        (state.phase, state.started_at.elapsed())
+    };
+    log::info!("[coord] hotkey pressed (mode={mode:?}, phase={phase:?}, elapsed_ms={})", elapsed_since_start.as_millis());
+
+    // 四合一双按识别（Gesture ③：Double-Tap → ✦ AI 指令 / 选区原位改写）：
+    // 在首次按键启动后的 450ms 窗口内再次按下同一主键，不终止录音，而是直接把当前会话升级为 `✦ AI 指令` 轨道！
+    if matches!(
+        mode,
+        HotkeyMode::TapOrHold | HotkeyMode::Toggle | HotkeyMode::DoubleClick
+    ) && matches!(phase, SessionPhase::Starting | SessionPhase::Listening)
+        && elapsed_since_start <= DOUBLE_TAP_COMMAND_WINDOW
+        && !inner.command_modifier_seen.load(Ordering::SeqCst)
+    {
+        {
+            let mut state = inner.state.lock();
+            state.pending_stop = false;
+        }
+        inner.command_modifier_seen.store(true, Ordering::SeqCst);
+        inner.hold_gesture_active.store(false, Ordering::SeqCst);
+        *inner.double_tap_elevated_at.lock() = Some(std::time::Instant::now());
+        log::info!("[coord] 4-in-1 double-tap detected -> elevated active session to ✦ AI Command mode");
+        super::refresh_active_capsule_snapshot(inner);
+        return;
+    }
+
     match (mode, phase) {
-        (HotkeyMode::Toggle | HotkeyMode::TapOrHold, SessionPhase::Idle) => {
+        (HotkeyMode::Toggle | HotkeyMode::TapOrHold | HotkeyMode::DoubleClick, SessionPhase::Idle) => {
             let _ = begin_session(inner).await;
         }
-        (HotkeyMode::Toggle | HotkeyMode::TapOrHold, SessionPhase::Listening) => {
+        (HotkeyMode::Toggle | HotkeyMode::TapOrHold | HotkeyMode::DoubleClick, SessionPhase::Listening) => {
             let _ = end_session(inner).await;
         }
         (HotkeyMode::Hold, SessionPhase::Idle) => {
             let _ = begin_session(inner).await;
         }
-        // Toggle / TapOrHold 模式 Starting 阶段第二次按 → 用户想停。
-        // 不能直接 end_session（ASR session 还没建好），存边沿，握手完成后立即触发。
-        (HotkeyMode::Toggle | HotkeyMode::TapOrHold, SessionPhase::Starting) => {
+        (HotkeyMode::Toggle | HotkeyMode::TapOrHold | HotkeyMode::DoubleClick, SessionPhase::Starting) => {
             request_stop_during_starting(inner, "toggle stop edge");
         }
         // 连续抢话队列：上一句已停止麦克风录制、正在后台等待云端润色（且未占用直写按键流）时，
         // 允许立即解绑前台状态机开启新一句录音；后台按 FIFO 队列保证前句先落屏、后句再落屏。
         (
-            HotkeyMode::Toggle | HotkeyMode::Hold | HotkeyMode::TapOrHold,
+            HotkeyMode::Toggle | HotkeyMode::Hold | HotkeyMode::TapOrHold | HotkeyMode::DoubleClick,
             SessionPhase::Processing,
         ) => {
             let can_detach = inner.recorder.lock().is_none()
@@ -1175,8 +1201,14 @@ pub(super) async fn handle_released(inner: &Arc<Inner>) {
     let should_stop_on_release = match mode {
         HotkeyMode::Hold => true,
         HotkeyMode::TapOrHold => {
-            let held_ms = inner.state.lock().started_at.elapsed().as_millis();
-            held_ms >= 260
+            if let Some(elevated_at) = *inner.double_tap_elevated_at.lock() {
+                // 双按升级 ✦ AI 指令后：若第二下按住 ≥280ms 则松手立即执行指令；若第二下也是轻点 (<280ms) 则保持免提说指令！
+                elevated_at.elapsed() >= HOLD_TO_SEND_THRESHOLD
+            } else {
+                // 单键第一下：长按 ≥280ms 松手立即上屏（Gesture ②）；轻点 <280ms 保持免提连说（Gesture ①）！
+                let held_dur = inner.state.lock().started_at.elapsed();
+                held_dur >= HOLD_TO_SEND_THRESHOLD
+            }
         }
         _ => false,
     };
@@ -1231,8 +1263,36 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         let mut slots = inner.prepared_windows_ime_session.lock();
         store_prepared_windows_ime_session(&mut slots, current_session_id, prepared);
     }
-    // 翻译模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
+    // 翻译模式与四合一模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
     reset_translation_modifier_for_new_session(inner);
+    inner.command_modifier_seen.store(false, Ordering::SeqCst);
+    inner.hold_gesture_active.store(false, Ordering::SeqCst);
+    *inner.double_tap_elevated_at.lock() = None;
+    let initial_selection = crate::selection::capture_selection_ax_only();
+    inner
+        .active_selection_attached
+        .store(initial_selection.is_some(), Ordering::SeqCst);
+    *inner.active_dictation_selection.lock() = initial_selection;
+    if inner.prefs.get().hotkey.mode == HotkeyMode::TapOrHold {
+        let inner_for_hold = Arc::clone(inner);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(HOLD_TO_SEND_THRESHOLD).await;
+            let still_same_session = {
+                let st = inner_for_hold.state.lock();
+                st.session_id == current_session_id
+                    && matches!(st.phase, SessionPhase::Starting | SessionPhase::Listening)
+            };
+            if still_same_session
+                && inner_for_hold.hotkey_trigger_held.load(Ordering::SeqCst)
+                && !inner_for_hold.command_modifier_seen.load(Ordering::SeqCst)
+            {
+                inner_for_hold
+                    .hold_gesture_active
+                    .store(true, Ordering::SeqCst);
+                super::refresh_active_capsule_snapshot(&inner_for_hold);
+            }
+        });
+    }
     inner
         .skip_scene_recognition_once
         .store(false, Ordering::SeqCst);
@@ -3010,7 +3070,17 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         stream_guard.reason
     );
 
-    let fast_short_bypass = !used_clipboard_context
+    let captured_selection = inner.active_dictation_selection.lock().take();
+    inner
+        .active_selection_attached
+        .store(false, Ordering::SeqCst);
+    let explicit_command_mode = inner.command_modifier_seen.load(Ordering::SeqCst);
+    let auto_command_mode = prefs.inline_meta_commands_enabled
+        && stype_intent::classify_voice_command_intent(&raw.text, captured_selection.is_some());
+    let command_track_active = !translation_active && (explicit_command_mode || auto_command_mode);
+
+    let fast_short_bypass = !command_track_active
+        && !used_clipboard_context
         && should_fast_bypass_short_utterance(
             prefs.short_utterance_bypass,
             prefs.short_utterance_max_chars,
@@ -3030,6 +3100,72 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         );
         latency.fast_bypass_reason = Some("privacyAirGap".into());
         (raw.text.trim().to_string(), None, false, None)
+    } else if command_track_active {
+        inner.command_modifier_seen.store(true, Ordering::SeqCst);
+        emit_capsule(
+            inner,
+            CapsuleState::Polishing,
+            0.0,
+            elapsed,
+            Some("✦ AI 思考生成中…".into()),
+            None,
+        );
+        let sel_clean = captured_selection
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (cmd_sys, mut cmd_payload) = if let Some(sel) = sel_clean {
+            log::info!(
+                "[coord] ✦ AI Command track (selectionRewrite): sel_chars={} inst_chars={}",
+                sel.chars().count(),
+                raw.text.chars().count()
+            );
+            (
+                "# 角色：Stype 原位 AI 选区改写引擎\n\
+                 你将收到用户的【当前选中文本】与【口述处理指令】。\n\
+                 严格规则：\n\
+                 1. 直接输出改写、翻译、总结或调整后的最终正文，严禁输出“好的”“以下是修改结果”等任何解释寒暄。\n\
+                 2. 严格保留原文关键事实、数值与专有名词，仅按用户指令变更表达、结构或语言。"
+                    .to_string(),
+                format!("【当前选中文本】\n{sel}\n\n【口述处理指令】\n{}", raw.text.trim()),
+            )
+        } else {
+            log::info!(
+                "[coord] ✦ AI Command track (cursorGenerate): inst_chars={}",
+                raw.text.chars().count()
+            );
+            (
+                "# 角色：Stype 光标原位 AI 生成与指令引擎\n\
+                 直接执行用户的口述指令（如撰写回复、起草邮件/文案、生成代码、总结要点或回答问题），产出可直接粘贴到当前光标位置的纯净结果。\n\
+                 严禁输出“好的”“为您生成如下”等寒暄前后缀。"
+                    .to_string(),
+                raw.text.trim().to_string(),
+            )
+        };
+        if let Some(clip_ref) = captured_live_clipboard.as_deref() {
+            cmd_payload.push_str("\n\n【用户剪贴板参考内容】\n");
+            cmd_payload.push_str(clip_ref);
+        }
+        match polish_text(
+            &cmd_payload,
+            PolishMode::Structured,
+            &hotword_strs,
+            &cmd_sys,
+            &working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            llm_thinking_enabled,
+            front_app.as_deref(),
+            &[],
+        )
+        .await
+        {
+            Ok(generated) => (generated, None, false, None),
+            Err(err) => {
+                log::warn!("[coord] ✦ AI Command LLM failed, falling back to raw speech: {err}");
+                (raw.text.trim().to_string(), Some(err.to_string()), false, None)
+            }
+        }
     } else if fast_short_bypass {
         log::info!(
             "[coord] short-utterance fast bypass triggered (chars={})",
@@ -3369,7 +3505,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         .iter()
         .map(|c| c.to.clone())
         .collect();
-    let truth_audit = if prefs.semantic_truth_lock_enabled {
+    let truth_audit = if prefs.semantic_truth_lock_enabled && !command_track_active {
         stype_intent::audit_truth_lock_and_diff(
             &asr_raw_transcript,
             &polished,
@@ -3391,6 +3527,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         &personal_term_corrections,
         status,
     );
+    if command_track_active {
+        trace_dag.track_mode = stype_domain::DictationTrackMode::Command;
+    }
     trace_dag.air_gap_enforced = air_gap_eval.enforced;
     trace_dag.air_gap_matched_app = air_gap_eval.matched_pattern.clone();
     trace_dag.workspace_symbols_injected = workspace_symbols_injected;

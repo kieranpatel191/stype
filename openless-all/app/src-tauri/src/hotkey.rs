@@ -45,6 +45,10 @@ mod tests {
             translation_trigger: RwLock::new(None),
             translation_trigger_held: AtomicBool::new(true),
             translation_modifier_held: AtomicBool::new(true),
+            exclusive_takeover: AtomicBool::new(false),
+            last_bare_trigger_down_ms: std::sync::atomic::AtomicU64::new(42),
+            non_modifier_key_pressed: AtomicBool::new(true),
+            suppressing_second_tap: AtomicBool::new(true),
         }
     }
 
@@ -108,6 +112,7 @@ pub trait HotkeyAdapter: Send + Sync {
         translation_trigger: Option<HotkeyTrigger>,
     );
     fn reset_held_state(&self);
+    fn set_exclusive_double_tap_takeover(&self, _enabled: bool) {}
     fn shutdown(&self) {}
 }
 
@@ -122,6 +127,10 @@ struct Shared {
     /// Shift（翻译修饰键）当前是否按住。用于在 FLAGS_CHANGED 上识别 down 边沿
     /// （只在 false → true 时往上层发 TranslationModifierPressed）。详见 issue #4。
     translation_modifier_held: AtomicBool,
+    exclusive_takeover: AtomicBool,
+    last_bare_trigger_down_ms: std::sync::atomic::AtomicU64,
+    non_modifier_key_pressed: AtomicBool,
+    suppressing_second_tap: AtomicBool,
 }
 
 pub struct HotkeyMonitor {
@@ -162,6 +171,10 @@ impl HotkeyMonitor {
         self.adapter.reset_held_state();
     }
 
+    pub fn set_exclusive_double_tap_takeover(&self, enabled: bool) {
+        self.adapter.set_exclusive_double_tap_takeover(enabled);
+    }
+
     pub fn capability() -> HotkeyCapability {
         HotkeyCapability::current()
     }
@@ -193,6 +206,11 @@ fn install_error(code: &str, message: impl Into<String>) -> HotkeyInstallError {
         code: code.into(),
         message: message.into(),
     }
+}
+
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
 fn send_or_log(tx: &Sender<HotkeyEvent>, evt: HotkeyEvent) {
@@ -227,6 +245,10 @@ where
         translation_trigger: RwLock::new(None),
         translation_trigger_held: AtomicBool::new(false),
         translation_modifier_held: AtomicBool::new(false),
+        exclusive_takeover: AtomicBool::new(false),
+        last_bare_trigger_down_ms: std::sync::atomic::AtomicU64::new(0),
+        non_modifier_key_pressed: AtomicBool::new(false),
+        suppressing_second_tap: AtomicBool::new(false),
     });
 
     let thread_shared = Arc::clone(&shared);
@@ -277,6 +299,15 @@ fn reset_shared_held_state(shared: &Shared) {
         .store(false, std::sync::atomic::Ordering::SeqCst);
     shared
         .translation_modifier_held
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .last_bare_trigger_down_ms
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .non_modifier_key_pressed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .suppressing_second_tap
         .store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -354,6 +385,12 @@ pub(crate) mod platform {
 
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
+        }
+
+        fn set_exclusive_double_tap_takeover(&self, enabled: bool) {
+            self.shared
+                .exclusive_takeover
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
         }
 
         fn shutdown(&self) {
@@ -536,14 +573,18 @@ pub(crate) mod platform {
                 }
                 return event;
             }
-            FLAGS_CHANGED => handle_flags_changed(ctx, event),
+            FLAGS_CHANGED => {
+                if handle_flags_changed(ctx, event) {
+                    return std::ptr::null_mut();
+                }
+            }
             KEY_DOWN => handle_key_down(ctx, event),
             _ => {}
         }
         event
     }
 
-    fn handle_flags_changed(ctx: &CallbackContext, event: CgEventRef) {
+    fn handle_flags_changed(ctx: &CallbackContext, event: CgEventRef) -> bool {
         let flags = unsafe { CGEventGetFlags(event) };
 
         // Shift 是翻译模式修饰键 — 与触发键的 keycode 检查独立，任何时刻按 Shift 都生效。
@@ -580,23 +621,57 @@ pub(crate) mod platform {
 
         let trigger = ctx.shared.binding.read().trigger;
         if trigger == HotkeyTrigger::Custom {
-            return;
+            return false;
         }
         let expected_keycode = trigger_to_keycode(trigger);
         if keycode != expected_keycode {
-            return;
+            return false;
         }
         let mask = trigger_to_flag_mask(trigger);
         let is_active = (flags & mask) != 0;
         let was_held = ctx.shared.trigger_held.load(Ordering::SeqCst);
+        let other_mods =
+            (FLAG_MASK_SHIFT | FLAG_MASK_CONTROL | FLAG_MASK_ALTERNATE | FLAG_MASK_COMMAND) & !mask;
+        let bare_trigger = (flags & other_mods) == 0;
 
         if is_active && !was_held {
             ctx.shared.trigger_held.store(true, Ordering::SeqCst);
             send_or_log(&ctx.tx, HotkeyEvent::Pressed);
+            let now_ms = super::monotonic_ms().max(1);
+            let prev_ms = ctx.shared.last_bare_trigger_down_ms.load(Ordering::SeqCst);
+            let no_regular_key = !ctx
+                .shared
+                .non_modifier_key_pressed
+                .swap(false, Ordering::SeqCst);
+            if ctx.shared.exclusive_takeover.load(Ordering::SeqCst)
+                && bare_trigger
+                && no_regular_key
+                && prev_ms > 0
+                && now_ms.saturating_sub(prev_ms) <= 450
+            {
+                ctx.shared
+                    .last_bare_trigger_down_ms
+                    .store(0, Ordering::SeqCst);
+                ctx.shared
+                    .suppressing_second_tap
+                    .store(true, Ordering::SeqCst);
+                log::info!("[hotkey] suppressed conflicting 2nd bare modifier press (exclusive takeover)");
+                return true;
+            }
+            ctx.shared
+                .last_bare_trigger_down_ms
+                .store(if bare_trigger { now_ms } else { 0 }, Ordering::SeqCst);
+            ctx.shared
+                .suppressing_second_tap
+                .store(false, Ordering::SeqCst);
         } else if !is_active && was_held {
             ctx.shared.trigger_held.store(false, Ordering::SeqCst);
             send_or_log(&ctx.tx, HotkeyEvent::Released);
+            if ctx.shared.suppressing_second_tap.swap(false, Ordering::SeqCst) {
+                return true;
+            }
         }
+        false
     }
 
     fn handle_optional_modifier_trigger(
@@ -624,6 +699,9 @@ pub(crate) mod platform {
     }
 
     fn handle_key_down(ctx: &CallbackContext, event: CgEventRef) {
+        ctx.shared
+            .non_modifier_key_pressed
+            .store(true, Ordering::SeqCst);
         let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
         if keycode == ESC_KEYCODE {
             send_or_log(&ctx.tx, HotkeyEvent::Cancelled);
@@ -674,6 +752,10 @@ pub(crate) mod platform {
                 translation_trigger: RwLock::new(None),
                 translation_trigger_held: AtomicBool::new(false),
                 translation_modifier_held: AtomicBool::new(false),
+            exclusive_takeover: AtomicBool::new(false),
+            last_bare_trigger_down_ms: std::sync::atomic::AtomicU64::new(0),
+            non_modifier_key_pressed: AtomicBool::new(false),
+            suppressing_second_tap: AtomicBool::new(false),
             })
         }
 
@@ -829,6 +911,12 @@ mod platform {
 
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
+        }
+
+        fn set_exclusive_double_tap_takeover(&self, enabled: bool) {
+            self.shared
+                .exclusive_takeover
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
         }
 
         fn shutdown(&self) {
@@ -1069,6 +1157,10 @@ mod platform {
                 translation_trigger: RwLock::new(None),
                 translation_trigger_held: AtomicBool::new(false),
                 translation_modifier_held: AtomicBool::new(false),
+            exclusive_takeover: AtomicBool::new(false),
+            last_bare_trigger_down_ms: std::sync::atomic::AtomicU64::new(0),
+            non_modifier_key_pressed: AtomicBool::new(false),
+            suppressing_second_tap: AtomicBool::new(false),
             })
         }
 
@@ -1299,6 +1391,12 @@ mod platform {
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
         }
+
+        fn set_exclusive_double_tap_takeover(&self, enabled: bool) {
+            self.shared
+                .exclusive_takeover
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     fn run_listen_loop(shared: Arc<Shared>, tx: Sender<HotkeyEvent>, status_tx: StartupTx<()>) {
@@ -1470,6 +1568,10 @@ mod platform {
                 translation_trigger: RwLock::new(None),
                 translation_trigger_held: AtomicBool::new(false),
                 translation_modifier_held: AtomicBool::new(false),
+            exclusive_takeover: AtomicBool::new(false),
+            last_bare_trigger_down_ms: std::sync::atomic::AtomicU64::new(0),
+            non_modifier_key_pressed: AtomicBool::new(false),
+            suppressing_second_tap: AtomicBool::new(false),
             }
         }
 

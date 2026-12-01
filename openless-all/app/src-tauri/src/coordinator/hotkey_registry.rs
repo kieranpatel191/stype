@@ -167,6 +167,7 @@ pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
                 if let Some(monitor) = inner.hotkey.lock().as_ref() {
                     let (qa_trigger, translation_trigger) = modifier_shortcut_triggers(&inner);
                     monitor.update_modifier_shortcuts(qa_trigger, translation_trigger);
+                    monitor.set_exclusive_double_tap_takeover(prefs.exclusive_hotkey_takeover);
                 }
                 *inner.hotkey_status.lock() = HotkeyStatus {
                     adapter,

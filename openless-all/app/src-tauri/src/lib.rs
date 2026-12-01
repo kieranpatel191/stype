@@ -2,7 +2,7 @@
 //!
 //! 前端重嵌标记(build-marker): 纯前端(TS/CSS)改动时 bump 这个数字,强制 cargo 重编译
 //! lib.rs → 让 generate_context! 重读 dist 嵌入最新前端(否则增量编译跳过,装机看旧前端)。
-//! build-marker: 27
+//! build-marker: 28
 //!
 //! Modules mirror the original Swift libraries (one purpose per file):
 //! - hotkey: global hotkey monitor
@@ -27,6 +27,7 @@ mod coordinator_state;
 mod correction;
 mod global_hotkey_runtime;
 mod hotkey;
+mod hotkey_conflict_doctor;
 mod insertion;
 mod live_clipboard;
 mod llm_gemini;
@@ -100,23 +101,10 @@ pub fn run() {
         return;
     }
 
-    let foundry_local_runtime = Arc::new(asr::local::FoundryLocalRuntime::new());
-    #[cfg(target_os = "windows")]
-    let coordinator = Arc::new(coordinator::Coordinator::new_with_foundry_runtime(
-        Arc::clone(&foundry_local_runtime),
-    ));
-    #[cfg(not(target_os = "windows"))]
-    let coordinator = Arc::new(coordinator::Coordinator::new());
-    let local_asr_download_manager = Arc::new(asr::local::DownloadManager::new());
-
     tauri::Builder::default()
         // 单实例锁：第二个进程启动时立即退出，激活信号转给已运行实例的主窗口。
-        // 否则两份 OpenLess（如 /Applications/ + dev build）会各自抓全局热键，
-        // 导致按一次键、两个进程同时跑流水线、文本被插入两遍。见 issue #50。
-        //
-        // 第二个进程的 argv 还有一个用处：作为 Linux/Wayland 下的「触发器入口」。
-        // 桌面环境快捷键执行 `openless --toggle-dictation` 时，第二个进程被本插件
-        // 拦截 → argv 直接转给主实例 coordinator。详见 issue #420 / `cli.rs`。
+        // 注意：必须在 `.setup()` 内（即 single-instance 锁获取成功后）再构造 Coordinator，
+        // 彻底杜绝两份进程在启动窗口期同时注册 CGEventTap 导致一次说话重复插入两遍！
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(intent) = cli::parse_cli_intent(&argv) {
                 log::info!(
@@ -140,9 +128,6 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .manage(coordinator.clone())
-        .manage(local_asr_download_manager.clone())
-        .manage(foundry_local_runtime.clone())
         .manage(commands::MicrophoneMonitorState::new(None))
         .manage(commands::TrayMicrophoneMenuState::new(Vec::new()))
         .manage(assistant::AssistantRuntime::new())
@@ -150,6 +135,17 @@ pub fn run() {
         .setup(move |app| {
             init_file_logger();
             log::info!("=== Stype 启动 ===");
+            let foundry_local_runtime = Arc::new(asr::local::FoundryLocalRuntime::new());
+            #[cfg(target_os = "windows")]
+            let coordinator = Arc::new(coordinator::Coordinator::new_with_foundry_runtime(
+                Arc::clone(&foundry_local_runtime),
+            ));
+            #[cfg(not(target_os = "windows"))]
+            let coordinator = Arc::new(coordinator::Coordinator::new());
+            let local_asr_download_manager = Arc::new(asr::local::DownloadManager::new());
+            app.manage(coordinator.clone());
+            app.manage(local_asr_download_manager);
+            app.manage(foundry_local_runtime);
             let _ = std::thread::Builder::new()
                 .name("stype-vault-warmup".into())
                 .spawn(|| {
@@ -554,6 +550,9 @@ pub fn run() {
             commands::qa_replace_rewrite_preview,
             commands::validate_combo_hotkey,
             commands::set_combo_hotkey,
+            commands::inspect_hotkey_conflicts,
+            commands::resolve_hotkey_conflict,
+            commands::toggle_dictation_command_mode,
             commands::validate_provider_credentials,
             commands::list_provider_models,
             commands::local_asr_get_settings,

@@ -12,6 +12,7 @@ import {
   isTauri,
   listenSnippetConfirmation,
   listenSnippetConfirmationResolved,
+  toggleDictationCommandMode,
 } from '../lib/ipc';
 import type {
   CapsulePayload,
@@ -19,13 +20,13 @@ import type {
   SnippetConfirmationPayload,
   UserPreferences,
 } from '../lib/types';
-import { InlineCommandDrawer } from '../features/v2/InlineCommandDrawer';
 
 interface AudioBarsProps {
   level: number;
+  commandMode?: boolean;
 }
 
-function AudioBars({ level }: AudioBarsProps) {
+function AudioBars({ level, commandMode = false }: AudioBarsProps) {
   const envelope = [0.55, 0.85, 1.0, 0.85, 0.55];
   const base = 2;
   const max = 24;
@@ -54,7 +55,7 @@ function AudioBars({ level }: AudioBarsProps) {
             width: 3,
             height: base + (max - base) * visualVoice * env,
             borderRadius: 999,
-            background: 'var(--ol-rec)',
+            background: commandMode ? '#4f46e5' : 'var(--ol-rec)',
             opacity: 0.95,
             transformOrigin: 'center',
             // 0.08s 在 60Hz audio-level 更新下太快，每次 re-render 都重启 transition，
@@ -160,6 +161,7 @@ interface PillProps {
   message?: string;
   liveTranscript?: string;
   captionBottom: number | string;
+  commandMode?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -205,7 +207,7 @@ function latestCaptionSentences(text: string): string[] {
   return sentences.slice(-2);
 }
 
-function Pill({ os, state, level, insertedChars, message, liveTranscript, captionBottom, onCancel, onConfirm }: PillProps) {
+function Pill({ os, state, level, insertedChars, message, liveTranscript, captionBottom, commandMode = false, onCancel, onConfirm }: PillProps) {
   const { t } = useTranslation();
   const metrics = getCapsulePillMetrics(os);
   const processingLayout = getCapsuleMessageLayout(os, 'processing');
@@ -249,13 +251,13 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
 
   let center: JSX.Element;
   if (state === 'recording') {
-    center = <AudioBars level={level} />;
+    center = <AudioBars level={level} commandMode={commandMode} />;
   } else {
     switch (state) {
       case 'transcribing':
       case 'polishing':
         center = message ? (
-          <CenterText os={os} kind="processing" text={message} color="var(--ol-ink-2)" />
+          <CenterText os={os} kind="processing" text={message} color={commandMode ? '#4f46e5' : 'var(--ol-ink-2)'} />
         ) : (
           <div
             style={{
@@ -282,8 +284,9 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
                 // line-height: 1 下 g/y/p 等下伸字符会被 clip，给 padding 留 descender 空间。
                 paddingBlock: 1,
                 color: 'var(--ol-ink-2)',
-                backgroundImage:
-                  'linear-gradient(100deg, var(--ol-ink) 0%, var(--ol-ink) 35%, var(--ol-blue) 50%, var(--ol-ink) 65%, var(--ol-ink) 100%)',
+                backgroundImage: commandMode
+                  ? 'linear-gradient(100deg, #4338ca 0%, #4338ca 35%, #a855f7 50%, #4338ca 65%, #4338ca 100%)'
+                  : 'linear-gradient(100deg, var(--ol-ink) 0%, var(--ol-ink) 35%, var(--ol-blue) 50%, var(--ol-ink) 65%, var(--ol-ink) 100%)',
                 backgroundSize: '220% auto',
                 WebkitBackgroundClip: 'text',
                 backgroundClip: 'text',
@@ -302,7 +305,7 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
                 WebkitLineClamp: processingLayout.lineClamp,
               }}
             >
-              {t('capsule.thinking')}
+              {commandMode ? t('v2.capsule.commandProcessing') : t('capsule.thinking')}
             </span>
           </div>
         );
@@ -380,7 +383,9 @@ function Pill({ os, state, level, insertedChars, message, liveTranscript, captio
           background: 'rgba(255, 255, 255, 0.85)',
           backdropFilter: useBackdrop ? 'blur(28px) saturate(180%)' : 'none',
           WebkitBackdropFilter: useBackdrop ? 'blur(28px) saturate(180%)' : 'none',
-          border: '1px solid rgba(255, 255, 255, 0.55)',
+          border: commandMode
+            ? '1px solid rgba(79, 70, 229, 0.52)'
+            : '1px solid rgba(255, 255, 255, 0.55)',
           boxShadow: os === 'win'
             ? `0 10px 24px -14px rgba(0, 0, 0, ${(0.24 + ambient * 0.06).toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.55)`
             : `0 18px 50px -10px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.55)`,
@@ -436,7 +441,9 @@ export function Capsule() {
   const [bgPolishingCount, setBgPolishingCount] = useState<number>(0);
   const [clipboardAttached, setClipboardAttached] = useState<boolean>(false);
   const [clipboardImageAttached, setClipboardImageAttached] = useState<boolean>(false);
-  const [commandDrawerOpen, setCommandDrawerOpen] = useState<boolean>(false);
+  const [commandMode, setCommandMode] = useState<boolean>(false);
+  const [selectionAttached, setSelectionAttached] = useState<boolean>(false);
+  const [gestureHint, setGestureHint] = useState<string>('handsFree');
   // Windows 端 host 在翻译模式从 84 长到 118；macOS / Linux 上 capsuleLayout 已固定 42 忽略此参数。
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
@@ -484,6 +491,9 @@ export function Capsule() {
         setBgPolishingCount(p.backgroundPolishingCount ?? 0);
         setClipboardAttached(p.liveClipboardAttached === true);
         setClipboardImageAttached(p.liveClipboardImageAttached === true);
+        setCommandMode(p.commandMode === true);
+        setSelectionAttached(p.selectionAttached === true);
+        setGestureHint(p.gestureHint ?? 'handsFree');
         if (p.state !== 'recording' || previousState !== 'recording') setLiveTranscript('');
       });
       if (cancelled) handle();
@@ -952,46 +962,79 @@ export function Capsule() {
           </div>
         </div>
       </div>
-      <InlineCommandDrawer
-        open={commandDrawerOpen}
-        onClose={() => setCommandDrawerOpen(false)}
-      />
-      <div
-        style={{
-          position: 'absolute',
-          left: '50%',
-          top: '50%',
-          transform: 'translate(-156px, -50%)',
-          pointerEvents: 'auto',
-          zIndex: 12,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setCommandDrawerOpen(v => !v)}
+      {!translation && !sceneNotice && (renderedState === 'recording' || renderedState === 'polishing') && (
+        <div
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '4px 9px',
-            borderRadius: 999,
-            border: commandDrawerOpen ? '0.5px solid var(--ol-blue)' : '0.5px solid rgba(255,255,255,0.65)',
-            background: commandDrawerOpen ? 'var(--ol-blue)' : 'rgba(255, 255, 255, 0.88)',
-            color: commandDrawerOpen ? '#fff' : 'var(--ol-blue)',
-            backdropFilter: 'blur(20px) saturate(180%)',
-            WebkitBackdropFilter: 'blur(20px) saturate(180%)',
-            boxShadow: '0 8px 18px -10px rgba(15, 23, 42, 0.28)',
-            fontSize: 10.5,
-            fontWeight: 650,
-            fontFamily: 'var(--ol-font-sans)',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
+            position: 'absolute',
+            left: '50%',
+            bottom: os === 'win'
+              ? `${hostMetrics.bottomInset + metrics.height + hostMetrics.badgeGap}px`
+              : 'calc(50% + 21px + 7px)',
+            transform: 'translateX(-50%)',
+            pointerEvents: 'auto',
+            zIndex: 14,
           }}
         >
-          <span>✦</span>
-          <span>{t('v2.capsule.trackCommand')}</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              void toggleDictationCommandMode().then(next => setCommandMode(next));
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '3px 10px',
+              borderRadius: 999,
+              border: commandMode
+                ? '0.5px solid rgba(79, 70, 229, 0.55)'
+                : '0.5px solid rgba(37, 99, 235, 0.24)',
+              background: commandMode
+                ? 'rgba(79, 70, 229, 0.94)'
+                : 'rgba(255, 255, 255, 0.88)',
+              color: commandMode
+                ? '#ffffff'
+                : gestureHint === 'holdToSend'
+                  ? 'var(--ol-blue)'
+                  : 'var(--ol-ink-2)',
+              backdropFilter: 'blur(20px) saturate(180%)',
+              WebkitBackdropFilter: 'blur(20px) saturate(180%)',
+              boxShadow: commandMode
+                ? '0 8px 20px -6px rgba(79, 70, 229, 0.45)'
+                : '0 6px 14px -6px rgba(15, 23, 42, 0.22)',
+              fontSize: 10.5,
+              fontWeight: 650,
+              fontFamily: 'var(--ol-font-sans)',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span
+              style={{
+                width: 5,
+                height: 5,
+                borderRadius: 999,
+                background: commandMode
+                  ? '#e0e7ff'
+                  : gestureHint === 'holdToSend'
+                    ? 'var(--ol-blue)'
+                    : 'var(--ol-ok)',
+              }}
+            />
+            <span>
+              {commandMode
+                ? selectionAttached
+                  ? t('v2.capsule.trackCommandSelection')
+                  : t('v2.capsule.trackCommand')
+                : selectionAttached
+                  ? t('v2.capsule.trackSelectionHint')
+                  : gestureHint === 'holdToSend'
+                    ? t('v2.capsule.trackHold')
+                    : t('v2.capsule.trackExpress')}
+            </span>
+          </button>
+        </div>
+      )}
       <Pill
         os={os}
         state={renderedState}
@@ -1001,7 +1044,8 @@ export function Capsule() {
         liveTranscript={liveTranscriptVisible ? liveTranscript : undefined}
         captionBottom={os === 'win'
           ? hostMetrics.bottomInset + metrics.height + 10
-          : 'calc(50% + 31px)'}
+          : 'calc(50% + 48px)'}
+        commandMode={commandMode}
         onCancel={onCancel}
         onConfirm={onConfirm}
       />

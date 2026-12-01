@@ -1575,3 +1575,80 @@ pub(super) fn shortcut_modifier_fingerprint(raw: &str) -> String {
         other => other.into(),
     }
 }
+
+// ─────────────────────── Stype 2.0 四合一热键冲突雷达与接管 ───────────────────────
+
+#[tauri::command]
+pub fn inspect_hotkey_conflicts(
+    coord: CoordinatorState<'_>,
+) -> crate::types::HotkeyConflictReport {
+    let prefs = coord.prefs().get();
+    crate::hotkey_conflict_doctor::inspect_hotkey_conflicts(&prefs)
+}
+
+#[tauri::command]
+pub fn toggle_dictation_command_mode(coord: CoordinatorState<'_>) -> bool {
+    coord.toggle_dictation_command_mode()
+}
+
+#[tauri::command]
+pub fn resolve_hotkey_conflict(
+    coord: CoordinatorState<'_>,
+    app: AppHandle,
+    action: String,
+    conflict_id: Option<String>,
+    target_trigger: Option<crate::types::HotkeyTrigger>,
+    enable_omni_mode: Option<bool>,
+) -> Result<crate::types::HotkeyConflictReport, String> {
+    let mut prefs = coord.prefs().get();
+    match action.as_str() {
+        "takeover" => {
+            if let Some(cid) = conflict_id.as_deref() {
+                let _ = crate::hotkey_conflict_doctor::apply_conflict_takeover_on_host(cid)?;
+            }
+            prefs.exclusive_hotkey_takeover = true;
+            if enable_omni_mode.unwrap_or(true) {
+                prefs.hotkey.mode = HotkeyMode::TapOrHold;
+            }
+        }
+        "restoreTakeover" => {
+            if let Some(cid) = conflict_id.as_deref() {
+                let _ = crate::hotkey_conflict_doctor::restore_conflict_takeover_on_host(cid)?;
+            }
+            prefs.exclusive_hotkey_takeover = false;
+        }
+        "rebind" => {
+            let trigger = target_trigger.ok_or_else(|| "缺少目标热键".to_string())?;
+            let primary = match trigger {
+                crate::types::HotkeyTrigger::RightCommand => "RightCommand",
+                crate::types::HotkeyTrigger::RightControl => "RightControl",
+                crate::types::HotkeyTrigger::RightOption | crate::types::HotkeyTrigger::RightAlt => {
+                    "RightOption"
+                }
+                crate::types::HotkeyTrigger::LeftOption => "LeftOption",
+                crate::types::HotkeyTrigger::LeftControl => "LeftControl",
+                crate::types::HotkeyTrigger::Fn => "Fn",
+                crate::types::HotkeyTrigger::Custom => return Err("不支持直接换绑为空自定义键".into()),
+            };
+            prefs.hotkey.trigger = trigger;
+            prefs.dictation_hotkey = ShortcutBinding {
+                primary: primary.to_string(),
+                modifiers: Vec::new(),
+            };
+            prefs.custom_combo_hotkey = None;
+            if enable_omni_mode.unwrap_or(true) {
+                prefs.hotkey.mode = HotkeyMode::TapOrHold;
+            }
+        }
+        "enableOmni4In1" => {
+            prefs.hotkey.mode = HotkeyMode::TapOrHold;
+        }
+        _ => return Err(format!("未知冲突处置动作: {action}")),
+    }
+
+    coord.prefs().set(prefs.clone()).map_err(|e| e.to_string())?;
+    coord.update_hotkey_binding();
+    coord.update_combo_hotkey_binding();
+    emit_prefs_changed(&app, &prefs);
+    Ok(crate::hotkey_conflict_doctor::inspect_hotkey_conflicts(&prefs))
+}
