@@ -19,18 +19,15 @@ pub(super) fn is_keyless_local_asr_provider(id: &str) -> bool {
 #[cfg(target_os = "macos")]
 pub(super) fn ensure_local_qwen3_model_ready() -> Result<(), String> {
     let prefs = || -> Result<crate::types::UserPreferences, String> {
-        // 这里没法拿到 inner，直接读 preferences.json 即可（Coordinator 写盘后总是同步的）。
         crate::persistence::PreferencesStore::new()
             .map_err(|e| e.to_string())
             .map(|s| s.get())
     }()?;
-    let model_id = crate::asr::local::ModelId::from_str(&prefs.local_asr_active_model)
-        .ok_or_else(|| format!("未知的本地模型 id: {}", prefs.local_asr_active_model))?;
-    if !crate::asr::local::models::is_downloaded(model_id) {
-        return Err(format!(
-            "本地模型 {} 未下载完整，请到 设置 → 模型设置 中下载",
-            model_id.as_str()
-        ));
+    if crate::asr::local::models::resolve_ready_model(&prefs.local_asr_active_model).is_none() {
+        return Err(
+            "尚未下载本机离线语音模型，请先在「设置 → 本地离线模型」下载 226MB 极速通用版或千问专业版"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -103,33 +100,99 @@ pub(super) fn qwen_force_language_for_working_languages(working_languages: &[Str
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn build_acllm_prompt_for_session(inner: &Arc<Inner>) -> Option<String> {
+    let prefs = inner.prefs.get();
+    let hotwords = asr_guidance_phrases(inner);
+    if !prefs.local_asr_context_aware {
+        return crate::asr::whisper::build_prompt_from_phrases(&hotwords);
+    }
+    let air_gap_active = inner.active_air_gap_enforced.load(std::sync::atomic::Ordering::SeqCst);
+    let cursor_prefix = if air_gap_active {
+        None
+    } else {
+        crate::asr::local::acllm_context::capture_safe_cursor_prefix(64)
+    };
+    let recent_edits: Vec<(String, String)> = inner
+        .post_insert_learning
+        .lock()
+        .list()
+        .into_iter()
+        .take(8)
+        .map(|item| (item.original_inserted, item.edited_span))
+        .collect();
+    let bundle = crate::asr::local::acllm_context::compose_acllm_prompt(
+        cursor_prefix.as_deref(),
+        &recent_edits,
+        &hotwords,
+    );
+    log::info!(
+        "[acllm] composed end-side context prompt: cursor_chars={} user_edits={} hotwords={}",
+        bundle.cursor_prefix_chars,
+        bundle.user_modify_count,
+        bundle.hotword_count
+    );
+    bundle.prompt
+}
+
+#[cfg(target_os = "macos")]
 pub(super) async fn build_local_qwen3(
     inner: &Arc<Inner>,
 ) -> anyhow::Result<Arc<crate::asr::local::LocalQwenAsr>> {
+    build_local_qwen3_with_partial(inner, None).await
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn build_local_qwen3_with_partial(
+    inner: &Arc<Inner>,
+    partial_callback: Option<Arc<dyn Fn(String) + Send + Sync>>,
+) -> anyhow::Result<Arc<crate::asr::local::LocalQwenAsr>> {
     let prefs = inner.prefs.get();
-    let model_id = crate::asr::local::ModelId::from_str(&prefs.local_asr_active_model)
-        .ok_or_else(|| anyhow::anyhow!("未知本地模型 id: {}", prefs.local_asr_active_model))?;
+    let model_id = crate::asr::local::models::resolve_ready_model(&prefs.local_asr_active_model)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "尚未下载本机离线语音模型（当前首选: {}）",
+                prefs.local_asr_active_model
+            )
+        })?;
     let dir = crate::asr::local::models::model_dir(model_id)?;
     let app = inner
         .app
         .lock()
         .clone()
         .ok_or_else(|| anyhow::anyhow!("AppHandle 未绑定"))?;
-    let prompt = crate::asr::whisper::build_prompt_from_phrases(&asr_guidance_phrases(inner));
+    let prompt = build_acllm_prompt_for_session(inner);
     let force_language = qwen_force_language_for_working_languages(&prefs.working_languages);
-    // 走缓存：如果已有同 id 的引擎在内存里就直接复用，避免每次会话都重加载
-    // 1.2GB+ 模型。第一次加载阻塞数秒，spawn_blocking 不卡 tokio runtime。
+    let sensevoice_lang_hint = if prefs.working_languages.len() == 1 {
+        prefs.working_languages.first().cloned()
+    } else {
+        None
+    };
+    let want_two_pass_preview = prefs.local_asr_two_pass_synergy || model_id.is_sensevoice();
+    let fast_vad_segment = prefs.local_asr_fast_vad_segment;
+
     let cache = Arc::clone(&inner.local_asr_cache);
-    let mid = model_id.as_str().to_string();
-    let engine = tauri::async_runtime::spawn_blocking(move || cache.get_or_load(&mid, &dir))
-        .await
-        .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
-    Ok(Arc::new(crate::asr::local::LocalQwenAsr::new(
+    let (engine, live_preview_engine) = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
+        let primary = cache.get_or_load_model(model_id, &dir, sensevoice_lang_hint.as_deref())?;
+        let preview = if want_two_pass_preview {
+            cache.get_or_load_live_preview_sensevoice(sensevoice_lang_hint.as_deref())
+        } else {
+            None
+        };
+        Ok((primary, preview))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
+
+    Ok(crate::asr::local::LocalUnifiedAsr::new_unified(
         app,
+        model_id,
         engine,
+        live_preview_engine,
         prompt,
         force_language,
-    )))
+        fast_vad_segment,
+        partial_callback,
+    ))
 }
 
 /// `whisper` 是 OpenAI 原生；`siliconflow` / `zhipu` / `groq` 都暴露
@@ -246,8 +309,7 @@ pub(super) async fn prepare_auxiliary_active_asr(
 
     #[cfg(target_os = "macos")]
     if crate::asr::local::is_local_qwen3(&active_asr) {
-        let _ = partial_callback;
-        let local = build_local_qwen3(inner)
+        let local = build_local_qwen3_with_partial(inner, partial_callback)
             .await
             .map_err(|e| format!("本地模型初始化失败: {e}"))?;
         let consumer: Arc<dyn crate::recorder::AudioConsumer> = Arc::clone(&local) as _;

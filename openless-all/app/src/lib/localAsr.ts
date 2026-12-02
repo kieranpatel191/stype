@@ -23,6 +23,13 @@ export interface LocalAsrModelStatus {
   hfRepo: string;
   downloadedBytes: number;
   isDownloaded: boolean;
+  tier?: string;
+  engineFamily?: string;
+  recommendedRamGb?: number;
+  approxBytes?: number;
+  supportsItn?: boolean;
+  supportsContextPrompt?: boolean;
+  supportsLivePreview?: boolean;
 }
 
 export interface LocalAsrRemoteFile {
@@ -139,23 +146,50 @@ const MOCK_FOUNDRY_CATALOG: FoundryLocalAsrCatalogModel[] = [
 
 const MOCK_SETTINGS: LocalAsrSettings = {
   providerId: 'local-qwen3',
-  activeModel: 'qwen3-asr-0.6b',
+  activeModel: 'sensevoice-small-int8',
   mirror: 'huggingface',
   engineAvailable: false,
 };
 
 const MOCK_MODELS: LocalAsrModelStatus[] = [
   {
+    id: 'sensevoice-small-int8',
+    hfRepo: 'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17',
+    downloadedBytes: 0,
+    isDownloaded: false,
+    tier: 'general-fast',
+    engineFamily: 'sherpa-sensevoice-int8',
+    recommendedRamGb: 4,
+    approxBytes: 239_549_735,
+    supportsItn: true,
+    supportsContextPrompt: false,
+    supportsLivePreview: true,
+  },
+  {
     id: 'qwen3-asr-0.6b',
     hfRepo: 'Qwen/Qwen3-ASR-0.6B',
     downloadedBytes: 0,
     isDownloaded: false,
+    tier: 'pro-context',
+    engineFamily: 'qwen3-acllm',
+    recommendedRamGb: 8,
+    approxBytes: 1_220_000_000,
+    supportsItn: true,
+    supportsContextPrompt: true,
+    supportsLivePreview: false,
   },
   {
     id: 'qwen3-asr-1.7b',
     hfRepo: 'Qwen/Qwen3-ASR-1.7B',
     downloadedBytes: 0,
     isDownloaded: false,
+    tier: 'flagship-pro',
+    engineFamily: 'qwen3-acllm',
+    recommendedRamGb: 16,
+    approxBytes: 3_450_000_000,
+    supportsItn: true,
+    supportsContextPrompt: true,
+    supportsLivePreview: false,
   },
 ];
 
@@ -236,6 +270,9 @@ export interface LocalAsrEngineStatus {
   loaded: boolean;
   modelId: string | null;
   keepLoadedSecs: number;
+  twoPassSynergyReady?: boolean;
+  twoPassPreviewLoaded?: boolean;
+  anyModelDownloaded?: boolean;
 }
 
 export function getLocalAsrEngineStatus(): Promise<LocalAsrEngineStatus> {
@@ -243,6 +280,9 @@ export function getLocalAsrEngineStatus(): Promise<LocalAsrEngineStatus> {
     loaded: false,
     modelId: null,
     keepLoadedSecs: 300,
+    twoPassSynergyReady: false,
+    twoPassPreviewLoaded: false,
+    anyModelDownloaded: false,
   }));
 }
 

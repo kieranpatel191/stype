@@ -1506,10 +1506,11 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     if crate::asr::local::is_local_qwen3(&active_asr) {
-        let local = match build_local_qwen3(inner).await {
+        let live_partial_cb = build_session_live_partial_callback(inner, current_session_id);
+        let local = match build_local_qwen3_with_partial(inner, Some(live_partial_cb)).await {
             Ok(l) => l,
             Err(e) => {
-                log::error!("[coord] 本地 Qwen3-ASR 初始化失败: {e:#}");
+                log::error!("[coord] 本地离线 ASR 初始化失败: {e:#}");
                 emit_capsule(
                     inner,
                     CapsuleState::Error,
@@ -1568,6 +1569,10 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
                 StartupRaceStatus::ActiveStarting => {
                     asr.cancel();
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if try_failover_starting_bridge_to_local_asr(inner, current_session_id, &bridge).await {
+                return Ok(());
             }
             discard_startup_resources_for_session(inner, current_session_id);
             emit_capsule(
@@ -1695,6 +1700,11 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
                     return Ok(());
                 }
                 StartupRaceStatus::ActiveStarting => {}
+            }
+            asr.cancel();
+            #[cfg(target_os = "macos")]
+            if try_failover_starting_bridge_to_local_asr(inner, current_session_id, &bridge).await {
+                return Ok(());
             }
             discard_startup_resources_for_session(inner, current_session_id);
             emit_capsule(
@@ -2081,6 +2091,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
 
     let uses_global_timeout = asr_transcribe_uses_global_timeout(&asr);
     let mut record_asr_usage = false;
+    let mut local_failover_used = false;
     let raw = match asr {
         ActiveAsr::Volcengine(asr) => {
             debug_assert!(uses_global_timeout);
@@ -2096,75 +2107,86 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }
                 Ok(Err(e)) => {
                     log::error!("[coord] await final failed: {e}");
-                    persist_recoverable_failed_asr_session(
-                        inner,
-                        &history_session_id,
-                        captured_front_app.as_deref(),
-                        saved_wav_duration_ms,
-                        "asrFailed",
-                        &latency,
-                    );
-                    emit_failed_result_card(
-                        inner,
-                        "asrFailed",
-                        &format!("识别失败: {e}"),
-                        latency.clone(),
-                        processing_started_at,
-                    );
-                    emit_capsule(
-                        inner,
-                        CapsuleState::Error,
-                        0.0,
-                        elapsed,
-                        Some(format!("识别失败: {e}")),
-                        None,
-                    );
-                    restore_prepared_windows_ime_session(inner, current_session_id);
-                    inner.state.lock().phase = SessionPhase::Idle;
-                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
-                    return Err(e.to_string());
+                    if let Some(rescued) =
+                        try_failover_saved_wav_to_local_asr(inner, &history_session_id).await
+                    {
+                        local_failover_used = true;
+                        rescued
+                    } else {
+                        persist_recoverable_failed_asr_session(
+                            inner,
+                            &history_session_id,
+                            captured_front_app.as_deref(),
+                            saved_wav_duration_ms,
+                            "asrFailed",
+                            &latency,
+                        );
+                        emit_failed_result_card(
+                            inner,
+                            "asrFailed",
+                            &format!("识别失败: {e}"),
+                            latency.clone(),
+                            processing_started_at,
+                        );
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some(format!("识别失败: {e}")),
+                            None,
+                        );
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        inner.state.lock().phase = SessionPhase::Idle;
+                        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                        return Err(e.to_string());
+                    }
                 }
                 Err(_) => {
-                    // 全局超时：最后的防线
                     log::error!(
                         "[coord] 全局超时 {} 秒 - 强制恢复",
                         COORDINATOR_GLOBAL_TIMEOUT_SECS
                     );
-                    // 清理 ASR session，避免资源泄漏
                     asr.cancel();
-                    persist_recoverable_failed_asr_session(
-                        inner,
-                        &history_session_id,
-                        captured_front_app.as_deref(),
-                        saved_wav_duration_ms,
-                        "asrTimeout",
-                        &latency,
-                    );
-                    emit_failed_result_card(
-                        inner,
-                        "asrTimeout",
-                        "识别超时",
-                        latency.clone(),
-                        processing_started_at,
-                    );
-                    emit_capsule(
-                        inner,
-                        CapsuleState::Error,
-                        0.0,
-                        elapsed,
-                        Some("识别超时".to_string()),
-                        None,
-                    );
-                    restore_prepared_windows_ime_session(inner, current_session_id);
-                    inner.state.lock().phase = SessionPhase::Idle;
-                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
-                    return Err("global timeout".to_string());
+                    if let Some(rescued) =
+                        try_failover_saved_wav_to_local_asr(inner, &history_session_id).await
+                    {
+                        local_failover_used = true;
+                        rescued
+                    } else {
+                        persist_recoverable_failed_asr_session(
+                            inner,
+                            &history_session_id,
+                            captured_front_app.as_deref(),
+                            saved_wav_duration_ms,
+                            "asrTimeout",
+                            &latency,
+                        );
+                        emit_failed_result_card(
+                            inner,
+                            "asrTimeout",
+                            "识别超时",
+                            latency.clone(),
+                            processing_started_at,
+                        );
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some("识别超时".to_string()),
+                            None,
+                        );
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        inner.state.lock().phase = SessionPhase::Idle;
+                        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                        return Err("global timeout".to_string());
+                    }
                 }
             }
         }
         ActiveAsr::Whisper(w) => {
             debug_assert!(uses_global_timeout);
-            // Whisper 也添加类似的超时保护
             let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
             match tokio::time::timeout(timeout_duration, w.transcribe()).await {
                 Ok(Ok(r)) => {
@@ -2173,66 +2195,80 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }
                 Ok(Err(e)) => {
                     log::error!("[coord] whisper transcribe failed: {e}");
-                    persist_recoverable_failed_asr_session(
-                        inner,
-                        &history_session_id,
-                        captured_front_app.as_deref(),
-                        saved_wav_duration_ms,
-                        "asrFailed",
-                        &latency,
-                    );
-                    emit_failed_result_card(
-                        inner,
-                        "asrFailed",
-                        &format!("识别失败: {e}"),
-                        latency.clone(),
-                        processing_started_at,
-                    );
-                    emit_capsule(
-                        inner,
-                        CapsuleState::Error,
-                        0.0,
-                        elapsed,
-                        Some(format!("识别失败: {e}")),
-                        None,
-                    );
-                    restore_prepared_windows_ime_session(inner, current_session_id);
-                    inner.state.lock().phase = SessionPhase::Idle;
-                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
-                    return Err(e.to_string());
+                    if let Some(rescued) =
+                        try_failover_saved_wav_to_local_asr(inner, &history_session_id).await
+                    {
+                        local_failover_used = true;
+                        rescued
+                    } else {
+                        persist_recoverable_failed_asr_session(
+                            inner,
+                            &history_session_id,
+                            captured_front_app.as_deref(),
+                            saved_wav_duration_ms,
+                            "asrFailed",
+                            &latency,
+                        );
+                        emit_failed_result_card(
+                            inner,
+                            "asrFailed",
+                            &format!("识别失败: {e}"),
+                            latency.clone(),
+                            processing_started_at,
+                        );
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some(format!("识别失败: {e}")),
+                            None,
+                        );
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        inner.state.lock().phase = SessionPhase::Idle;
+                        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                        return Err(e.to_string());
+                    }
                 }
                 Err(_) => {
                     log::error!(
                         "[coord] whisper 全局超时 {} 秒",
                         COORDINATOR_GLOBAL_TIMEOUT_SECS
                     );
-                    persist_recoverable_failed_asr_session(
-                        inner,
-                        &history_session_id,
-                        captured_front_app.as_deref(),
-                        saved_wav_duration_ms,
-                        "asrTimeout",
-                        &latency,
-                    );
-                    emit_failed_result_card(
-                        inner,
-                        "asrTimeout",
-                        "识别超时",
-                        latency.clone(),
-                        processing_started_at,
-                    );
-                    emit_capsule(
-                        inner,
-                        CapsuleState::Error,
-                        0.0,
-                        elapsed,
-                        Some("识别超时".to_string()),
-                        None,
-                    );
-                    restore_prepared_windows_ime_session(inner, current_session_id);
-                    inner.state.lock().phase = SessionPhase::Idle;
-                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
-                    return Err("whisper global timeout".to_string());
+                    if let Some(rescued) =
+                        try_failover_saved_wav_to_local_asr(inner, &history_session_id).await
+                    {
+                        local_failover_used = true;
+                        rescued
+                    } else {
+                        persist_recoverable_failed_asr_session(
+                            inner,
+                            &history_session_id,
+                            captured_front_app.as_deref(),
+                            saved_wav_duration_ms,
+                            "asrTimeout",
+                            &latency,
+                        );
+                        emit_failed_result_card(
+                            inner,
+                            "asrTimeout",
+                            "识别超时",
+                            latency.clone(),
+                            processing_started_at,
+                        );
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some("识别超时".to_string()),
+                            None,
+                        );
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        inner.state.lock().phase = SessionPhase::Idle;
+                        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                        return Err("whisper global timeout".to_string());
+                    }
                 }
             }
         }
@@ -2249,33 +2285,40 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 }
                 Ok(Err(e)) => {
                     log::error!("[coord] Bailian await final failed: {e}");
-                    persist_recoverable_failed_asr_session(
-                        inner,
-                        &history_session_id,
-                        captured_front_app.as_deref(),
-                        saved_wav_duration_ms,
-                        "asrFailed",
-                        &latency,
-                    );
-                    emit_failed_result_card(
-                        inner,
-                        "asrFailed",
-                        &format!("识别失败: {e}"),
-                        latency.clone(),
-                        processing_started_at,
-                    );
-                    emit_capsule(
-                        inner,
-                        CapsuleState::Error,
-                        0.0,
-                        elapsed,
-                        Some(format!("识别失败: {e}")),
-                        None,
-                    );
-                    restore_prepared_windows_ime_session(inner, current_session_id);
-                    inner.state.lock().phase = SessionPhase::Idle;
-                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
-                    return Err(e.to_string());
+                    if let Some(rescued) =
+                        try_failover_saved_wav_to_local_asr(inner, &history_session_id).await
+                    {
+                        local_failover_used = true;
+                        rescued
+                    } else {
+                        persist_recoverable_failed_asr_session(
+                            inner,
+                            &history_session_id,
+                            captured_front_app.as_deref(),
+                            saved_wav_duration_ms,
+                            "asrFailed",
+                            &latency,
+                        );
+                        emit_failed_result_card(
+                            inner,
+                            "asrFailed",
+                            &format!("识别失败: {e}"),
+                            latency.clone(),
+                            processing_started_at,
+                        );
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some(format!("识别失败: {e}")),
+                            None,
+                        );
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        inner.state.lock().phase = SessionPhase::Idle;
+                        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                        return Err(e.to_string());
+                    }
                 }
                 Err(_) => {
                     log::error!(
@@ -2283,33 +2326,40 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                         COORDINATOR_GLOBAL_TIMEOUT_SECS
                     );
                     asr.cancel();
-                    persist_recoverable_failed_asr_session(
-                        inner,
-                        &history_session_id,
-                        captured_front_app.as_deref(),
-                        saved_wav_duration_ms,
-                        "asrTimeout",
-                        &latency,
-                    );
-                    emit_failed_result_card(
-                        inner,
-                        "asrTimeout",
-                        "识别超时",
-                        latency.clone(),
-                        processing_started_at,
-                    );
-                    emit_capsule(
-                        inner,
-                        CapsuleState::Error,
-                        0.0,
-                        elapsed,
-                        Some("识别超时".to_string()),
-                        None,
-                    );
-                    restore_prepared_windows_ime_session(inner, current_session_id);
-                    inner.state.lock().phase = SessionPhase::Idle;
-                    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
-                    return Err("bailian global timeout".to_string());
+                    if let Some(rescued) =
+                        try_failover_saved_wav_to_local_asr(inner, &history_session_id).await
+                    {
+                        local_failover_used = true;
+                        rescued
+                    } else {
+                        persist_recoverable_failed_asr_session(
+                            inner,
+                            &history_session_id,
+                            captured_front_app.as_deref(),
+                            saved_wav_duration_ms,
+                            "asrTimeout",
+                            &latency,
+                        );
+                        emit_failed_result_card(
+                            inner,
+                            "asrTimeout",
+                            "识别超时",
+                            latency.clone(),
+                            processing_started_at,
+                        );
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some("识别超时".to_string()),
+                            None,
+                        );
+                        restore_prepared_windows_ime_session(inner, current_session_id);
+                        inner.state.lock().phase = SessionPhase::Idle;
+                        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                        return Err("bailian global timeout".to_string());
+                    }
                 }
             }
         }
@@ -3893,6 +3943,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             InsertStatus::Inserted if air_gap_eval.enforced => {
                 Some(format!("🔒 离线气隙直写 · {inserted_chars} 字"))
             }
+            InsertStatus::Inserted if local_failover_used => {
+                Some(format!("⚡ 网络波动 · 本机离线保底 {inserted_chars} 字"))
+            }
             InsertStatus::Inserted if truth_lock_auto_guarded => {
                 Some(format!("🛡️ 真值锁防篡改保真 · {inserted_chars} 字"))
             }
@@ -3985,6 +4038,164 @@ fn persist_session_audio_vault_if_captured(
         return None;
     }
     Some(duration_ms)
+}
+
+#[cfg(target_os = "macos")]
+fn build_session_live_partial_callback(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+) -> Arc<dyn Fn(String) + Send + Sync> {
+    let live_vocab_entries = inner.vocab.list().unwrap_or_default();
+    let live_front_app = inner.state.lock().front_app.clone();
+    let inner_weak = Arc::downgrade(inner);
+    let last_partial = Arc::new(Mutex::new(String::new()));
+    Arc::new(move |text: String| {
+        let Some(inner_strong) = inner_weak.upgrade() else {
+            return;
+        };
+        let clean = text.trim().to_string();
+        if clean.is_empty() {
+            return;
+        }
+        {
+            let mut last = last_partial.lock();
+            if *last == clean {
+                return;
+            }
+            *last = clean.clone();
+        }
+        let (display_text, correction_count) =
+            live_transcript_preview(&clean, &live_vocab_entries, live_front_app.as_deref());
+        emit_live_transcript(
+            &inner_strong,
+            session_id,
+            clean,
+            display_text,
+            correction_count,
+        );
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn try_failover_starting_bridge_to_local_asr(
+    inner: &Arc<Inner>,
+    session_id: SessionId,
+    bridge: &Arc<DeferredAsrBridge>,
+) -> bool {
+    let prefs = inner.prefs.get();
+    if !prefs.local_asr_auto_failover {
+        return false;
+    }
+    if crate::asr::local::models::resolve_ready_model(&prefs.local_asr_active_model).is_none() {
+        return false;
+    }
+    let partial_cb = build_session_live_partial_callback(inner, session_id);
+    match super::providers::build_local_qwen3_with_partial(inner, Some(partial_cb)).await {
+        Ok(local) => {
+            store_asr_for_session(inner, session_id, ActiveAsr::Local(Arc::clone(&local)));
+            let target: Arc<dyn crate::asr::AudioConsumer> = local;
+            let flushed = bridge.attach(target);
+            log::info!(
+                "[local-failover] cloud ASR connection failed -> seamlessly switched to local offline ASR (flushed {flushed} buffered PCM bytes)"
+            );
+            finish_starting_session(inner, session_id).await;
+            emit_capsule(
+                inner,
+                CapsuleState::Recording,
+                0.0,
+                0,
+                Some("⚡ 云端受阻 · 已无感切换本机离线识别".to_string()),
+                None,
+            );
+            true
+        }
+        Err(err) => {
+            log::warn!("[local-failover] local ASR startup failover unavailable: {err:#}");
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn try_failover_saved_wav_to_local_asr(
+    inner: &Arc<Inner>,
+    history_session_id: &str,
+) -> Option<crate::asr::RawTranscript> {
+    let prefs = inner.prefs.get();
+    if !prefs.local_asr_auto_failover {
+        return None;
+    }
+    let model_id = crate::asr::local::models::resolve_ready_model(&prefs.local_asr_active_model)?;
+    let wav_bytes = crate::persistence::read_session_audio_wav(history_session_id)
+        .ok()
+        .flatten()?;
+    let (pcm_bytes, _samples, duration_ms) = stype_audio::decode_wav_pcm16le(&wav_bytes).ok()?;
+    if pcm_bytes.is_empty() {
+        return None;
+    }
+    let app = inner.app.lock().clone()?;
+    let dir = crate::asr::local::models::model_dir(model_id).ok()?;
+    let prompt = super::providers::build_acllm_prompt_for_session(inner);
+    let force_lang =
+        super::providers::qwen_force_language_for_working_languages(&prefs.working_languages);
+    let sv_lang = if prefs.working_languages.len() == 1 {
+        prefs.working_languages.first().cloned()
+    } else {
+        None
+    };
+    let cache = Arc::clone(&inner.local_asr_cache);
+    let engine = tauri::async_runtime::spawn_blocking(move || {
+        cache.get_or_load_model(model_id, &dir, sv_lang.as_deref())
+    })
+    .await
+    .ok()?
+    .ok()?;
+
+    emit_capsule(
+        inner,
+        CapsuleState::Transcribing,
+        0.0,
+        duration_ms,
+        Some("⚡ 云端超时 · 正在由本机离线引擎抢救音频…".to_string()),
+        None,
+    );
+
+    let text = crate::asr::local::decode_pcm_with_loaded_engine(
+        &app,
+        model_id,
+        engine,
+        pcm_bytes,
+        prompt,
+        force_lang,
+        prefs.local_asr_fast_vad_segment,
+        None,
+    )
+    .await
+    .ok()?;
+    inner.local_asr_cache.touch();
+    super::providers::schedule_local_asr_release(inner);
+
+    if text.trim().is_empty() {
+        return None;
+    }
+    log::info!(
+        "[local-failover] rescued failed cloud session via local model {} ({} chars)",
+        model_id.as_str(),
+        text.chars().count()
+    );
+    Some(crate::asr::RawTranscript {
+        text,
+        duration_ms,
+        asr_first_partial_ms: None,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn try_failover_saved_wav_to_local_asr(
+    _inner: &Arc<Inner>,
+    _history_session_id: &str,
+) -> Option<crate::asr::RawTranscript> {
+    None
 }
 
 fn persist_recoverable_failed_asr_session(

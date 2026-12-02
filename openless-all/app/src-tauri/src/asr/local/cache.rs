@@ -1,11 +1,11 @@
-//! 本地 Qwen3-ASR 引擎缓存。
+//! 本地双档离线 ASR 引擎缓存（主力引擎槽 + 双擎实时流式预览槽）。
 //!
-//! 用途：避免每次 dictation 都重加载 1.2GB+ 模型。引擎一次 load 后驻留在内存，
-//! 跨多次会话复用；用户在设置里决定"说完话即释放" / "保持 N 秒后释放" /
-//! "不释放"。
-//!
-//! 调度规则：每次会话结束后 spawn 一个 sleep+check 任务；任务在到点时检查
-//! `last_used`——如果中间又被使用过则不释放，否则 drop 引擎让 OS 回收 RAM。
+//! 职责：
+//! 1. 主力槽（`SenseVoiceEngine` 或 `QwenAsrEngine`）按需加载并驻留，避免每次按热键重加载；
+//! 2. 双擎协同槽：当主力模型为 `Qwen3-ASR` 且本机同时已下载 `SenseVoice-Small` 时，
+//!    额外驻留轻量 `SenseVoiceEngine` 专供录音期毫秒级实时胶囊字幕（Two-Pass Live Preview）；
+//!    若主力本身就是 `SenseVoice-Small`，零拷贝复用同一份 `Arc<SenseVoiceEngine>`；
+//! 3. 空闲超时回收：遵守 `local_asr_keep_loaded_secs` 自动释放并调用 macOS `malloc_zone_pressure_relief`。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,21 +14,46 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use parking_lot::Mutex;
 
+use super::models::ModelId;
 #[cfg(target_os = "macos")]
-use super::QwenAsrEngine;
+use super::{QwenAsrEngine, SenseVoiceEngine};
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub enum LoadedLocalEngine {
+    SenseVoice(Arc<SenseVoiceEngine>),
+    Qwen3(Arc<QwenAsrEngine>),
+}
+
+#[cfg(target_os = "macos")]
+impl LoadedLocalEngine {
+    pub fn as_sensevoice(&self) -> Option<Arc<SenseVoiceEngine>> {
+        match self {
+            LoadedLocalEngine::SenseVoice(sv) => Some(Arc::clone(sv)),
+            LoadedLocalEngine::Qwen3(_) => None,
+        }
+    }
+}
 
 pub struct LocalAsrCache {
     #[cfg(target_os = "macos")]
-    inner: Mutex<Option<CachedEngine>>,
+    inner: Mutex<CacheSlots>,
     #[cfg(not(target_os = "macos"))]
     _phantom: (),
 }
 
 #[cfg(target_os = "macos")]
-struct CachedEngine {
+#[derive(Default)]
+struct CacheSlots {
+    primary: Option<CachedPrimary>,
+    preview_sensevoice: Option<Arc<SenseVoiceEngine>>,
+    last_used: Option<Instant>,
+}
+
+#[cfg(target_os = "macos")]
+struct CachedPrimary {
     model_id: String,
-    engine: Arc<QwenAsrEngine>,
-    last_used: Instant,
+    engine: LoadedLocalEngine,
 }
 
 impl Default for LocalAsrCache {
@@ -41,79 +66,142 @@ impl LocalAsrCache {
     pub fn new() -> Self {
         Self {
             #[cfg(target_os = "macos")]
-            inner: Mutex::new(None),
+            inner: Mutex::new(CacheSlots::default()),
             #[cfg(not(target_os = "macos"))]
             _phantom: (),
         }
     }
 
-    /// 取已缓存的同 id 引擎，没有就加载（**阻塞、可能数秒**——调用方应放
-    /// `spawn_blocking`）。模型 id 不同则把旧的 drop 再加载新的。
     #[cfg(target_os = "macos")]
-    pub fn get_or_load(&self, model_id: &str, model_dir: &Path) -> Result<Arc<QwenAsrEngine>> {
+    pub fn get_or_load_model(
+        &self,
+        model_id: ModelId,
+        model_dir: &Path,
+        language_hint: Option<&str>,
+    ) -> Result<LoadedLocalEngine> {
+        let target_id = model_id.as_str();
         {
-            let mut slot = self.inner.lock();
-            if let Some(cached) = slot.as_mut() {
-                if cached.model_id == model_id {
-                    cached.last_used = Instant::now();
-                    log::info!("[local-asr cache] reuse engine: {model_id}");
-                    return Ok(Arc::clone(&cached.engine));
-                }
+            let mut slots = self.inner.lock();
+            if let Some(hit) = slots
+                .primary
+                .as_ref()
+                .filter(|p| p.model_id == target_id)
+                .map(|p| p.engine.clone())
+            {
+                slots.last_used = Some(Instant::now());
+                log::info!("[local-asr cache] reuse primary engine: {target_id}");
+                return Ok(hit);
+            }
+            if let Some(primary) = slots.primary.as_ref() {
                 log::info!(
-                    "[local-asr cache] active model changed {} -> {}, drop old",
-                    cached.model_id,
-                    model_id
+                    "[local-asr cache] primary model changed {} -> {}, dropping previous",
+                    primary.model_id,
+                    target_id
                 );
-                slot.take();
+                slots.primary = None;
+            }
+            // 若新主力本身就是 SenseVoice 且已有 preview 缓存，直接提升复用！
+            if model_id.is_sensevoice() {
+                if let Some(existing_sv) = slots.preview_sensevoice.take() {
+                    let eng = LoadedLocalEngine::SenseVoice(existing_sv);
+                    slots.primary = Some(CachedPrimary {
+                        model_id: target_id.to_string(),
+                        engine: eng.clone(),
+                    });
+                    slots.last_used = Some(Instant::now());
+                    log::info!("[local-asr cache] promoted preview SenseVoice to primary");
+                    return Ok(eng);
+                }
             }
         }
+
         log::info!(
-            "[local-asr cache] loading {model_id} from {}",
+            "[local-asr cache] loading {target_id} from {}",
             model_dir.display()
         );
-        let engine = Arc::new(QwenAsrEngine::load(model_dir)?);
-        let mut slot = self.inner.lock();
-        *slot = Some(CachedEngine {
-            model_id: model_id.to_string(),
-            engine: Arc::clone(&engine),
-            last_used: Instant::now(),
+        let loaded = if model_id.is_sensevoice() {
+            LoadedLocalEngine::SenseVoice(Arc::new(SenseVoiceEngine::load(
+                model_dir,
+                language_hint,
+            )?))
+        } else {
+            LoadedLocalEngine::Qwen3(Arc::new(QwenAsrEngine::load(model_dir)?))
+        };
+
+        let mut slots = self.inner.lock();
+        slots.primary = Some(CachedPrimary {
+            model_id: target_id.to_string(),
+            engine: loaded.clone(),
         });
-        log::info!("[local-asr cache] loaded {model_id}");
-        Ok(engine)
+        slots.last_used = Some(Instant::now());
+        log::info!("[local-asr cache] loaded {target_id}");
+        Ok(loaded)
     }
 
-    /// 标记最近使用时间——end_session 在调过 transcribe 之后调一下，
-    /// 让 release 计时器从这一刻重新算。
+    /// 获取供录音期实时上屏预览的轻量 SenseVoice 引擎（若已下载）。
+    #[cfg(target_os = "macos")]
+    pub fn get_or_load_live_preview_sensevoice(
+        &self,
+        language_hint: Option<&str>,
+    ) -> Option<Arc<SenseVoiceEngine>> {
+        if !super::models::is_downloaded(ModelId::SenseVoiceSmall) {
+            return None;
+        }
+        {
+            let mut slots = self.inner.lock();
+            if let Some(sv) = slots.primary.as_ref().and_then(|p| p.engine.as_sensevoice()) {
+                slots.last_used = Some(Instant::now());
+                return Some(sv);
+            }
+            if let Some(sv) = slots.preview_sensevoice.as_ref().cloned() {
+                slots.last_used = Some(Instant::now());
+                return Some(sv);
+            }
+        }
+        let dir = super::models::model_dir(ModelId::SenseVoiceSmall).ok()?;
+        match SenseVoiceEngine::load(&dir, language_hint) {
+            Ok(engine) => {
+                let arc = Arc::new(engine);
+                let mut slots = self.inner.lock();
+                slots.preview_sensevoice = Some(Arc::clone(&arc));
+                slots.last_used = Some(Instant::now());
+                log::info!("[local-asr cache] loaded SenseVoice live-preview companion engine");
+                Some(arc)
+            }
+            Err(err) => {
+                log::warn!("[local-asr cache] failed to load SenseVoice preview engine: {err:#}");
+                None
+            }
+        }
+    }
+
     pub fn touch(&self) {
         #[cfg(target_os = "macos")]
         {
-            if let Some(cached) = self.inner.lock().as_mut() {
-                cached.last_used = Instant::now();
+            let mut slots = self.inner.lock();
+            if slots.primary.is_some() || slots.preview_sensevoice.is_some() {
+                slots.last_used = Some(Instant::now());
             }
         }
     }
 
-    /// 如果空闲时长 ≥ threshold，释放引擎。返回是否真释放了。
     pub fn release_if_idle(&self, idle_threshold: Duration) -> bool {
         #[cfg(target_os = "macos")]
         {
-            let taken = {
-                let mut slot = self.inner.lock();
-                match slot.as_ref() {
-                    Some(c) if c.last_used.elapsed() >= idle_threshold => {
-                        log::info!(
-                            "[local-asr cache] release engine {} after idle {:?}",
-                            c.model_id,
-                            c.last_used.elapsed()
-                        );
-                        slot.take()
+            let should_release = {
+                let slots = self.inner.lock();
+                match slots.last_used {
+                    Some(ts)
+                        if (slots.primary.is_some() || slots.preview_sensevoice.is_some())
+                            && ts.elapsed() >= idle_threshold =>
+                    {
+                        true
                     }
-                    _ => None,
+                    _ => false,
                 }
             };
-            if let Some(cached) = taken {
-                drop(cached);
-                pressure_relief_macos();
+            if should_release {
+                self.release_now();
                 return true;
             }
         }
@@ -121,17 +209,18 @@ impl LocalAsrCache {
         false
     }
 
-    /// 立刻释放（用户点"立即释放"、切走 provider、删模型时调）。
     pub fn release_now(&self) {
         #[cfg(target_os = "macos")]
         {
-            let taken = self.inner.lock().take();
-            if let Some(cached) = taken {
-                log::info!(
-                    "[local-asr cache] release engine {} on demand",
-                    cached.model_id
-                );
-                drop(cached);
+            let (old_primary, old_preview) = {
+                let mut slots = self.inner.lock();
+                slots.last_used = None;
+                (slots.primary.take(), slots.preview_sensevoice.take())
+            };
+            if old_primary.is_some() || old_preview.is_some() {
+                log::info!("[local-asr cache] released cached local ASR engine(s)");
+                drop(old_primary);
+                drop(old_preview);
                 pressure_relief_macos();
             }
         }
@@ -140,27 +229,43 @@ impl LocalAsrCache {
     pub fn loaded_model_id(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         {
-            return self.inner.lock().as_ref().map(|c| c.model_id.clone());
+            return self
+                .inner
+                .lock()
+                .primary
+                .as_ref()
+                .map(|c| c.model_id.clone());
         }
         #[cfg(not(target_os = "macos"))]
-        None
+        {
+            None
+        }
+    }
+
+    pub fn is_two_pass_preview_loaded(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let slots = self.inner.lock();
+            return slots.preview_sensevoice.is_some()
+                || slots
+                    .primary
+                    .as_ref()
+                    .and_then(|p| p.engine.as_sensevoice())
+                    .is_some();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 }
 
-/// drop QwenAsrEngine 后调一次：让 macOS libmalloc 把 freelist 上的物理页归还内核。
-/// 不调的话，encoder f32 weights 那 ~几百 MB 的 free 不会立刻反映到 RSS，活动监视器
-/// 看起来"释放按钮没生效"。decoder bf16 走 mmap，munmap 时已立即生效，不依赖这个调用。
 #[cfg(target_os = "macos")]
 fn pressure_relief_macos() {
-    // SAFETY: 系统 API；NULL zone + goal=0 = 对所有 zone 尽量多地归还，无内存安全风险。
-    let freed = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-    log::info!(
-        "[local-asr cache] malloc_zone_pressure_relief freed ~{} bytes",
-        freed
-    );
-}
-
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
 }

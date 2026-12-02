@@ -749,7 +749,7 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
               {localAsrReady !== null && (
                 <button
                   type="button"
-                  onClick={() => onOpenSettings?.('advanced')}
+                  onClick={() => (onNavigate ? onNavigate('localAsr') : onOpenSettings?.('advanced'))}
                   style={{
                     padding: 0,
                     border: 0,

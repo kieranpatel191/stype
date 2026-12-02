@@ -1,16 +1,5 @@
-//! 本地 Qwen3-ASR 一键"加载 + 测试"实现。
-//!
-//! 流程：
-//!   1. 用 antirez 项目自带的 `samples/test_speech.wav` 作输入（编进二进制）
-//!   2. WAV 解析（16kHz mono 16-bit PCM，但 fmt 后面可能有 LIST/INFO 等
-//!      非 data chunk，必须按 RIFF 标准走 chunk 链找 "data"，不能 +44 硬偏移）
-//!   3. 加载模型，跑 transcribe_audio，分别记录 load_ms / transcribe_ms
-//!   4. 给前端用：用户点击「加载并测试」按钮立即知道模型是否能跑、有多快、识别什么
+//! 本地离线模型一键「加载 + 延迟与精度实测」（兼容 SenseVoice-Small INT8 与 Qwen3-ASR 全系列）。
 
-#[cfg(target_os = "macos")]
-use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 
@@ -19,12 +8,10 @@ use serde::Serialize;
 
 use super::models::{model_dir, ModelId};
 
-/// 内嵌测试音频。原始文件 `vendor/qwen-asr/samples/test_speech.wav`
-/// 内容："Hello. This is a test of the Voxtrail speech-to-text system."
+/// 内嵌英文标准测试音频 `vendor/qwen-asr/samples/test_speech.wav`
 #[cfg(target_os = "macos")]
 const TEST_WAV: &[u8] = include_bytes!("../../../vendor/qwen-asr/samples/test_speech.wav");
 
-/// 测试结果给前端展示。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestResult {
@@ -47,25 +34,60 @@ pub async fn run_test(model_id: ModelId) -> Result<TestResult> {
     let samples = decode_wav_16k_mono(TEST_WAV)?;
     let audio_ms = (samples.len() as u64) * 1000 / 16_000;
 
-    // qwen_load 是同步阻塞调用且较慢（数秒）；扔到 spawn_blocking 不阻塞 tokio runtime。
     let load_start = Instant::now();
     let dir_for_blocking = dir.clone();
-    let engine = tauri::async_runtime::spawn_blocking(move || load_engine(&dir_for_blocking))
+
+    if model_id.is_sensevoice() {
+        let engine = tauri::async_runtime::spawn_blocking(move || {
+            super::SenseVoiceEngine::load(&dir_for_blocking, Some("auto"))
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
+        let load_ms = load_start.elapsed().as_millis() as u64;
+
+        let trans_start = Instant::now();
+        let text = tauri::async_runtime::spawn_blocking(move || {
+            let prepared = stype_audio::prepare_f32_for_offline_asr(&samples, true);
+            engine.transcribe_segments(&prepared.segments)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
+        let transcribe_ms = trans_start.elapsed().as_millis() as u64;
+
+        return Ok(TestResult {
+            backend: "sherpa-onnx INT8 (ARM NEON + ITN + 100ms TailVAD)".into(),
+            model_id: model_id.as_str().into(),
+            expected_text: "Hello. This is a test of the Voxtrail speech-to-text system.".into(),
+            transcribed_text: text,
+            audio_ms,
+            load_ms,
+            transcribe_ms,
+        });
+    }
+
+    let engine = tauri::async_runtime::spawn_blocking(move || super::QwenAsrEngine::load(&dir_for_blocking))
         .await
         .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
     let load_ms = load_start.elapsed().as_millis() as u64;
 
-    // transcribe_audio 也是阻塞 + 重活，同样扔到 blocking pool。
     let trans_start = Instant::now();
-    let engine_clone = Arc::clone(&engine);
-    let text =
-        tauri::async_runtime::spawn_blocking(move || engine_clone.transcribe_audio(&samples))
-            .await
-            .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
+    let text = tauri::async_runtime::spawn_blocking(move || {
+        let prepared = stype_audio::prepare_f32_for_offline_asr(&samples, true);
+        let mut pieces = Vec::new();
+        for seg in &prepared.segments {
+            let part = engine.transcribe_audio(seg)?;
+            if !part.trim().is_empty() {
+                pieces.push(part.trim().to_string());
+            }
+        }
+        anyhow::Ok(super::sensevoice_engine::join_segment_transcripts(&pieces))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
     let transcribe_ms = trans_start.elapsed().as_millis() as u64;
 
     Ok(TestResult {
-        backend: "Apple Accelerate (AMX/NEON, CPU)".into(),
+        backend: "Apple Accelerate (AMX/NEON · AcLLM Context Engine)".into(),
         model_id: model_id.as_str().into(),
         expected_text: "Hello. This is a test of the Voxtrail speech-to-text system.".into(),
         transcribed_text: text,
@@ -77,17 +99,9 @@ pub async fn run_test(model_id: ModelId) -> Result<TestResult> {
 
 #[cfg(not(target_os = "macos"))]
 pub async fn run_test(_model_id: ModelId) -> Result<TestResult> {
-    anyhow::bail!("本地 ASR 引擎本期仅 macOS 可用（见 issue #256）")
+    anyhow::bail!("本地双档 ASR 引擎当前在 macOS 原生启用；Windows 端请使用上方 Foundry Local")
 }
 
-#[cfg(target_os = "macos")]
-fn load_engine(dir: &Path) -> Result<Arc<super::QwenAsrEngine>> {
-    let engine = super::QwenAsrEngine::load(dir)?;
-    Ok(Arc::new(engine))
-}
-
-/// 严格按 RIFF 走 chunk 链找 "data" —— jfk.wav / test_speech.wav 都在
-/// fmt chunk 后面带了 LIST/INFO 元数据，硬编码 +44 会读到垃圾。
 fn decode_wav_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         anyhow::bail!("不是有效的 RIFF/WAVE 文件");
@@ -127,9 +141,8 @@ fn decode_wav_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
                 data_size = size;
                 break;
             }
-            _ => { /* LIST / INFO / 其它 metadata —— 跳过 */ }
+            _ => {}
         }
-        // chunk 体长度需按偶数对齐
         let advance = size + (size & 1);
         cursor = body_start + advance;
     }

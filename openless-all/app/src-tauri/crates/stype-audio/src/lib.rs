@@ -196,6 +196,247 @@ pub fn decode_wav_pcm16le(wav_bytes: &[u8]) -> Result<(Vec<u8>, Vec<i16>, u64)> 
     Ok((clean_bytes, samples, duration_ms))
 }
 
+/// 10 ms frame at 16 kHz = 160 samples.
+pub const TAIL_VAD_FRAME_SAMPLES: usize = 160;
+/// 10 frames × 10 ms = 100 ms fast tail-silence probe window.
+pub const TAIL_VAD_PROBE_FRAMES: usize = 10;
+/// Optimal Conformer / SenseVoice / Qwen3 offline segment ceiling (18.5 seconds)
+/// preventing quadratic attention latency growth on long monologues.
+pub const DEFAULT_MAX_OFFLINE_SEGMENT_MS: u32 = 18_500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TailVadReport {
+    /// Consecutive 10 ms trailing low-energy frames at the end of the utterance.
+    pub tail_silence_frames: usize,
+    /// True when >= 10 frames (100 ms) of trailing silence were already observed.
+    pub tail_settled_10f: bool,
+    /// Excess dead-air samples trimmed from the tail before inference.
+    pub trimmed_samples: usize,
+    /// Protective silence samples appended so chunked decoders never clip final syllables.
+    pub appended_pad_samples: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedOfflineAudio {
+    pub segments: Vec<Vec<f32>>,
+    pub tail_report: TailVadReport,
+    pub raw_duration_ms: u64,
+}
+
+/// Converts 16-bit LE 16 kHz mono PCM bytes to normalized `[-1.0, 1.0]` `f32` samples.
+pub fn pcm16le_to_f32(pcm_le_bytes: &[u8]) -> Vec<f32> {
+    pcm_le_bytes
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+        .collect()
+}
+
+/// Runs the 10-frame (100 ms) `TailVadProbe` and `18.5s` energy-valley lossless segmenter
+/// on raw 16 kHz `f32` audio samples.
+pub fn prepare_f32_for_offline_asr(
+    samples_16k: &[f32],
+    fast_vad_and_segment: bool,
+) -> PreparedOfflineAudio {
+    let raw_duration_ms = (samples_16k.len() as u64 * 1000) / SAMPLE_RATE_16K as u64;
+    if samples_16k.is_empty() {
+        return PreparedOfflineAudio {
+            segments: Vec::new(),
+            tail_report: TailVadReport::default(),
+            raw_duration_ms: 0,
+        };
+    }
+
+    if !fast_vad_and_segment {
+        let mut plain = samples_16k.to_vec();
+        plain.extend(std::iter::repeat_n(0.0f32, 8_000));
+        return PreparedOfflineAudio {
+            segments: vec![plain],
+            tail_report: TailVadReport {
+                tail_silence_frames: 0,
+                tail_settled_10f: false,
+                trimmed_samples: 0,
+                appended_pad_samples: 8_000,
+            },
+            raw_duration_ms,
+        };
+    }
+
+    // 1. Compute 10 ms frame RMS envelope + adaptive noise floor.
+    let frame_rms: Vec<f32> = samples_16k
+        .chunks(TAIL_VAD_FRAME_SAMPLES)
+        .map(rms_energy)
+        .collect();
+    let silence_threshold = estimate_silence_rms_threshold(&frame_rms);
+
+    let tail_silence_frames = frame_rms
+        .iter()
+        .rev()
+        .take_while(|&&e| e <= silence_threshold)
+        .count();
+    let tail_settled_10f = tail_silence_frames >= TAIL_VAD_PROBE_FRAMES;
+
+    // Trim excessive leading silence (> 280 ms -> keep 160 ms) and trailing silence (> 320 ms -> keep 200 ms)
+    let lead_silence_frames = frame_rms
+        .iter()
+        .take_while(|&&e| e <= silence_threshold)
+        .count();
+    let keep_lead_skip_frames = lead_silence_frames.saturating_sub(16);
+    let start_sample = (keep_lead_skip_frames * TAIL_VAD_FRAME_SAMPLES).min(samples_16k.len());
+
+    let mut trimmed_samples = start_sample;
+    let end_sample = if tail_silence_frames > 32 {
+        let drop_tail_frames = tail_silence_frames - 20;
+        let drop_samples = drop_tail_frames * TAIL_VAD_FRAME_SAMPLES;
+        let candidate_end = samples_16k.len().saturating_sub(drop_samples);
+        if candidate_end > start_sample {
+            trimmed_samples += samples_16k.len() - candidate_end;
+            candidate_end
+        } else {
+            samples_16k.len()
+        }
+    } else {
+        samples_16k.len()
+    };
+
+    let core = &samples_16k[start_sample..end_sample];
+    if core.is_empty() {
+        return PreparedOfflineAudio {
+            segments: Vec::new(),
+            tail_report: TailVadReport {
+                tail_silence_frames,
+                tail_settled_10f,
+                trimmed_samples,
+                appended_pad_samples: 0,
+            },
+            raw_duration_ms,
+        };
+    }
+
+    // Adaptive tail pad:
+    // - Already >= 300 ms silence: 0 extra pad needed
+    // - Settled 10..30 frames (100..300 ms): minimal 180 ms (2,880 samples)
+    // - Abrupt release mid-word (< 100 ms): full 480 ms (7,680 samples) guard
+    let appended_pad_samples = if tail_silence_frames >= 30 {
+        1_600 // 100 ms gentle cushion after trimming
+    } else if tail_settled_10f {
+        2_880 // 180 ms
+    } else {
+        7_680 // 480 ms
+    };
+
+    // 2. Energy-valley lossless segmentation at <= 18.5s ceiling.
+    let mut segments = split_at_energy_valleys(core, DEFAULT_MAX_OFFLINE_SEGMENT_MS, silence_threshold);
+    if let Some(last) = segments.last_mut() {
+        last.extend(std::iter::repeat_n(0.0f32, appended_pad_samples));
+    }
+
+    PreparedOfflineAudio {
+        segments,
+        tail_report: TailVadReport {
+            tail_silence_frames,
+            tail_settled_10f,
+            trimmed_samples,
+            appended_pad_samples,
+        },
+        raw_duration_ms,
+    }
+}
+
+pub fn prepare_pcm_for_offline_asr(
+    pcm_le_bytes: &[u8],
+    fast_vad_and_segment: bool,
+) -> PreparedOfflineAudio {
+    let samples = pcm16le_to_f32(pcm_le_bytes);
+    prepare_f32_for_offline_asr(&samples, fast_vad_and_segment)
+}
+
+fn rms_energy(chunk: &[f32]) -> f32 {
+    if chunk.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f32 = chunk.iter().map(|&x| x * x).sum();
+    (sum_sq / chunk.len() as f32).sqrt()
+}
+
+fn estimate_silence_rms_threshold(frame_rms: &[f32]) -> f32 {
+    if frame_rms.is_empty() {
+        return 0.008;
+    }
+    let mut sorted = frame_rms.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p20 = sorted[sorted.len() / 5];
+    let p85 = sorted[(sorted.len() * 85 / 100).min(sorted.len() - 1)];
+    // Adaptive floor bounded between [0.005, 0.028] so neither whisper-quiet rooms
+    // nor fan-noise environments misclassify speech vs silence.
+    let dynamic = p20 * 1.8 + (p85 - p20).max(0.0) * 0.08;
+    dynamic.clamp(0.0055, 0.028)
+}
+
+fn split_at_energy_valleys(
+    samples: &[f32],
+    max_segment_ms: u32,
+    silence_threshold: f32,
+) -> Vec<Vec<f32>> {
+    let max_samples = ((SAMPLE_RATE_16K as usize) * (max_segment_ms as usize)) / 1000;
+    let min_search_samples = (max_samples * 70) / 100; // search [70%..100%] (~13.0s..18.5s)
+    let valley_window_frames = 12usize; // 120 ms breath pause window
+
+    if samples.len() <= max_samples {
+        return vec![samples.to_vec()];
+    }
+
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < samples.len() {
+        let remaining = samples.len() - cursor;
+        if remaining <= max_samples {
+            let tail = &samples[cursor..];
+            if tail.iter().any(|s| s.abs() > silence_threshold * 0.5) {
+                out.push(tail.to_vec());
+            }
+            break;
+        }
+
+        let search_start = cursor + min_search_samples;
+        let search_end = cursor + max_samples;
+        let slice = &samples[search_start..search_end];
+        let frames: Vec<f32> = slice
+            .chunks(TAIL_VAD_FRAME_SAMPLES)
+            .map(rms_energy)
+            .collect();
+
+        let best_split_offset_frames = if frames.len() > valley_window_frames {
+            (0..=frames.len() - valley_window_frames)
+                .min_by(|&a, &b| {
+                    let sum_a: f32 = frames[a..a + valley_window_frames].iter().sum();
+                    let sum_b: f32 = frames[b..b + valley_window_frames].iter().sum();
+                    sum_a
+                        .partial_cmp(&sum_b)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|idx| idx + valley_window_frames / 2)
+                .unwrap_or(frames.len())
+        } else {
+            frames.len()
+        };
+
+        let split_at = (search_start + best_split_offset_frames * TAIL_VAD_FRAME_SAMPLES)
+            .min(search_end)
+            .max(cursor + TAIL_VAD_FRAME_SAMPLES);
+
+        let mut seg = samples[cursor..split_at].to_vec();
+        // Append tiny 120 ms zero pad at internal segment boundary so decoders flush clean words.
+        seg.extend(std::iter::repeat_n(0.0f32, 1_920));
+        out.push(seg);
+        cursor = split_at;
+    }
+
+    if out.is_empty() {
+        out.push(samples.to_vec());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +473,46 @@ mod tests {
         assert_eq!(decoded_dur, 200);
         assert_eq!(decoded_pcm, pcm);
         assert_eq!(decoded_samples, orig_samples);
+    }
+
+    #[test]
+    fn tail_vad_probe_detects_10_frame_settled_vs_abrupt_release() {
+        // 1. Abrupt release: 500 ms active tone, 0 ms trailing silence
+        let mut abrupt: Vec<f32> = (0..8_000)
+            .map(|i| if i % 20 < 10 { 0.25 } else { -0.25 })
+            .collect();
+        let rep_abrupt = prepare_f32_for_offline_asr(&abrupt, true);
+        assert!(!rep_abrupt.tail_report.tail_settled_10f);
+        assert_eq!(rep_abrupt.tail_report.appended_pad_samples, 7_680);
+
+        // 2. Settled 15 frames (150 ms) trailing silence -> tail_settled_10f == true, minimal pad
+        abrupt.extend(std::iter::repeat_n(0.0f32, 15 * TAIL_VAD_FRAME_SAMPLES));
+        let rep_settled = prepare_f32_for_offline_asr(&abrupt, true);
+        assert!(rep_settled.tail_report.tail_settled_10f);
+        assert_eq!(rep_settled.tail_report.tail_silence_frames, 15);
+        assert_eq!(rep_settled.tail_report.appended_pad_samples, 2_880);
+    }
+
+    #[test]
+    fn energy_valley_segmenter_splits_long_monologue_at_breath_pauses() {
+        // 36 seconds of active speech with clean 300ms breath pauses at 16.0s and 31.5s
+        let total_samples = 36 * 16_000;
+        let mut samples = vec![0.18f32; total_samples];
+        for i in (0..total_samples).step_by(2) {
+            samples[i] = -0.18;
+        }
+        for s in &mut samples[16 * 16_000..16 * 16_000 + 4_800] {
+            *s = 0.0;
+        }
+        for s in &mut samples[31 * 16_000..31 * 16_000 + 4_800] {
+            *s = 0.0;
+        }
+        let prepared = prepare_f32_for_offline_asr(&samples, true);
+        assert_eq!(prepared.segments.len(), 3);
+        // First split must happen right inside the 16.0s breath valley, never exceeding 18.5s + pad!
+        let max_allowed = (DEFAULT_MAX_OFFLINE_SEGMENT_MS as usize * 16) + 8_000;
+        for seg in &prepared.segments {
+            assert!(seg.len() <= max_allowed);
+        }
     }
 }

@@ -1,8 +1,6 @@
-//! 本地 ASR 引擎入口。
-//!
-//! 当前只在 macOS 编入 antirez/qwen-asr (纯 C + Accelerate)；Windows 端
-//! 的本地推理路径见 issue #256，本期不实现。
+//! 本地双档离线 ASR 引擎入口（macOS: SenseVoice-Small INT8 + Qwen3-ASR AcLLM；Windows: Foundry Local）。
 
+pub mod acllm_context;
 pub mod cache;
 pub mod download;
 pub mod foundry;
@@ -23,16 +21,20 @@ pub use foundry_runtime::FoundryLocalRuntime;
 mod qwen_engine;
 #[cfg(target_os = "macos")]
 mod qwen_ffi;
+#[cfg(target_os = "macos")]
+pub mod sensevoice_engine;
 
 #[cfg(target_os = "macos")]
-pub use local_provider::LocalQwenAsr;
+pub use local_provider::{decode_pcm_with_loaded_engine, LocalQwenAsr, LocalUnifiedAsr};
 #[cfg(target_os = "macos")]
 pub use qwen_engine::QwenAsrEngine;
+#[cfg(target_os = "macos")]
+pub use sensevoice_engine::SenseVoiceEngine;
 
 pub use download::{DownloadManager, Mirror};
 pub use models::{ModelId, ModelStatus};
 
-/// 本地 Qwen3-ASR 在 active_asr 字段里的标识；与前端 ASR_PRESETS 的 id 对齐。
+/// 本地离线 ASR 在 active_asr 字段里的统一标识（历史名称保留 `"local-qwen3"` 以 100% 兼容存量配置）。
 pub const PROVIDER_ID: &str = "local-qwen3";
 
 pub fn is_local_qwen3(id: &str) -> bool {

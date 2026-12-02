@@ -87,11 +87,33 @@ struct HfTreeEntry {
 
 pub async fn fetch_remote_info(model_id: ModelId, mirror: Mirror) -> Result<RemoteInfo> {
     let client = build_client()?;
-    let files = fetch_file_list(&client, model_id.hf_repo(), mirror).await?;
+    let (effective_mirror, mut files) = match tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        fetch_file_list(&client, model_id.hf_repo(), mirror),
+    )
+    .await
+    {
+        Ok(Ok(files)) => (mirror, files),
+        first_err if mirror == Mirror::Huggingface => {
+            log::warn!(
+                "[local-asr] HuggingFace direct tree fetch slow/failed ({:?}), auto-falling back to hf-mirror.com",
+                first_err.as_ref().err()
+            );
+            let fallback_files = fetch_file_list(&client, model_id.hf_repo(), Mirror::HfMirror).await?;
+            (Mirror::HfMirror, fallback_files)
+        }
+        Ok(Err(e)) => return Err(e),
+        Err(_) => anyhow::bail!("连接镜像源超时: {}", mirror.base_url()),
+    };
+    if model_id.is_sensevoice() {
+        // 官方 2024-07-17 仓库同时放了 model.int8.onnx (228MB) 与 model.onnx (937MB FP32)；
+        // 极速通用版仅需下载 INT8 量化权重与 tokens.txt，剔除近 1GB 的冗余 FP32 文件。
+        files.retain(|f| f.path == "model.int8.onnx" || f.path == "tokens.txt");
+    }
     let total_bytes = files.iter().map(|f| f.size).sum();
     Ok(RemoteInfo {
         model_id: model_id.as_str().into(),
-        mirror: mirror.as_str().into(),
+        mirror: effective_mirror.as_str().into(),
         files,
         total_bytes,
     })
@@ -146,7 +168,7 @@ fn keep_file(path: &str) -> bool {
     let ext = lower.rsplit('.').next().unwrap_or("");
     matches!(
         ext,
-        "json" | "safetensors" | "txt" | "bin" | "model" | "tiktoken"
+        "json" | "safetensors" | "txt" | "bin" | "model" | "tiktoken" | "onnx"
     )
 }
 
@@ -310,6 +332,7 @@ async fn run_download(
         })
         .sum();
 
+    let effective_mirror = Mirror::from_str(&info.mirror);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(PARALLEL_FILES));
     let mut futs = futures_util::stream::FuturesUnordered::new();
 
@@ -321,7 +344,7 @@ async fn run_download(
         }
         let url = format!(
             "{}/{}/resolve/main/{}",
-            mirror.base_url(),
+            effective_mirror.base_url(),
             model_id.hf_repo(),
             file.path
         );

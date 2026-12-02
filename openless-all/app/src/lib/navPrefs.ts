@@ -15,6 +15,7 @@ export const ALL_SIDEBAR_TAB_IDS: readonly AppTab[] = [
   'selectionAsk',
   'readAloud',
   'screenshot',
+  'localAsr',
 ];
 
 export const DEFAULT_PINNED_TAB_IDS: readonly AppTab[] = [

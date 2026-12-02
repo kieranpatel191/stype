@@ -116,6 +116,9 @@ pub struct LocalAsrEngineStatus {
     pub loaded: bool,
     pub model_id: Option<String>,
     pub keep_loaded_secs: u32,
+    pub two_pass_synergy_ready: bool,
+    pub two_pass_preview_loaded: bool,
+    pub any_model_downloaded: bool,
 }
 
 #[tauri::command]
@@ -125,6 +128,12 @@ pub fn local_asr_engine_status(coord: CoordinatorState<'_>) -> LocalAsrEngineSta
         loaded: coord.local_asr_loaded_model().is_some(),
         model_id: coord.local_asr_loaded_model(),
         keep_loaded_secs: prefs.local_asr_keep_loaded_secs,
+        two_pass_synergy_ready: crate::asr::local::models::is_two_pass_synergy_ready(),
+        two_pass_preview_loaded: coord.local_asr_two_pass_preview_loaded(),
+        any_model_downloaded: crate::asr::local::models::resolve_ready_model(
+            &prefs.local_asr_active_model,
+        )
+        .is_some(),
     }
 }
 

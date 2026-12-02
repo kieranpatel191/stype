@@ -48,6 +48,7 @@ import {
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { detectOS } from '../components/WindowChrome';
 import { SelectLite } from '../components/ui/SelectLite';
+import { Toggle } from './settings/shared';
 import { Btn, Card, PageHeader, Pill } from './_atoms';
 
 // Foundry Local Whisper 后端只在 Windows 编译实体（foundry_local_sdk 仅 Windows），
@@ -295,13 +296,49 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     setBusyModelId(modelId);
     try {
       await setLocalAsrActiveModel(modelId);
-      // 顺手把 active provider 也切到本地（避免用户改了模型却忘了切 provider）
       await setActiveAsrProvider('local-qwen3');
+      if (prefs) {
+        await updatePrefs({ ...prefs, localAsrActiveModel: modelId, activeAsrProvider: 'local-qwen3' });
+      }
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusyModelId(null);
+    }
+  };
+
+  const handleRouteModeSwitch = async (pureLocal: boolean) => {
+    if (!prefs) return;
+    try {
+      setError(null);
+      if (pureLocal) {
+        const readyModel = models.find(m => m.id === settings?.activeModel && m.isDownloaded)
+          ?? models.find(m => m.isDownloaded);
+        if (!readyModel) {
+          setError(t('localAsr.modelStatusMissingDesc'));
+          return;
+        }
+        if (readyModel.id !== settings?.activeModel) {
+          await setLocalAsrActiveModel(readyModel.id);
+        }
+        await setActiveAsrProvider('local-qwen3');
+        await updatePrefs({
+          ...prefs,
+          localAsrActiveModel: readyModel.id,
+          activeAsrProvider: 'local-qwen3',
+        });
+      } else {
+        await setActiveAsrProvider('volcengine');
+        await updatePrefs({
+          ...prefs,
+          activeAsrProvider: 'volcengine',
+          localAsrAutoFailover: true,
+        });
+      }
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -609,19 +646,9 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
     <Wrapper>
       {!embedded && (
         <PageHeader
-          kicker={t('localAsr.kicker')}
-          title={t('localAsr.title')}
-          desc={t('localAsr.desc')}
+          title={t('localAsr.dualTierTitle')}
+          desc={t('localAsr.dualTierDesc')}
         />
-      )}
-
-      {!embedded && (
-        /* 性能/质量预期警告 —— embedded 模式下由 AdvancedSection 自己渲染，避免重复。 */
-        <Card style={{ marginBottom: 16, background: 'rgba(255, 215, 130, 0.18)' }}>
-          <div style={{ fontSize: 13, color: 'var(--ol-ink-2)', lineHeight: 1.6 }}>
-            ⚠️ {t('localAsr.performanceWarning')}
-          </div>
-        </Card>
       )}
 
       {IS_WINDOWS && (
@@ -810,41 +837,174 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         </Card>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0 10px' }}>
-        {/* v1.3.1-6 用户拍板：千问3 ASR 改为「实验性」分组，独立于 Foundry/云端 ASR。
-            浅 amber badge 跟 thinking 扫光暖色调一致。 */}
-        <span style={{
-          fontSize: 10.5, fontWeight: 600, padding: '2px 7px', borderRadius: 4,
-          background: 'rgba(245, 158, 11, 0.15)', color: '#B45309',
-          letterSpacing: '0.02em', textTransform: 'uppercase',
-        }}>{t('localAsr.qwenExperimentalBadge')}</span>
-        <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ol-ink)' }}>
-          {t('localAsr.qwenTitle')}
-        </div>
-      </div>
-
-      <Card style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ol-ink-4)', marginBottom: 4 }}>
-              {t('localAsr.mirrorLabel')}
+      {/* 顶部路由策略 + 镜像分段切换 */}
+      <Card style={{ marginBottom: 14 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {IS_MAC && prefs && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)', marginBottom: 3 }}>
+                  {t('localAsr.routeModeLabel')}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
+                  {t('localAsr.mirrorAutoFallbackHint')}
+                </div>
+              </div>
+              <div style={{ display: 'inline-flex', padding: 3, borderRadius: 9, background: 'var(--ol-surface-2)', gap: 3 }}>
+                {[
+                  { pureLocal: false, label: t('localAsr.routeModeHybrid') },
+                  { pureLocal: true, label: t('localAsr.routeModePureLocal') },
+                ].map(opt => {
+                  const active = (prefs.activeAsrProvider === 'local-qwen3') === opt.pureLocal;
+                  return (
+                    <button
+                      key={String(opt.pureLocal)}
+                      type="button"
+                      onClick={() => void handleRouteModeSwitch(opt.pureLocal)}
+                      style={{
+                        padding: '5px 12px',
+                        fontSize: 12,
+                        fontWeight: active ? 650 : 450,
+                        border: 0,
+                        borderRadius: 7,
+                        fontFamily: 'inherit',
+                        background: active ? '#FFFFFF' : 'transparent',
+                        color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                        boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div style={{ fontSize: 13, color: 'var(--ol-ink-3)' }}>
-              {t('localAsr.mirrorDesc')}
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)', marginBottom: 3 }}>
+                {t('localAsr.mirrorLabel')}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
+                {t('localAsr.mirrorDesc')}
+              </div>
+            </div>
+            <div style={{ display: 'inline-flex', padding: 3, borderRadius: 9, background: 'var(--ol-surface-2)', gap: 3 }}>
+              {[
+                { value: 'hf-mirror', label: t('localAsr.mirrorHfMirror') },
+                { value: 'huggingface', label: t('localAsr.mirrorHuggingface') },
+              ].map(opt => {
+                const active = (settings?.mirror ?? 'huggingface') === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => void handleMirrorChange(opt.value)}
+                    style={{
+                      padding: '5px 11px',
+                      fontSize: 12,
+                      fontWeight: active ? 650 : 450,
+                      border: 0,
+                      borderRadius: 7,
+                      fontFamily: 'inherit',
+                      background: active ? '#FFFFFF' : 'transparent',
+                      color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                      boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
-          <SelectLite
-            value={settings?.mirror ?? 'huggingface'}
-            onChange={next => void handleMirrorChange(next)}
-            options={[
-              { value: 'huggingface', label: t('localAsr.mirrorHuggingface') },
-              { value: 'hf-mirror', label: t('localAsr.mirrorHfMirror') },
-            ]}
-            ariaLabel={t('localAsr.mirrorLabel')}
-            style={{ fontSize: 13, background: 'var(--ol-surface)', minWidth: 200 }}
-          />
+
+          {IS_MAC && (
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: 9,
+                background: engineStatus?.twoPassSynergyReady
+                  ? 'rgba(200, 107, 75, 0.08)'
+                  : 'var(--ol-surface-2)',
+                color: engineStatus?.twoPassSynergyReady ? '#9A4A2E' : 'var(--ol-ink-3)',
+                fontSize: 12,
+                lineHeight: 1.55,
+              }}
+            >
+              {engineStatus?.twoPassSynergyReady
+                ? t('localAsr.synergyReadyBanner')
+                : t('localAsr.synergyTipBanner')}
+            </div>
+          )}
         </div>
       </Card>
+
+      {/* 四大端侧智能与韧性开关 */}
+      {IS_MAC && prefs && (
+        <Card style={{ marginBottom: 14 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ol-ink)', marginBottom: 10 }}>
+            {t('localAsr.smartControlsTitle')}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+            {[
+              {
+                key: 'localAsrAutoFailover' as const,
+                val: prefs.localAsrAutoFailover ?? true,
+                title: t('localAsr.autoFailoverTitle'),
+                desc: t('localAsr.autoFailoverDesc'),
+              },
+              {
+                key: 'localAsrTwoPassSynergy' as const,
+                val: prefs.localAsrTwoPassSynergy ?? true,
+                title: t('localAsr.twoPassTitle'),
+                desc: t('localAsr.twoPassDesc'),
+              },
+              {
+                key: 'localAsrContextAware' as const,
+                val: prefs.localAsrContextAware ?? true,
+                title: t('localAsr.contextAwareTitle'),
+                desc: t('localAsr.contextAwareDesc'),
+              },
+              {
+                key: 'localAsrFastVadSegment' as const,
+                val: prefs.localAsrFastVadSegment ?? true,
+                title: t('localAsr.fastVadTitle'),
+                desc: t('localAsr.fastVadDesc'),
+              },
+            ].map(item => (
+              <div
+                key={item.key}
+                style={{
+                  padding: '11px 12px',
+                  borderRadius: 10,
+                  background: 'var(--ol-surface-2)',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)', marginBottom: 3 }}>
+                    {item.title}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.5 }}>
+                    {item.desc}
+                  </div>
+                </div>
+                <Toggle
+                  on={item.val}
+                  onToggle={next => void updatePrefs({ ...prefs, [item.key]: next })}
+                />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* 运行时设置卡：内存中的引擎状态 + 多久释放 + 立即释放 */}
       {engineAvailable && (
@@ -1131,25 +1291,88 @@ function ModelRow({
   const hasPartial = !model.isDownloaded && model.downloadedBytes > 0;
   const showProgress = isDownloading || progress?.phase === 'failed' || hasPartial;
 
-  const sizeLabel = remoteSize?.loading
+  const personaMeta = useMemo(() => {
+    if (model.id === 'sensevoice-small-int8') {
+      return {
+        title: t('localAsr.tierGeneralFastName'),
+        tag: t('localAsr.tierGeneralFastTag'),
+        desc: t('localAsr.tierGeneralFastDesc'),
+        recommended: true,
+      };
+    }
+    if (model.id === 'qwen3-asr-0.6b') {
+      return {
+        title: t('localAsr.tierPro06bName'),
+        tag: t('localAsr.tierPro06bTag'),
+        desc: t('localAsr.tierPro06bDesc'),
+        recommended: false,
+      };
+    }
+    return {
+      title: t('localAsr.tierPro17bName'),
+      tag: t('localAsr.tierPro17bTag'),
+      desc: t('localAsr.tierPro17bDesc'),
+      recommended: false,
+    };
+  }, [model.id, t]);
+
+  const effectiveTotalBytes =
+    remoteSize && remoteSize.totalBytes > 0
+      ? remoteSize.totalBytes
+      : model.approxBytes ?? 0;
+
+  const sizeLabel = remoteSize?.loading && !model.approxBytes
     ? t('localAsr.sizeLoading')
-    : remoteSize?.error
-    ? t('localAsr.sizeUnknown')
-    : remoteSize && remoteSize.totalBytes > 0
-    ? `${formatBytes(remoteSize.totalBytes)} · ${remoteSize.fileCount} ${t('localAsr.files')}`
+    : effectiveTotalBytes > 0
+    ? `${formatBytes(effectiveTotalBytes)}${remoteSize && remoteSize.fileCount > 0 ? ` · ${remoteSize.fileCount} ${t('localAsr.files')}` : ''}`
     : t('localAsr.sizeUnknown');
 
   return (
     <Card>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ol-ink)' }}>{model.id}</div>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+        <div style={{ minWidth: 0, flex: '1 1 360px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 14.5, fontWeight: 680, color: 'var(--ol-ink)' }}>{personaMeta.title}</div>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '2px 8px',
+                borderRadius: 999,
+                background: personaMeta.recommended ? 'rgba(200, 107, 75, 0.12)' : 'var(--ol-surface-2)',
+                color: personaMeta.recommended ? '#B45335' : 'var(--ol-ink-3)',
+              }}
+            >
+              {personaMeta.tag}
+            </span>
             {isActive && <Pill tone="blue" size="sm">{t('localAsr.activeBadge')}</Pill>}
             {model.isDownloaded && <Pill tone="ok" size="sm">{t('localAsr.downloadedBadge')}</Pill>}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
-            {model.hfRepo} · {sizeLabel}
+          <div style={{ fontSize: 12.5, color: 'var(--ol-ink-2)', lineHeight: 1.55, marginBottom: 6 }}>
+            {personaMeta.desc}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--ol-ink-4)' }}>
+            <span>{sizeLabel}</span>
+            <span>·</span>
+            <span>{t('localAsr.capItnPill')}</span>
+            {model.supportsLivePreview && (
+              <>
+                <span>·</span>
+                <span>{t('localAsr.capLivePreviewPill')}</span>
+              </>
+            )}
+            {model.supportsContextPrompt && (
+              <>
+                <span>·</span>
+                <span>{t('localAsr.capContextPill')}</span>
+              </>
+            )}
+            {model.recommendedRamGb && (
+              <>
+                <span>·</span>
+                <span>{t('localAsr.capRamHint', { gb: model.recommendedRamGb })}</span>
+              </>
+            )}
           </div>
           {showProgress && (
             <div style={{ marginTop: 10, maxWidth: 420 }}>

@@ -2249,6 +2249,18 @@ pub struct UserPreferences {
     /// Stype 2.0：工作区代码符号雷达用户手动固定的常用项目根目录列表。
     #[serde(default)]
     pub workspace_symbol_roots: Vec<String>,
+    /// Stype 2.0：云端语音识别遇网络超时/断连时，若本机已下载任一离线模型则自动无感接管保底。
+    #[serde(default = "default_true")]
+    pub local_asr_auto_failover: bool,
+    /// Stype 2.0：双擎流式重评协同（同时下载 SenseVoice 极速版与 Qwen3 专业版时，说话期 SenseVoice 实时显字 + 松手后 Qwen3 上下文精修）。
+    #[serde(default = "default_true")]
+    pub local_asr_two_pass_synergy: bool,
+    /// Stype 2.0：端侧 AcLLM 上下文与热词感知（离线识别时注入光标紧邻前文、改字记忆与活跃代码符号）。
+    #[serde(default = "default_true")]
+    pub local_asr_context_aware: bool,
+    /// Stype 2.0：100ms（10 帧）尾静音快检探针与 18.5s 能量谷底无损切段。
+    #[serde(default = "default_true")]
+    pub local_asr_fast_vad_segment: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2323,7 +2335,7 @@ fn default_warm_stream_hold_secs() -> u32 {
 }
 
 fn default_local_asr_model() -> String {
-    "qwen3-asr-0.6b".into()
+    "sensevoice-small-int8".into()
 }
 
 fn default_history_retention_days() -> u32 {
@@ -2511,6 +2523,14 @@ struct UserPreferencesWire {
     phonetic_fuzzy_enabled: bool,
     #[serde(default)]
     workspace_symbol_roots: Vec<String>,
+    #[serde(default = "default_true")]
+    local_asr_auto_failover: bool,
+    #[serde(default = "default_true")]
+    local_asr_two_pass_synergy: bool,
+    #[serde(default = "default_true")]
+    local_asr_context_aware: bool,
+    #[serde(default = "default_true")]
+    local_asr_fast_vad_segment: bool,
 }
 
 impl Default for UserPreferencesWire {
@@ -2607,6 +2627,10 @@ impl Default for UserPreferencesWire {
             truth_lock_policy: Some(prefs.truth_lock_policy),
             phonetic_fuzzy_enabled: prefs.phonetic_fuzzy_enabled,
             workspace_symbol_roots: prefs.workspace_symbol_roots,
+            local_asr_auto_failover: prefs.local_asr_auto_failover,
+            local_asr_two_pass_synergy: prefs.local_asr_two_pass_synergy,
+            local_asr_context_aware: prefs.local_asr_context_aware,
+            local_asr_fast_vad_segment: prefs.local_asr_fast_vad_segment,
         }
     }
 }
@@ -2761,6 +2785,10 @@ impl<'de> Deserialize<'de> for UserPreferences {
             },
             phonetic_fuzzy_enabled: wire.phonetic_fuzzy_enabled,
             workspace_symbol_roots: wire.workspace_symbol_roots,
+            local_asr_auto_failover: wire.local_asr_auto_failover,
+            local_asr_two_pass_synergy: wire.local_asr_two_pass_synergy,
+            local_asr_context_aware: wire.local_asr_context_aware,
+            local_asr_fast_vad_segment: wire.local_asr_fast_vad_segment,
         })
     }
 }
@@ -3300,6 +3328,10 @@ impl Default for UserPreferences {
             truth_lock_policy: TruthLockPolicy::AutoGuard,
             phonetic_fuzzy_enabled: true,
             workspace_symbol_roots: Vec::new(),
+            local_asr_auto_failover: true,
+            local_asr_two_pass_synergy: true,
+            local_asr_context_aware: true,
+            local_asr_fast_vad_segment: true,
         }
     }
 }
