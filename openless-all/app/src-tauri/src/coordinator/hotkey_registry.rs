@@ -608,8 +608,9 @@ pub(super) fn action_hotkey_bridge_loop(
         if inner.shortcut_recording_active.load(Ordering::SeqCst) {
             continue;
         }
-        if matches!(evt, ComboHotkeyEvent::Pressed) {
-            handle_action_hotkey_pressed(&inner, kind);
+        match evt {
+            ComboHotkeyEvent::Pressed => handle_action_hotkey_pressed(&inner, kind),
+            ComboHotkeyEvent::Released => handle_action_hotkey_released(&inner, kind),
         }
     }
 }

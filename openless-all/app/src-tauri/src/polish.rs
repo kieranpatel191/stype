@@ -272,6 +272,84 @@ impl ActiveLLMProvider {
         }
     }
 
+    pub async fn execute_ai_command(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+    ) -> Result<String, LLMError> {
+        match self {
+            Self::OpenAI(provider) => {
+                provider
+                    .execute_ai_command(
+                        instruction,
+                        selected_text,
+                        clipboard_reference,
+                        hotwords,
+                        chinese_script_preference,
+                    )
+                    .await
+            }
+            Self::Codex(provider) => {
+                provider
+                    .execute_ai_command(
+                        instruction,
+                        selected_text,
+                        clipboard_reference,
+                        hotwords,
+                        chinese_script_preference,
+                    )
+                    .await
+            }
+        }
+    }
+
+    pub async fn execute_ai_command_streaming<F, C>(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+        on_delta: F,
+        should_cancel: C,
+    ) -> Result<String, LLMError>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
+        match self {
+            Self::OpenAI(provider) => {
+                provider
+                    .execute_ai_command_streaming(
+                        instruction,
+                        selected_text,
+                        clipboard_reference,
+                        hotwords,
+                        chinese_script_preference,
+                        on_delta,
+                        should_cancel,
+                    )
+                    .await
+            }
+            Self::Codex(provider) => {
+                provider
+                    .execute_ai_command_streaming(
+                        instruction,
+                        selected_text,
+                        clipboard_reference,
+                        hotwords,
+                        chinese_script_preference,
+                        on_delta,
+                        should_cancel,
+                    )
+                    .await
+            }
+        }
+    }
+
     pub async fn answer_chat_streaming<F, C>(
         &self,
         messages: &[QaChatMessage],
@@ -474,6 +552,70 @@ impl OpenAICompatibleLLMProvider {
             front_app,
         );
         self.chat_completion(&system_prompt, &user_prompt).await
+    }
+
+    pub async fn execute_ai_command(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+    ) -> Result<String, LLMError> {
+        let (system_prompt, user_prompt) = compose_ai_command_prompts(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+        );
+        log::info!(
+            "[llm] execute_ai_command provider={} model={} has_selection={} inst_chars={}",
+            self.config.provider_id,
+            self.config.model,
+            selected_text.is_some(),
+            instruction.chars().count()
+        );
+        let raw = self.chat_completion(&system_prompt, &user_prompt).await?;
+        Ok(clean_polish_output(&raw))
+    }
+
+    pub async fn execute_ai_command_streaming<F, C>(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+        on_delta: F,
+        should_cancel: C,
+    ) -> Result<String, LLMError>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
+        let (system_prompt, user_prompt) = compose_ai_command_prompts(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+        );
+        let messages = vec![
+            json!({ "role": "system", "content": system_prompt }),
+            json!({ "role": "user", "content": user_prompt }),
+        ];
+        log::info!(
+            "[llm] execute_ai_command_streaming provider={} model={} has_selection={} inst_chars={}",
+            self.config.provider_id,
+            self.config.model,
+            selected_text.is_some(),
+            instruction.chars().count()
+        );
+        let raw = self
+            .chat_completion_messages_streaming(messages, on_delta, should_cancel)
+            .await?;
+        Ok(clean_polish_output(&raw))
     }
 
     /// 多轮对话感知的 polish 路径。`prior_turns` 是按时间倒序（最新在前）的
@@ -1056,6 +1198,54 @@ impl CodexOAuthLLMProvider {
             json!({ "role": "user", "content": user_prompt }),
         ];
         self.codex_responses(messages, |_| {}, || false).await
+    }
+
+    pub async fn execute_ai_command(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+    ) -> Result<String, LLMError> {
+        self.execute_ai_command_streaming(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+            |_| {},
+            || false,
+        )
+        .await
+    }
+
+    pub async fn execute_ai_command_streaming<F, C>(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+        on_delta: F,
+        should_cancel: C,
+    ) -> Result<String, LLMError>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
+        let (system_prompt, user_prompt) = compose_ai_command_prompts(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+        );
+        let messages = vec![
+            json!({ "role": "system", "content": system_prompt }),
+            json!({ "role": "user", "content": user_prompt }),
+        ];
+        self.codex_responses(messages, on_delta, should_cancel).await
     }
 
     pub async fn answer_chat_streaming<F, C>(
@@ -2021,6 +2211,81 @@ pub(crate) fn compose_translate_prompts(
         system_prompt = format!("{}\n\n# 当前会话语境\n{}", system_prompt, premise);
     }
     let user_prompt = prompts::user_prompt(raw_text);
+    (system_prompt, user_prompt)
+}
+
+/// ✦ AI 指令与原位选区改写专属 Prompt 装配器。
+/// 严禁复用听写润色的 `<raw_transcript>` 信封或聊天场景“禁止扩写/保留原话”约束，
+/// 确保所有模型（尤其是轻量高速模型）100% 直接执行指令产出内容，绝不把指令原话复述上屏。
+pub(crate) fn compose_ai_command_prompts(
+    instruction: &str,
+    selected_text: Option<&str>,
+    clipboard_reference: Option<&str>,
+    hotwords: &[String],
+    chinese_script_preference: ChineseScriptPreference,
+) -> (String, String) {
+    let trimmed_inst = instruction.trim();
+    let sel_clean = selected_text.map(str::trim).filter(|s| !s.is_empty());
+    let clip_clean = clipboard_reference
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|clip| sel_clean != Some(*clip));
+
+    let (mut system_prompt, mut user_prompt) = if let Some(sel) = sel_clean {
+        let sys = "# 角色：Stype 原位 AI 选区处理与改写引擎\n\
+            用户已在当前编辑器中选中一段文本，并通过「AI 指令」快捷键向你下达处理要求（如改写语气、扩写、精简、总结、翻译、润色、纠错、提取待办、转为代码或结构化清单）。\n\n\
+            # 严格执行准则\n\
+            1. 必须**直接执行**【用户指令】来处理【当前选中文本】，严禁把【用户指令】本身当成听写文本复述或润色输出！\n\
+            2. 只输出处理完成后的最终结果正文（将直接原位替换用户选区），严禁输出“好的”“没问题”“以下是改写后的内容”等任何寒暄、解释或前后缀。\n\
+            3. 若指令未要求改动事实，请严格保留原文中的关键数值、日期、人名与专有名词。"
+            .to_string();
+        let usr = format!(
+            "【当前选中文本】\n{sel}\n\n【用户指令】\n{trimmed_inst}\n\n请直接输出按【用户指令】处理后的最终正文："
+        );
+        (sys, usr)
+    } else {
+        let sys = "# 角色：Stype 光标原位 AI 创作与问答执行引擎\n\
+            用户刚刚通过「AI 指令」快捷键向你下达了一条口头创作任务或提问（注意：这不是语音听写转写润色任务！）。\n\n\
+            # 严格执行准则\n\
+            1. **必须真正执行任务或回答问题**：\n\
+               - 若用户要求撰写文案、邮件、通知、周报、回复、大纲或代码（如“帮我写一段请假说明”“用 Python 写个快排”），必须直接写出完整、可直接使用的成稿或代码。\n\
+               - 若用户提出问题或查询知识（如“什么是量子纠缠”“帮我介绍下 Rust 所有权”），必须直接给出准确、清晰的解答正文。\n\
+            2. **绝对禁止复述指令原话**：严禁把“帮我写一封道歉信”当成普通听写输出为“帮我写一封道歉信。”！无论用户是祈使句、疑问句还是主题指令，一律直接生成执行结果！\n\
+            3. 只输出可直接粘贴进当前光标位置的纯净正文，严禁输出“好的”“当然可以”“为您生成如下”等寒暄引导词；除非指令要求写代码，否则普通文本不要加 ``` 代码围栏。"
+            .to_string();
+        let usr = format!(
+            "【待执行的 AI 指令】\n{trimmed_inst}\n\n请直接执行上述指令并输出最终生成的内容正文（严禁复述指令本身）："
+        );
+        (sys, usr)
+    };
+
+    if let Some(clip) = clip_clean {
+        user_prompt.push_str("\n\n【剪贴板参考上下文（按需参考）】\n");
+        user_prompt.push_str(clip);
+    }
+
+    let hotword_block = compose_hotword_block_preview(hotwords);
+    if !hotword_block.is_empty() {
+        system_prompt.push_str(
+            "\n\n# 专有名词拼写参考\n若生成结果中涉及以下术语或人名，请优先采用标准写法：\n",
+        );
+        system_prompt.push_str(&hotword_block);
+    }
+
+    match chinese_script_preference {
+        ChineseScriptPreference::Simplified => {
+            system_prompt.push_str(
+                "\n\n# 字形约束\n若最终输出为中文（且用户指令未要求繁体或其他外语），请统一使用简体中文。",
+            );
+        }
+        ChineseScriptPreference::Traditional => {
+            system_prompt.push_str(
+                "\n\n# 字形約束\n若最終輸出為中文（且用戶指令未要求簡體或其他外語），請統一使用繁體中文。",
+            );
+        }
+        ChineseScriptPreference::Auto => {}
+    }
+
     (system_prompt, user_prompt)
 }
 
@@ -3580,5 +3845,37 @@ mod tests {
         assert_eq!(shared_http_pool_count_for_timeout_for_tests(test_timeout), 2);
         let _local = shared_http_client("http://127.0.0.1:8765/v1", test_timeout);
         assert_eq!(shared_http_pool_count_for_timeout_for_tests(test_timeout), 2);
+    }
+
+    #[test]
+    fn compose_ai_command_prompts_never_wraps_in_raw_transcript_or_chat_brevity() {
+        let (sys_gen, usr_gen) = compose_ai_command_prompts(
+            "帮我写一段五一放假三天的值班通知",
+            None,
+            None,
+            &["Stype".to_string()],
+            ChineseScriptPreference::Simplified,
+        );
+        assert!(!usr_gen.contains("<raw_transcript>"));
+        assert!(!usr_gen.contains("下面是本次语音输入的原始转写"));
+        assert!(!usr_gen.contains("只输出整理后的文本正文"));
+        assert!(!sys_gen.contains("即时聊天"));
+        assert!(sys_gen.contains("绝对禁止复述指令原话"));
+        assert!(usr_gen.contains("帮我写一段五一放假三天的值班通知"));
+        assert!(sys_gen.contains("Stype"));
+
+        let (sys_sel, usr_sel) = compose_ai_command_prompts(
+            "把这段话翻译成英文并改得更礼貌",
+            Some("明天下午三点前把报表发我"),
+            Some("明天下午三点前把报表发我"),
+            &[],
+            ChineseScriptPreference::Auto,
+        );
+        assert!(!usr_sel.contains("<raw_transcript>"));
+        assert!(sys_sel.contains("选区处理与改写引擎"));
+        assert!(usr_sel.contains("【当前选中文本】\n明天下午三点前把报表发我"));
+        assert!(usr_sel.contains("【用户指令】\n把这段话翻译成英文并改得更礼貌"));
+        // Identical clipboard text must be deduplicated when matching selection.
+        assert!(!usr_sel.contains("剪贴板参考上下文"));
     }
 }

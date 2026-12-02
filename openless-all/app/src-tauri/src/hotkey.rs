@@ -660,7 +660,7 @@ pub(crate) mod platform {
                 && bare_trigger
                 && no_regular_key
                 && prev_ms > 0
-                && now_ms.saturating_sub(prev_ms) <= 650
+                && now_ms.saturating_sub(prev_ms) <= 750
             {
                 ctx.shared
                     .last_bare_trigger_down_ms

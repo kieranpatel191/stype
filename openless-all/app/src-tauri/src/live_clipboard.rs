@@ -156,6 +156,14 @@ impl LiveClipboardTracker {
             self.captured_image_dims = None;
         }
     }
+
+    /// Re-sync pasteboard changeCount after Stype's internal selection probe (`Cmd+C` + restore)
+    /// completes so the restored clipboard is not mistaken for a manual user copy.
+    pub fn sync_change_count_after_internal_probe(&mut self, session_id: Uuid) {
+        if self.active_session_id == Some(session_id) {
+            self.baseline.last_seen_change_count = current_pasteboard_change_count();
+        }
+    }
 }
 
 /// Evaluate whether `candidate` represents a genuine new user copy during recording,
@@ -166,7 +174,9 @@ pub fn evaluate_candidate_copy(
     recent_self_fingerprints: &VecDeque<u64>,
 ) -> Option<String> {
     let trimmed = candidate.trim();
-    if trimmed.chars().count() < MIN_LIVE_CLIPBOARD_CHARS {
+    if trimmed.chars().count() < MIN_LIVE_CLIPBOARD_CHARS
+        || trimmed.starts_with("__openless_qa_sentinel_")
+    {
         return None;
     }
     let fp = normalized_text_fingerprint(trimmed)?;
@@ -509,5 +519,14 @@ mod tests {
         );
         assert!(combined.starts_with(base_prompt));
         assert!(combined.contains("<copied_reference>\nerror[E0382]: borrow of moved value: `session`\n</copied_reference>"));
+    }
+
+    #[test]
+    fn rejects_internal_selection_probe_sentinel() {
+        let self_fps = VecDeque::new();
+        assert_eq!(
+            evaluate_candidate_copy("__openless_qa_sentinel_0123456789abcdef__", None, &self_fps),
+            None
+        );
     }
 }

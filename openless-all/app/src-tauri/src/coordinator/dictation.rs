@@ -18,8 +18,11 @@ use super::*;
 
 /// 硬件微动回弹消抖阈值（40ms）：既能过滤物理按键微动抖动，又完整保留 70..450ms 的人类有意双击（用于四合一双按进入 ✦ AI 指令）。
 const HOTKEY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(40);
-/// 四合一「双按」窗口（600ms）：首次按键开录后 600ms 内再次按下，无缝将该轮会话升级为 `✦ AI 指令 / 划词改写` 模式（不断流、不丢首字）。
-const DOUBLE_TAP_COMMAND_WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
+/// 四合一「双按」窗口（800ms）：首次按键开录后 800ms 内再次按下，无缝将该轮会话升级为 `✦ AI 指令 / 划词改写` 模式（不断流、不丢首字）。
+const DOUBLE_TAP_COMMAND_WINDOW: std::time::Duration = std::time::Duration::from_millis(800);
+/// 当用户看到胶囊弹出但尚未开口说话（实时 ASR 字数为 0）时，在 1150ms 内补按第二下同样判定为「双按进入 ✦ AI 指令」，避免误判为空录音停止。
+const DOUBLE_TAP_SILENT_ELEVATE_WINDOW: std::time::Duration =
+    std::time::Duration::from_millis(1150);
 /// 四合一「长按快说」阈值（280ms）：按住超过 280ms 松开即刻上屏；低于 280ms 轻点松开则保持免提连说。
 const HOLD_TO_SEND_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(280);
 const EXPERT_CONTEXT_MAX_TURNS: usize = 4;
@@ -83,6 +86,9 @@ fn emit_live_transcript(
     if !is_current_recording {
         return;
     }
+    inner
+        .active_live_asr_chars
+        .store(raw_text.trim().chars().count(), Ordering::SeqCst);
 
     let prefs = inner.prefs.get();
     if !prefs.show_capsule || !prefs.show_live_transcript {
@@ -1115,12 +1121,16 @@ pub(super) async fn handle_pressed(inner: &Arc<Inner>) {
     log::info!("[coord] hotkey pressed (mode={mode:?}, phase={phase:?}, elapsed_ms={})", elapsed_since_start.as_millis());
 
     // 四合一双按识别（Gesture ③：Double-Tap → ✦ AI 指令 / 选区原位改写）：
-    // 在首次按键启动后的 450ms 窗口内再次按下同一主键，不终止录音，而是直接把当前会话升级为 `✦ AI 指令` 轨道！
+    // 在首次按键启动后的 800ms 窗口内（或尚未开口说话时的 1150ms 静默补按窗口内）再次按下同一主键，
+    // 不终止录音，而是直接把当前会话升级为 `✦ AI 指令` 轨道！
+    let silent_before_speech = inner.active_live_asr_chars.load(Ordering::SeqCst) == 0;
+    let within_double_tap_window = elapsed_since_start <= DOUBLE_TAP_COMMAND_WINDOW
+        || (silent_before_speech && elapsed_since_start <= DOUBLE_TAP_SILENT_ELEVATE_WINDOW);
     if matches!(
         mode,
         HotkeyMode::TapOrHold | HotkeyMode::Toggle | HotkeyMode::DoubleClick
     ) && matches!(phase, SessionPhase::Starting | SessionPhase::Listening)
-        && elapsed_since_start <= DOUBLE_TAP_COMMAND_WINDOW
+        && within_double_tap_window
         && !inner.command_modifier_seen.load(Ordering::SeqCst)
     {
         let current_sid = {
@@ -1236,6 +1246,9 @@ pub(super) fn backfill_selection_for_command_mode(
         return;
     }
     let inner_bg = Arc::clone(inner);
+    inner_bg
+        .selection_probe_in_flight
+        .store(true, Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
         let captured = tokio::task::spawn_blocking(|| {
             crate::selection::capture_selection().map(|sel| sel.text)
@@ -1244,6 +1257,16 @@ pub(super) fn backfill_selection_for_command_mode(
         .ok()
         .flatten()
         .filter(|s| !s.trim().is_empty());
+        {
+            let mut tracker = inner_bg.live_clipboard.lock();
+            if let Some(ref sel) = captured {
+                tracker.note_self_clipboard_write(sel);
+            }
+            tracker.sync_change_count_after_internal_probe(expected_session_id);
+        }
+        inner_bg
+            .selection_probe_in_flight
+            .store(false, Ordering::SeqCst);
         let Some(text) = captured else {
             return;
         };
@@ -1307,6 +1330,8 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         .store(initial_command_mode, Ordering::SeqCst);
     inner.hold_gesture_active.store(false, Ordering::SeqCst);
     *inner.double_tap_elevated_at.lock() = None;
+    *inner.ai_command_hotkey_pressed_at.lock() = None;
+    inner.active_live_asr_chars.store(0, Ordering::SeqCst);
     let initial_selection = crate::selection::capture_selection_ax_only();
     inner
         .active_selection_attached
@@ -1925,6 +1950,9 @@ fn spawn_live_clipboard_watcher(inner: &Arc<Inner>, session_id: SessionId) {
             };
             if !still_listening {
                 break;
+            }
+            if inner_clone.selection_probe_in_flight.load(Ordering::SeqCst) {
+                continue;
             }
             if let Some(update) = inner_clone.live_clipboard.lock().poll_once(session_id) {
                 match update {
@@ -2974,9 +3002,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             Ok(sessions) => {
                 let turns = sessions
                     .into_iter()
-                    // 只取实际成功润色过的会话作为上下文：失败的会话 final_text 是 raw 兜底，
-                    // 喂回 LLM 会让模型以为"上一轮我什么都没做"——没意义且占 token。
-                    .filter(|s| s.error_code.is_none() && !s.final_text.trim().is_empty())
+                    // 只取实际成功润色过的普通听写会话作为上下文：排除失败兜底与 ✦ AI 指令生成历史，
+                    // 避免把 AI 指令创作的长文喂给普通听写润色模型造成扩写污染。
+                    .filter(|s| {
+                        s.error_code.is_none()
+                            && !s.final_text.trim().is_empty()
+                            && s.style_pack.as_ref().map(|p| p.id.as_str())
+                                != Some("builtin.ai_command")
+                    })
                     .map(|s| (s.raw_transcript, s.final_text))
                     .collect::<Vec<_>>();
                 history_context_count = turns.len();
@@ -3113,12 +3146,15 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     );
 
     let captured_selection = inner.active_dictation_selection.lock().take();
+    let captured_selection_present = captured_selection
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
     inner
         .active_selection_attached
         .store(false, Ordering::SeqCst);
     let explicit_command_mode = inner.command_modifier_seen.load(Ordering::SeqCst);
     let auto_command_mode = prefs.inline_meta_commands_enabled
-        && stype_intent::classify_voice_command_intent(&raw.text, captured_selection.is_some());
+        && stype_intent::classify_voice_command_intent(&raw.text, captured_selection_present);
     let command_track_active = !translation_active && (explicit_command_mode || auto_command_mode);
 
     let fast_short_bypass = !command_track_active
@@ -3156,56 +3192,114 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let (cmd_sys, mut cmd_payload) = if let Some(sel) = sel_clean {
+        if let Some(sel) = sel_clean {
             log::info!(
                 "[coord] ✦ AI Command track (selectionRewrite): sel_chars={} inst_chars={}",
                 sel.chars().count(),
                 raw.text.chars().count()
             );
-            (
-                "# 角色：Stype 原位 AI 选区改写引擎\n\
-                 你将收到用户的【当前选中文本】与【口述处理指令】。\n\
-                 严格规则：\n\
-                 1. 直接输出改写、翻译、总结或调整后的最终正文，严禁输出“好的”“以下是修改结果”等任何解释寒暄。\n\
-                 2. 严格保留原文关键事实、数值与专有名词，仅按用户指令变更表达、结构或语言。"
-                    .to_string(),
-                format!("【当前选中文本】\n{sel}\n\n【口述处理指令】\n{}", raw.text.trim()),
-            )
         } else {
             log::info!(
                 "[coord] ✦ AI Command track (cursorGenerate): inst_chars={}",
                 raw.text.chars().count()
             );
-            (
-                "# 角色：Stype 光标原位 AI 生成与指令引擎\n\
-                 直接执行用户的口述指令（如撰写回复、起草邮件/文案、生成代码、总结要点或回答问题），产出可直接粘贴到当前光标位置的纯净结果。\n\
-                 严禁输出“好的”“为您生成如下”等寒暄前后缀。"
-                    .to_string(),
-                raw.text.trim().to_string(),
-            )
-        };
-        if let Some(clip_ref) = captured_live_clipboard.as_deref() {
-            cmd_payload.push_str("\n\n【用户剪贴板参考内容】\n");
-            cmd_payload.push_str(clip_ref);
         }
-        match polish_text(
-            &cmd_payload,
-            PolishMode::Structured,
+
+        let first_token_ms = Arc::new(AtomicU64::new(0));
+        let first_token_for_delta = Arc::clone(&first_token_ms);
+        let last_preview_ms = Arc::new(AtomicU64::new(0));
+        let preview_buffer = Arc::new(Mutex::new(String::new()));
+        let preview_buffer_for_delta = Arc::clone(&preview_buffer);
+        let inner_for_preview = Arc::clone(inner);
+        let cancel_for_preview = &session_cancel_token;
+        let cancel_for_stream = &session_cancel_token;
+        let started_for_delta = processing_started_at;
+
+        let stream_res = super::providers::execute_ai_command_streaming(
+            raw.text.trim(),
+            sel_clean,
+            captured_live_clipboard.as_deref(),
             &hotword_strs,
-            &cmd_sys,
-            &working_languages,
             chinese_script_preference,
-            output_language_preference,
             llm_thinking_enabled,
-            front_app.as_deref(),
-            &[],
+            move |delta: &str| {
+                let now_ms = elapsed_since(started_for_delta).max(1);
+                first_token_for_delta
+                    .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst)
+                    .ok();
+                if delta.is_empty() {
+                    return;
+                }
+                let maybe_preview = {
+                    let mut acc = preview_buffer_for_delta.lock();
+                    acc.push_str(delta);
+                    let prev_ms = last_preview_ms.load(Ordering::Relaxed);
+                    if prev_ms == 0
+                        || now_ms.saturating_sub(prev_ms) >= BUFFERED_STREAM_PREVIEW_INTERVAL_MS
+                    {
+                        last_preview_ms.store(now_ms, Ordering::Relaxed);
+                        let compact: String = acc
+                            .trim()
+                            .chars()
+                            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                            .take(44)
+                            .collect();
+                        if compact.is_empty() {
+                            None
+                        } else {
+                            Some(format!("✦ 生成中：{compact}…"))
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(msg) = maybe_preview {
+                    if !cancel_for_preview.load(Ordering::SeqCst) {
+                        emit_session_capsule(
+                            &inner_for_preview,
+                            current_session_id,
+                            CapsuleState::Polishing,
+                            0.0,
+                            elapsed,
+                            Some(msg),
+                            None,
+                        );
+                    }
+                }
+            },
+            move || cancel_for_stream.load(Ordering::SeqCst),
         )
-        .await
-        {
-            Ok(generated) => (generated, None, false, None),
-            Err(err) => {
-                log::warn!("[coord] ✦ AI Command LLM failed, falling back to raw speech: {err}");
-                (raw.text.trim().to_string(), Some(err.to_string()), false, None)
+        .await;
+
+        let recorded_first_token_ms = match first_token_ms.load(Ordering::SeqCst) {
+            0 => None,
+            ms => Some(ms),
+        };
+
+        match stream_res {
+            Ok(generated) => (generated, None, false, recorded_first_token_ms),
+            Err(stream_err) => {
+                log::warn!(
+                    "[coord] ✦ AI Command streaming failed ({stream_err}); retrying unary execute_ai_command"
+                );
+                match super::providers::execute_ai_command_text(
+                    raw.text.trim(),
+                    sel_clean,
+                    captured_live_clipboard.as_deref(),
+                    &hotword_strs,
+                    chinese_script_preference,
+                    llm_thinking_enabled,
+                )
+                .await
+                {
+                    Ok(generated) => (generated, None, false, None),
+                    Err(err) => {
+                        log::warn!(
+                            "[coord] ✦ AI Command LLM failed, falling back to raw speech: {err}"
+                        );
+                        (raw.text.trim().to_string(), Some(err.to_string()), false, None)
+                    }
+                }
             }
         }
     } else if fast_short_bypass {
@@ -3308,13 +3402,18 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         polished,
         translation_active,
         raw_uses_llm,
-        mode,
+        if command_track_active {
+            PolishMode::Structured
+        } else {
+            mode
+        },
         &polish_error,
         chinese_script_preference,
         &correction_rules,
         already_streamed,
     );
     let style_pack_format_validation = if !translation_active
+        && !command_track_active
         && polish_error.is_none()
         && pack.expert_profile.is_some()
     {
@@ -3527,13 +3626,13 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     latency.total_ms = Some(elapsed_since(processing_started_at));
     let context_usage = ContextUsageSnapshot {
         used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
-        used_selection: false,
+        used_selection: command_track_active && captured_selection_present,
         used_clipboard: used_clipboard_context,
-        used_history_context: history_context_count > 0,
+        used_history_context: history_context_count > 0 && !command_track_active,
         used_personal_terms: personal_term_correction_count > 0,
-        used_style_pack: mode != PolishMode::Raw || raw_uses_llm,
-        used_scene_recognition: scene_recognition_route.is_some(),
-        used_style_memory: applied_style_memory_count > 0,
+        used_style_pack: !command_track_active && (mode != PolishMode::Raw || raw_uses_llm),
+        used_scene_recognition: scene_recognition_route.is_some() && !command_track_active,
+        used_style_memory: applied_style_memory_count > 0 && !command_track_active,
     };
     let mut context_evidence = build_context_evidence(
         history_context_count,
@@ -3617,12 +3716,33 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             details,
         });
     }
+    let effective_style_pack_snapshot = if command_track_active {
+        StylePackSessionSnapshot {
+            id: "builtin.ai_command".into(),
+            name: if captured_selection_present {
+                "✦ AI 选区改写".into()
+            } else {
+                "✦ AI 指令生成".into()
+            },
+            kind: crate::types::StylePackKind::Builtin,
+            base_mode: PolishMode::Structured,
+            expert_profile_kind: None,
+            output_length_level: None,
+            tags: vec!["ai-command".into()],
+        }
+    } else {
+        style_pack_snapshot.clone()
+    };
     let session = DictationSession {
         id: history_session_id.clone(),
         created_at: history_created_at.clone(),
         raw_transcript: asr_raw_transcript,
         final_text: polished.clone(),
-        mode,
+        mode: if command_track_active {
+            PolishMode::Structured
+        } else {
+            mode
+        },
         app_bundle_id: front_app_bundle_id.clone(),
         app_name: front_app_name.clone(),
         window_title: None,
@@ -3635,7 +3755,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         // 比"启用词条总数"更能反映本段口述命中了多少。u64 → u32 截断对单段听写足够。
         dictionary_entry_count: Some(total_hits.min(u32::MAX as u64) as u32),
         latency: Some(latency.clone()),
-        style_pack: Some(style_pack_snapshot.clone()),
+        style_pack: Some(effective_style_pack_snapshot),
         style_pack_format_validation: style_pack_format_validation.clone(),
         context_usage: context_usage.clone(),
         context_evidence: context_evidence.clone(),
@@ -3653,6 +3773,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         log::warn!("[coord] save session trace failed: {e}");
     }
     if status == InsertStatus::Inserted
+        && !command_track_active
         && inner.prefs.get().post_insert_edit_learning_enabled
         && polished.trim().chars().count() >= 2
     {

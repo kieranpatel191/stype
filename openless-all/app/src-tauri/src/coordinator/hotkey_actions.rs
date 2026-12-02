@@ -75,24 +75,41 @@ pub(super) fn handle_action_hotkey_pressed(inner: &Arc<Inner>, kind: ActionHotke
                 };
                 match phase {
                     SessionPhase::Idle => {
+                        *inner.ai_command_hotkey_pressed_at.lock() = Some(std::time::Instant::now());
                         inner.command_modifier_pending.store(true, Ordering::SeqCst);
+                        log::info!("[coord] ✦ AI Command hotkey pressed (Idle -> begin_session)");
                         let _ = super::dictation::begin_session(&inner).await;
                     }
                     SessionPhase::Starting | SessionPhase::Listening => {
                         if !inner.command_modifier_seen.load(Ordering::SeqCst) {
+                            let mut st = inner.state.lock();
+                            st.pending_stop = false;
+                            drop(st);
+                            *inner.ai_command_hotkey_pressed_at.lock() =
+                                Some(std::time::Instant::now());
                             inner.command_modifier_seen.store(true, Ordering::SeqCst);
+                            inner.hold_gesture_active.store(false, Ordering::SeqCst);
                             super::dictation::backfill_selection_for_command_mode(
                                 &inner,
                                 current_sid,
                             );
-                            super::refresh_active_capsule_snapshot(&inner);
-                        } else if phase == SessionPhase::Listening {
-                            let _ = super::dictation::end_session(&inner).await;
-                        } else {
-                            super::dictation::request_stop_during_starting(
-                                &inner,
-                                "ai command stop edge",
+                            log::info!(
+                                "[coord] ✦ AI Command hotkey elevated active session {current_sid}"
                             );
+                            super::refresh_active_capsule_snapshot(&inner);
+                        } else {
+                            *inner.ai_command_hotkey_pressed_at.lock() = None;
+                            log::info!(
+                                "[coord] ✦ AI Command hotkey pressed again -> executing command"
+                            );
+                            if phase == SessionPhase::Listening {
+                                let _ = super::dictation::end_session(&inner).await;
+                            } else {
+                                super::dictation::request_stop_during_starting(
+                                    &inner,
+                                    "ai command stop edge",
+                                );
+                            }
                         }
                     }
                     _ => {}
@@ -129,6 +146,36 @@ pub(super) fn handle_action_hotkey_pressed(inner: &Arc<Inner>, kind: ActionHotke
                 .spawn(move || crate::screenshot::capture_full_to_clipboard(&save_dir));
         }
     }
+}
+
+pub(super) fn handle_action_hotkey_released(inner: &Arc<Inner>, kind: ActionHotkeyKind) {
+    if kind != ActionHotkeyKind::AiCommand {
+        return;
+    }
+    let Some(pressed_at) = inner.ai_command_hotkey_pressed_at.lock().take() else {
+        return;
+    };
+    // 独立 ✦ AI 指令键同时兼容「轻点免提」与「长按 (≥280ms) 松手即执行」两种肌肉记忆。
+    if pressed_at.elapsed() < std::time::Duration::from_millis(280) {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    async_runtime::spawn(async move {
+        let phase = inner.state.lock().phase;
+        log::info!("[coord] ✦ AI Command hotkey hold-release -> executing command (phase={phase:?})");
+        match phase {
+            SessionPhase::Listening => {
+                let _ = super::dictation::end_session(&inner).await;
+            }
+            SessionPhase::Starting => {
+                super::dictation::request_stop_during_starting(
+                    &inner,
+                    "ai command hold release edge",
+                );
+            }
+            _ => {}
+        }
+    });
 }
 
 pub(super) fn paste_last_result_from_hotkey(inner: &Arc<Inner>) -> Result<(), String> {

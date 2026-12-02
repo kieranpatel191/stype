@@ -164,6 +164,7 @@ struct Inner {
     live_keystroke_streaming_active: AtomicBool,
     active_live_clipboard_attached: AtomicBool,
     active_live_clipboard_image_attached: AtomicBool,
+    selection_probe_in_flight: AtomicBool,
     live_clipboard: Mutex<crate::live_clipboard::LiveClipboardTracker>,
     post_insert_learning: Mutex<crate::post_insert_learner::PostInsertLearningStore>,
     symbol_radar: stype_lexicon::WorkspaceSymbolRadar,
@@ -212,6 +213,10 @@ struct Inner {
     active_dictation_selection: Mutex<Option<String>>,
     /// Stype 2.0 双按升级为 ✦ AI 指令的时间点（用于支持双按后第二下长按松手即发）。
     double_tap_elevated_at: Mutex<Option<Instant>>,
+    /// 独立 ✦ AI 指令快捷键按下时间点（支持轻点免提与按住松手双模式）。
+    ai_command_hotkey_pressed_at: Mutex<Option<Instant>>,
+    /// 当前会话已收到的实时 ASR 字数（用于在用户尚未开口时放宽双按升级识别窗口）。
+    active_live_asr_chars: std::sync::atomic::AtomicUsize,
     /// 自定义翻译快捷键是否启动了当前听写会话。用于让独立翻译快捷键复用主听写
     /// 状态机，同时避免用户在普通听写中途按翻译键时被意外停止录音。
     translation_hotkey_session_active: AtomicBool,
@@ -358,6 +363,8 @@ impl Coordinator {
                     active_selection_attached: AtomicBool::new(false),
                     active_dictation_selection: Mutex::new(None),
                     double_tap_elevated_at: Mutex::new(None),
+                    ai_command_hotkey_pressed_at: Mutex::new(None),
+                    active_live_asr_chars: std::sync::atomic::AtomicUsize::new(0),
                     translation_hotkey_session_active: AtomicBool::new(false),
                     qa_hotkey: Mutex::new(None),
                     qa_state: Mutex::new(QaSessionState::default()),
@@ -374,6 +381,7 @@ impl Coordinator {
                     live_keystroke_streaming_active: AtomicBool::new(false),
                     active_live_clipboard_attached: AtomicBool::new(false),
                     active_live_clipboard_image_attached: AtomicBool::new(false),
+                    selection_probe_in_flight: AtomicBool::new(false),
                     live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
                     post_insert_learning: Mutex::new(
                         crate::post_insert_learner::PostInsertLearningStore::new(),
@@ -452,6 +460,8 @@ impl Coordinator {
                 active_selection_attached: AtomicBool::new(false),
                 active_dictation_selection: Mutex::new(None),
                 double_tap_elevated_at: Mutex::new(None),
+                ai_command_hotkey_pressed_at: Mutex::new(None),
+                active_live_asr_chars: std::sync::atomic::AtomicUsize::new(0),
                 translation_hotkey_session_active: AtomicBool::new(false),
                 qa_hotkey: Mutex::new(None),
                 qa_state: Mutex::new(QaSessionState::default()),
@@ -469,6 +479,7 @@ impl Coordinator {
                 live_keystroke_streaming_active: AtomicBool::new(false),
                 active_live_clipboard_attached: AtomicBool::new(false),
                 active_live_clipboard_image_attached: AtomicBool::new(false),
+                selection_probe_in_flight: AtomicBool::new(false),
                 live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
                 post_insert_learning: Mutex::new(
                     crate::post_insert_learner::PostInsertLearningStore::new(),
@@ -1704,6 +1715,10 @@ impl Coordinator {
         next
     }
 
+    pub fn cli_toggle_ai_command(&self) {
+        handle_action_hotkey_pressed(&self.inner, ActionHotkeyKind::AiCommand);
+    }
+
     pub async fn execute_inline_voice_command(
         &self,
         instruction: String,
@@ -1731,32 +1746,19 @@ impl Coordinator {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let (mode_label, system_prompt, user_payload, diff_base) = if let Some(sel) = sel_clean {
-            let sys = "# 角色：手术刀级原位文本改写引擎\n\
-                你将收到用户的【原始选中文本】与【口头修改指令】。\n\
-                严格遵守：\n\
-                1. 只输出改写后的最终正文，严禁输出任何解释、寒暄或 Markdown 代码块围栏（除非指令明确要求代码块）。\n\
-                2. 严守原始事实、数值、日期与任务归属，仅执行指令要求的结构重组、名称替换、语气调整或翻译；禁止捏造未提及的事实。";
-            let payload = format!("【原始选中文本】\n{sel}\n\n【口头修改指令】\n{trimmed_inst}");
-            ("selectionRewrite", sys.to_string(), payload, Some(sel.to_string()))
+        let (mode_label, diff_base) = if let Some(sel) = sel_clean {
+            ("selectionRewrite", Some(sel.to_string()))
         } else {
-            let sys = "# 角色：光标级极简内容生成与知识助手\n\
-                直接根据用户的口头指令产出可立即粘贴进当前文档/输入框的纯净成稿。\n\
-                严禁输出“好的”“为您整理如下”等废话前后缀，保持结构清晰、信息高密度。";
-            ("cursorGenerate", sys.to_string(), trimmed_inst.to_string(), None)
+            ("cursorGenerate", None)
         };
 
-        let output_text = polish_text(
-            &user_payload,
-            PolishMode::Structured,
+        let output_text = execute_ai_command_text(
+            trimmed_inst,
+            sel_clean,
+            None,
             &hotwords,
-            &system_prompt,
-            &prefs.working_languages,
             prefs.chinese_script_preference,
-            prefs.output_language_preference,
             prefs.llm_thinking_enabled,
-            front_app.as_deref(),
-            &[],
         )
         .await
         .map_err(|e| e.to_string())?;

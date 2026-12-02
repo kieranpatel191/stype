@@ -510,7 +510,8 @@ pub fn classify_voice_command_intent(text: &str, has_selection: bool) -> bool {
                 const AFTER_HELP_VERBS: &[&str] = &[
                     "写", "起草", "生成", "拟", "列一个", "列一下", "列几", "编一个", "编一段",
                     "回复", "回一条", "回一封", "想一个", "想几个", "总结", "翻译", "解释",
-                    "构思", "设计一段", "写段", "写封", "写篇", "写个",
+                    "构思", "设计一段", "写段", "写封", "写篇", "写个", "介绍", "讲讲", "讲一下",
+                    "分析", "对比", "解答", "回答", "计算", "算一下", "推荐", "润色", "改写",
                 ];
                 if AFTER_HELP_VERBS.iter().any(|v| rest.starts_with(v)) {
                     return true;
@@ -534,6 +535,12 @@ pub fn classify_voice_command_intent(text: &str, has_selection: bool) -> bool {
         "拟一段",
         "列一个",
         "列一份",
+        "介绍一下",
+        "解释一下",
+        "科普一下",
+        "请解释",
+        "请介绍",
+        "什么是",
         "用英文写",
         "用中文写",
         "用日文写",

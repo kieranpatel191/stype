@@ -54,12 +54,38 @@ struct Inner {
 
 enum MonitorState {
     Global {
+        binding: ShortcutBinding,
         _registered: RegisteredHotkey,
     },
     #[cfg(target_os = "macos")]
     MacSide {
+        binding: ShortcutBinding,
         _monitor: MacSideComboMonitor,
     },
+}
+
+impl MonitorState {
+    fn binding(&self) -> &ShortcutBinding {
+        match self {
+            Self::Global { binding, .. } => binding,
+            #[cfg(target_os = "macos")]
+            Self::MacSide { binding, .. } => binding,
+        }
+    }
+}
+
+fn same_effective_binding(a: &ShortcutBinding, b: &ShortcutBinding) -> bool {
+    let side_a = crate::shortcut_binding::has_side_specific_modifier(a);
+    let side_b = crate::shortcut_binding::has_side_specific_modifier(b);
+    if side_a != side_b {
+        return false;
+    }
+    if !side_a {
+        if let (Ok(hk_a), Ok(hk_b)) = (parse_global_hotkey(a), parse_global_hotkey(b)) {
+            return hk_a.id() == hk_b.id();
+        }
+    }
+    a == b
 }
 
 // global-hotkey 0.6 的 GlobalHotKeyManager 在 Windows 内部持有 HHOOK / window
@@ -95,14 +121,23 @@ impl QaHotkeyMonitor {
     /// 替换当前注册的 hotkey（用户在设置里改了组合键时）。
     pub fn update_binding(&self, binding: ShortcutBinding) -> Result<(), QaHotkeyError> {
         let mut current = self.inner.state.lock();
-        let previous = current.take();
+        if current
+            .as_ref()
+            .is_some_and(|st| same_effective_binding(st.binding(), &binding))
+        {
+            return Ok(());
+        }
+        let prev_binding = current.as_ref().map(|st| st.binding().clone());
+        drop(current.take());
         match start_monitor_state(binding, self.inner.tx.clone()) {
             Ok(next) => {
                 *current = Some(next);
                 Ok(())
             }
             Err(e) => {
-                *current = previous;
+                if let Some(prev) = prev_binding {
+                    *current = start_monitor_state(prev, self.inner.tx.clone()).ok();
+                }
                 Err(e)
             }
         }
@@ -123,13 +158,16 @@ fn start_monitor_state(
         #[cfg(target_os = "macos")]
         {
             let (native_tx, native_rx) = std::sync::mpsc::channel::<MacSideComboEvent>();
-            let monitor = MacSideComboMonitor::start(binding, native_tx)
+            let monitor = MacSideComboMonitor::start(binding.clone(), native_tx)
                 .map_err(|e| QaHotkeyError::RegisterFailed(e.to_string()))?;
             std::thread::Builder::new()
                 .name("openless-qa-side-hotkey-forward".into())
                 .spawn(move || forward_side_loop(native_rx, tx))
                 .map_err(|e| QaHotkeyError::RegisterFailed(format!("spawn forward thread: {e}")))?;
-            return Ok(MonitorState::MacSide { _monitor: monitor });
+            return Ok(MonitorState::MacSide {
+                binding,
+                _monitor: monitor,
+            });
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -151,6 +189,7 @@ fn start_monitor_state(
         .spawn(move || forward_loop(hotkey_id, rx, tx))
         .map_err(|e| QaHotkeyError::RegisterFailed(format!("spawn forward thread: {e}")))?;
     Ok(MonitorState::Global {
+        binding,
         _registered: registered,
     })
 }

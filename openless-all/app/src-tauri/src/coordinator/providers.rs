@@ -597,6 +597,90 @@ pub(super) async fn polish_text(
         .await?)
 }
 
+pub(super) async fn execute_ai_command_text(
+    instruction: &str,
+    selected_text: Option<&str>,
+    clipboard_reference: Option<&str>,
+    hotwords: &[String],
+    chinese_script_preference: ChineseScriptPreference,
+    llm_thinking_enabled: bool,
+) -> anyhow::Result<String> {
+    let active_llm = CredentialsVault::get_active_llm();
+    if active_llm == "gemini" {
+        let (api_key, model, base_url) = read_gemini_credentials()?;
+        let provider = GeminiProvider::new(
+            GeminiConfig::new(api_key, model, base_url).with_thinking_enabled(llm_thinking_enabled),
+        );
+        return Ok(provider
+            .execute_ai_command(
+                instruction,
+                selected_text,
+                clipboard_reference,
+                hotwords,
+                chinese_script_preference,
+            )
+            .await?);
+    }
+
+    let provider = build_active_llm_provider(llm_thinking_enabled)?;
+    Ok(provider
+        .execute_ai_command(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+        )
+        .await?)
+}
+
+pub(super) async fn execute_ai_command_streaming<F, C>(
+    instruction: &str,
+    selected_text: Option<&str>,
+    clipboard_reference: Option<&str>,
+    hotwords: &[String],
+    chinese_script_preference: ChineseScriptPreference,
+    llm_thinking_enabled: bool,
+    on_delta: F,
+    should_cancel: C,
+) -> anyhow::Result<String>
+where
+    F: Fn(&str) + Send + Sync,
+    C: Fn() -> bool + Send + Sync,
+{
+    let active_llm = CredentialsVault::get_active_llm();
+    if active_llm == "gemini" {
+        let (api_key, model, base_url) = read_gemini_credentials()?;
+        let provider = GeminiProvider::new(
+            GeminiConfig::new(api_key, model, base_url).with_thinking_enabled(llm_thinking_enabled),
+        );
+        return Ok(provider
+            .execute_ai_command_streaming(
+                instruction,
+                selected_text,
+                clipboard_reference,
+                hotwords,
+                chinese_script_preference,
+                on_delta,
+                should_cancel,
+            )
+            .await?);
+    }
+
+    let provider = build_active_llm_provider(llm_thinking_enabled)?;
+    Ok(provider
+        .execute_ai_command_streaming(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+            on_delta,
+            should_cancel,
+        )
+        .await?)
+}
+
 /// 翻译路径——和 polish 一样失败时返回原文 + 失败原因，避免"不丢字"约定被违反（CLAUDE.md）。
 pub(super) async fn translate_or_passthrough(
     raw: &RawTranscript,

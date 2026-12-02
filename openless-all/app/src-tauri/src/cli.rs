@@ -24,6 +24,8 @@
 pub enum CliIntent {
     /// 等价于按一次主听写热键：Idle → 开始；Listening → 结束。
     ToggleDictation,
+    /// 等价于按一次 ✦ AI 指令热键：Idle → 启动 AI 指令模式；录音中 → 升级为 AI 指令或结束并生成。
+    ToggleAiCommand,
     /// 等价于按一次 QA 热键：toggle QA 浮窗显隐。
     ToggleQa,
     /// 等价于按一次助手热键：toggle 语音助手浮窗显隐。
@@ -51,6 +53,7 @@ pub fn parse_cli_intent<S: AsRef<str>>(args: &[S]) -> Option<CliIntent> {
     while i < args.len() {
         match args[i].as_ref() {
             "--toggle-dictation" => return Some(CliIntent::ToggleDictation),
+            "--toggle-ai-command" | "--ai-command" => return Some(CliIntent::ToggleAiCommand),
             "--toggle-qa" => return Some(CliIntent::ToggleQa),
             "--toggle-assistant" => return Some(CliIntent::ToggleAssistant),
             "--assistant-ask" => {
@@ -93,6 +96,14 @@ mod tests {
     fn parse_recognizes_toggle_dictation() {
         let args = vec!["openless", "--toggle-dictation"];
         assert_eq!(parse_cli_intent(&args), Some(CliIntent::ToggleDictation));
+    }
+
+    #[test]
+    fn parse_recognizes_toggle_ai_command() {
+        let args = vec!["openless", "--toggle-ai-command"];
+        assert_eq!(parse_cli_intent(&args), Some(CliIntent::ToggleAiCommand));
+        let alias = vec!["openless", "--ai-command"];
+        assert_eq!(parse_cli_intent(&alias), Some(CliIntent::ToggleAiCommand));
     }
 
     #[test]

@@ -131,6 +131,7 @@ trait SettingsWriter {
     fn refresh_paste_last_result_hotkey(&self);
     fn refresh_accept_scene_suggestion_hotkey(&self);
     fn refresh_raw_mode_hotkey(&self);
+    fn refresh_ai_command_hotkey(&self);
     fn refresh_read_aloud_hotkey(&self);
     fn refresh_assistant_hotkey(&self);
     fn refresh_screenshot_hotkeys(&self);
@@ -183,6 +184,10 @@ impl SettingsWriter for Coordinator {
 
     fn refresh_raw_mode_hotkey(&self) {
         self.update_raw_mode_hotkey_binding();
+    }
+
+    fn refresh_ai_command_hotkey(&self) {
+        self.update_ai_command_hotkey_binding();
     }
 
     fn refresh_read_aloud_hotkey(&self) {
@@ -245,6 +250,10 @@ impl<T: SettingsWriter + ?Sized> SettingsWriter for Arc<T> {
         (**self).refresh_raw_mode_hotkey();
     }
 
+    fn refresh_ai_command_hotkey(&self) {
+        (**self).refresh_ai_command_hotkey();
+    }
+
     fn refresh_read_aloud_hotkey(&self) {
         (**self).refresh_read_aloud_hotkey();
     }
@@ -274,6 +283,7 @@ fn persist_settings<T: SettingsWriter>(
     coord.refresh_paste_last_result_hotkey();
     coord.refresh_accept_scene_suggestion_hotkey();
     coord.refresh_raw_mode_hotkey();
+    coord.refresh_ai_command_hotkey();
     coord.refresh_read_aloud_hotkey();
     coord.refresh_assistant_hotkey();
     coord.refresh_screenshot_hotkeys();
@@ -1371,6 +1381,7 @@ mod tests {
         fn refresh_paste_last_result_hotkey(&self) {}
         fn refresh_accept_scene_suggestion_hotkey(&self) {}
         fn refresh_raw_mode_hotkey(&self) {}
+        fn refresh_ai_command_hotkey(&self) {}
         fn refresh_read_aloud_hotkey(&self) {}
         fn refresh_assistant_hotkey(&self) {}
         fn refresh_screenshot_hotkeys(&self) {}

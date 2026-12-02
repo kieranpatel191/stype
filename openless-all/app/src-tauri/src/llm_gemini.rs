@@ -16,8 +16,8 @@
 use serde_json::{json, Value};
 
 use crate::polish::{
-    clean_polish_output, compose_polish_prompts, compose_qa_system_prompt,
-    compose_translate_prompts, safe_str_slice, LLMError,
+    clean_polish_output, compose_ai_command_prompts, compose_polish_prompts,
+    compose_qa_system_prompt, compose_translate_prompts, safe_str_slice, LLMError,
 };
 use crate::types::{ChineseScriptPreference, OutputLanguagePreference, PolishMode, QaChatMessage};
 
@@ -142,6 +142,69 @@ impl GeminiProvider {
 
         let body_text = self.send_unary(&url, &body).await?;
         let raw = extract_assistant_content(&body_text)?;
+        Ok(clean_polish_output(&raw))
+    }
+
+    pub async fn execute_ai_command(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+    ) -> Result<String, LLMError> {
+        let (system_prompt, user_prompt) = compose_ai_command_prompts(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+        );
+        let contents = vec![user_content(&user_prompt)];
+        let body = self.build_generate_body(&system_prompt, contents);
+        let url = generate_content_url(&self.config.base_url, &self.config.model);
+        log::info!(
+            "[llm] POST {} provider=gemini model={} ai_command=true",
+            url,
+            self.config.model
+        );
+        let body_text = self.send_unary(&url, &body).await?;
+        let raw = extract_assistant_content(&body_text)?;
+        Ok(clean_polish_output(&raw))
+    }
+
+    pub async fn execute_ai_command_streaming<F, C>(
+        &self,
+        instruction: &str,
+        selected_text: Option<&str>,
+        clipboard_reference: Option<&str>,
+        hotwords: &[String],
+        chinese_script_preference: ChineseScriptPreference,
+        on_delta: F,
+        should_cancel: C,
+    ) -> Result<String, LLMError>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
+        let (system_prompt, user_prompt) = compose_ai_command_prompts(
+            instruction,
+            selected_text,
+            clipboard_reference,
+            hotwords,
+            chinese_script_preference,
+        );
+        let contents = vec![user_content(&user_prompt)];
+        let body = self.build_generate_body(&system_prompt, contents);
+        let url = stream_generate_content_url(&self.config.base_url, &self.config.model);
+        log::info!(
+            "[llm] POST {} provider=gemini model={} ai_command=true stream=true",
+            url,
+            self.config.model
+        );
+        let raw = self
+            .send_streaming(&url, &body, on_delta, should_cancel)
+            .await?;
         Ok(clean_polish_output(&raw))
     }
 

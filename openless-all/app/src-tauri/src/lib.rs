@@ -1434,6 +1434,10 @@ fn dispatch_cli_intent<R: Runtime>(app: &AppHandle<R>, intent: cli::CliIntent) {
                 coord.cli_toggle_qa_panel().await;
             });
         }
+        cli::CliIntent::ToggleAiCommand => {
+            log::info!("[cli] toggle-ai-command: dispatching to AI Command hotkey handler");
+            coordinator.cli_toggle_ai_command();
+        }
         cli::CliIntent::ToggleAssistant => {
             let coord = Arc::clone(&coordinator);
             spawn_cli_async_task("assistant", async move {
