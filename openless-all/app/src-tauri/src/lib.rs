@@ -2,7 +2,7 @@
 //!
 //! 前端重嵌标记(build-marker): 纯前端(TS/CSS)改动时 bump 这个数字,强制 cargo 重编译
 //! lib.rs → 让 generate_context! 重读 dist 嵌入最新前端(否则增量编译跳过,装机看旧前端)。
-//! build-marker: 28
+//! build-marker: 29
 //!
 //! Modules mirror the original Swift libraries (one purpose per file):
 //! - hotkey: global hotkey monitor
@@ -45,6 +45,7 @@ mod recorder;
 mod scene_recognition;
 mod screenshot;
 mod selection;
+mod self_updater;
 mod shortcut_binding;
 mod speech;
 mod style_diff_learner;
@@ -143,8 +144,10 @@ pub fn run() {
             #[cfg(not(target_os = "windows"))]
             let coordinator = Arc::new(coordinator::Coordinator::new());
             let local_asr_download_manager = Arc::new(asr::local::DownloadManager::new());
+            let updater_runtime_state = Arc::new(self_updater::UpdaterRuntimeState::new());
             app.manage(coordinator.clone());
             app.manage(local_asr_download_manager);
+            app.manage(updater_runtime_state);
             app.manage(foundry_local_runtime);
             let _ = std::thread::Builder::new()
                 .name("stype-vault-warmup".into())
@@ -585,6 +588,11 @@ pub fn run() {
             commands::foundry_local_asr_cancel_prepare,
             commands::foundry_local_asr_release,
             commands::export_error_log,
+            self_updater::updater_check,
+            self_updater::updater_download_and_install,
+            self_updater::updater_confirm_restart,
+            self_updater::updater_consume_post_update_notes,
+            self_updater::updater_ack_post_update_notes,
             restart_app,
         ])
         .build(tauri::generate_context!())
@@ -1268,27 +1276,12 @@ fn apply_windows_caption_color<R: Runtime>(window: &tauri::WebviewWindow<R>) {
 }
 
 #[tauri::command]
-fn restart_app(app: AppHandle) {
-    // macOS：自动更新会让新装的 .app 带 com.apple.quarantine（无论 Tauri updater
-    // 怎么解包，下载流由 LaunchServices 接管，输出物可能仍带 xattr）。如果不
-    // strip，重启后 Gatekeeper 会拦着说"OpenLess 已损坏 / 来自未识别开发者"，
-    // 用户必须自己开终端跑 xattr -cr 才能继续用 — 违反了"自动更新对用户应该零摩擦"。
-    //
-    // 在 restart 前阻塞地清一次 xattr。失败容忍（PATH 异常、xattr 不存在、磁盘
-    // 只读等边角情况），不让它阻塞重启本身。
-    #[cfg(target_os = "macos")]
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bundle) = exe
-            .ancestors()
-            .find(|p| p.extension().map(|e| e == "app").unwrap_or(false))
-        {
-            let _ = std::process::Command::new("/usr/bin/xattr")
-                .arg("-cr")
-                .arg(bundle)
-                .status();
-            log::info!("[updater] stripped xattr on {:?} before restart", bundle);
-        }
+async fn restart_app(app: AppHandle) -> Result<(), String> {
+    if let Some(coord) = app.try_state::<Arc<coordinator::Coordinator>>() {
+        coord.quiesce_for_final_restart().await;
     }
+    #[cfg(target_os = "macos")]
+    self_updater::strip_macos_quarantine_on_current_bundle();
     app.restart();
 }
 

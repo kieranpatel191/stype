@@ -165,6 +165,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFN0RCMThDQjExRkQ5MEIKUldRTDJSK3hqTEY5emdEeGRzUVZ5RFg5akRpTm1LVkpSVm44ZlFJaHoxZEtIT1RSNFFlaTRUWlYK",
       "endpoints": [
+        "https://stype.sopc.club/updater/latest.json",
         "https://stype.sopc.club/downloads/stable/latest-{{target}}-{{arch}}-public.json"
       ]
     }

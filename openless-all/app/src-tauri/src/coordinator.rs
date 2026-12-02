@@ -504,27 +504,28 @@ impl Coordinator {
             let inner = Arc::clone(&self.inner);
             tauri::async_runtime::spawn(async move {
                 let prefs = inner.prefs.get();
-                let model_id =
-                    match crate::asr::local::ModelId::from_str(&prefs.local_asr_active_model) {
-                        Some(m) => m,
-                        None => return,
-                    };
-                if !crate::asr::local::models::is_downloaded(model_id) {
+                let Some(model_id) =
+                    crate::asr::local::models::resolve_ready_model(&prefs.local_asr_active_model)
+                else {
                     log::info!(
-                        "[coord] local ASR preload skipped: model {} not downloaded",
-                        model_id.as_str()
+                        "[coord] local ASR preload skipped: no downloaded model ready (preferred={})",
+                        prefs.local_asr_active_model
                     );
                     return;
-                }
+                };
                 let dir = match crate::asr::local::models::model_dir(model_id) {
                     Ok(d) => d,
                     Err(_) => return,
                 };
                 let cache = Arc::clone(&inner.local_asr_cache);
-                let mid = model_id.as_str().to_string();
+                let two_pass = prefs.local_asr_two_pass_synergy && model_id.is_qwen();
+                let lang_hint = prefs.working_languages.first().cloned();
                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(e) = cache.get_or_load(&mid, &dir) {
+                    if let Err(e) = cache.get_or_load_model(model_id, &dir, lang_hint.as_deref()) {
                         log::warn!("[coord] local ASR preload failed: {e:#}");
+                    }
+                    if two_pass {
+                        let _ = cache.get_or_load_live_preview_sensevoice(lang_hint.as_deref());
                     }
                 })
                 .await;
@@ -534,6 +535,10 @@ impl Coordinator {
         {
             // no-op
         }
+    }
+
+    pub fn local_asr_two_pass_preview_loaded(&self) -> bool {
+        self.inner.local_asr_cache.is_two_pass_preview_loaded()
     }
 
     /// 释放当前缓存的本地 ASR 引擎（用户主动点 / 或 删除模型时调）。
@@ -1499,6 +1504,65 @@ impl Coordinator {
 
     pub fn cancel_dictation(&self) {
         cancel_session(&self.inner);
+    }
+
+    /// 检查当前是否存在活跃前台口述/转写/润色任务，供自动更新重启确认弹窗提示用户。
+    pub fn active_foreground_task_summary(&self) -> Option<String> {
+        let phase = self.inner.state.lock().phase;
+        match phase {
+            SessionPhase::Idle => None,
+            SessionPhase::Starting | SessionPhase::Listening => {
+                Some("当前正在录音听写中，确认重启前会自动将已录音频安全保存至本地音频黑匣子。".into())
+            }
+            SessionPhase::Processing | SessionPhase::Inserting => {
+                Some("当前有一段语音正在后台转写/上屏中，建议稍候 1–2 秒完成或确认保存后重启。".into())
+            }
+        }
+    }
+
+    /// 自动更新覆盖安装前：释放 TTS 播放子进程、本地离线引擎 mmap/子服务与暖麦设备占用，并刷盘 SQLite WAL。
+    pub async fn quiesce_before_update_install(&self) {
+        crate::speech::stop();
+        self.inner.local_asr_cache.release_now();
+        #[cfg(target_os = "windows")]
+        {
+            let _ = self.inner.foundry_local_runtime.release_now().await;
+        }
+        resources::evict_warm_mic_pool(&self.inner, "updater-install-quiesce");
+        crate::persistence::flush_and_checkpoint_for_shutdown(
+            &self.inner.history,
+            &self.inner.vocab,
+        );
+    }
+
+    /// 最终重启进入新版本前：若仍有进行中的录音先抢救落盘至 AudioVault，随后关闭热键钩子、音频流、子进程并完成 WAL 检查点。
+    pub async fn quiesce_for_final_restart(&self) {
+        let active_sid = {
+            let st = self.inner.state.lock();
+            if st.phase != SessionPhase::Idle {
+                Some(st.session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(sid) = active_sid {
+            if let Some((wav_bytes, dur_ms)) =
+                resources::take_session_audio_tap_wav(&self.inner, sid, 150)
+            {
+                let rescue_id = uuid::Uuid::new_v4().to_string();
+                if crate::persistence::save_session_audio_wav(&rescue_id, &wav_bytes, dur_ms).is_ok()
+                {
+                    log::info!(
+                        "[updater] saved in-flight dictation audio ({dur_ms}ms) to AudioVault id={rescue_id} before restart"
+                    );
+                }
+            }
+            cancel_session(&self.inner);
+        }
+        flush_active_post_insert_observation(&self.inner, None);
+        self.quiesce_before_update_install().await;
+        self.stop_hotkey_listener();
+        self.request_shutdown();
     }
 
     /// 返回当前听写阶段（read-only 快照），供 CLI 入口在 dispatch toggle 时决策。

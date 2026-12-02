@@ -64,6 +64,11 @@ function buildEndpoints() {
     endpoints.push(endpoint);
   }
   if (pub) {
+    const pubOrigin = new URL(pub).origin;
+    const unified = process.env.OPENLESS_UPDATE_UNIFIED_MANIFEST_URL || `${pubOrigin}/updater/latest.json`;
+    validateHttpsUrl(unified, 'OPENLESS_UPDATE_UNIFIED_MANIFEST_URL');
+    endpoints.push(unified);
+
     const endpoint = manifestEndpoint(pub, 'public');
     validateHttpsUrl(endpoint, 'OPENLESS_UPDATE_PUBLIC_BASE_URL');
     endpoints.push(endpoint);

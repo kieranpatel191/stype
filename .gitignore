@@ -11,9 +11,13 @@ ChatGPT Image*.jpg
 # Local config / secrets
 *.env
 config.local.json
-# Tauri updater 签名私钥（绝不上传 — 公钥在 tauri.conf.json，私钥放 GitHub Secret）
+# Tauri updater 签名私钥（绝不上传 — 公钥硬编码在客户端与 tauri.conf.json，私钥严格本地隔离）
 *.key
 *.key.pub
+*.minisig
+.updater-keys/
+updater-private*
+*updater*.secret*
 密钥对.zip
 密钥对/
 

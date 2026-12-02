@@ -596,6 +596,10 @@ export interface UserPreferences {
   truthLockPolicy?: TruthLockPolicy;
   phoneticFuzzyEnabled?: boolean;
   workspaceSymbolRoots?: string[];
+  localAsrAutoFailover?: boolean;
+  localAsrTwoPassSynergy?: boolean;
+  localAsrContextAware?: boolean;
+  localAsrFastVadSegment?: boolean;
 }
 
 export type TruthLockPolicy = 'autoGuard' | 'warnOnly' | 'off';

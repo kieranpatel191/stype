@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
 import { WindowChrome, detectOS, type OS } from './WindowChrome';
 import { Overview } from '../pages/Overview';
+import { GlobalUpdaterModals, useAutoUpdate } from './AutoUpdate';
 import { ResultCard } from './ResultCard';
 import type { VocabPrefillDraft } from '../lib/vocabPrefill';
 // LocalAsr 不再作为主 nav tab——本地 ASR 模型管理已合并到 Settings → Advanced 中
@@ -67,6 +68,7 @@ const Translation = lazy(() => import('../pages/Translation').then(module => ({ 
 const SelectionAsk = lazy(() => import('../pages/SelectionAsk').then(module => ({ default: module.SelectionAsk })));
 const ReadAloud = lazy(() => import('../pages/ReadAloud').then(module => ({ default: module.ReadAloud })));
 const Screenshot = lazy(() => import('../pages/Screenshot').then(module => ({ default: module.Screenshot })));
+const LocalAsr = lazy(() => import('../pages/LocalAsr').then(module => ({ default: module.LocalAsr })));
 const AssistantHub = lazy(() => import('../pages/AssistantHub').then(module => ({ default: module.AssistantHub })));
 const NAVIGATE_OVERVIEW_EVENT = 'openless:navigate-overview';
 const NAVIGATE_ASSISTANT_EVENT = 'openless:navigate-assistant';
@@ -91,6 +93,7 @@ const NAV_BASE: Array<Omit<NavItem, 'name'>> = [
   { id: 'selectionAsk', icon: 'selectionAsk', cmp: SelectionAsk },
   { id: 'readAloud', icon: 'readAloud', cmp: ReadAloud },
   { id: 'screenshot', icon: 'screenshot', cmp: Screenshot },
+  { id: 'localAsr', icon: 'mac', cmp: LocalAsr },
 ];
 
 interface FloatingShellProps {
@@ -111,6 +114,7 @@ export function FloatingShell({ os: osProp, initialTab = 'overview', initialSett
 function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initialTab: AppTab; initialSettings: boolean }) {
   const { t } = useTranslation();
   const { prefs, refresh: refreshHotkeySettings } = useHotkeySettings();
+  const autoUpdater = useAutoUpdate();
   const { currentTab, setCurrentTab, settingsOpen, setSettingsOpen } = useAppState(initialTab, initialSettings);
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSectionId | undefined>();
   const [providerPromptOpen, setProviderPromptOpen] = useState(false);
@@ -988,11 +992,71 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
           }}>{t('shell.betaTag')}</span>
         )}
 
-        <span style={{ fontFamily: 'var(--ol-font-sans)', marginRight: 12 }}>{t('shell.footer.version', { version: APP_VERSION_LABEL })}</span>
+        {(autoUpdater.status === 'available' ||
+          autoUpdater.status === 'readonlyFallback' ||
+          autoUpdater.status === 'downloading' ||
+          autoUpdater.status === 'verifying' ||
+          autoUpdater.status === 'installing' ||
+          autoUpdater.status === 'downloaded') && (
+          <button
+            type="button"
+            onClick={autoUpdater.openDialog}
+            style={{
+              padding: '3px 10px',
+              fontSize: 11,
+              fontWeight: 600,
+              border: 0,
+              borderRadius: 999,
+              fontFamily: 'var(--ol-font-sans)',
+              background:
+                autoUpdater.status === 'downloaded'
+                  ? 'rgba(22, 163, 74, 0.14)'
+                  : 'rgba(200, 107, 75, 0.13)',
+              color: autoUpdater.status === 'downloaded' ? 'var(--ol-ok)' : '#B45335',
+              cursor: 'pointer',
+              marginRight: 8,
+            }}
+          >
+            {autoUpdater.status === 'downloaded'
+              ? t('settings.about.updateDialog.footerReadyPill')
+              : autoUpdater.status === 'downloading' ||
+                  autoUpdater.status === 'verifying' ||
+                  autoUpdater.status === 'installing'
+                ? t('settings.about.updateDialog.footerDownloadingPill', {
+                    progress: autoUpdater.progress ?? 0,
+                  })
+                : t('settings.about.updateDialog.footerAvailablePill', {
+                    version: autoUpdater.version,
+                  })}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void autoUpdater.checkForUpdates()}
+          disabled={autoUpdater.checking || autoUpdater.busy}
+          title={t('settings.about.checkUpdateBtn')}
+          style={{
+            border: 0,
+            background: 'transparent',
+            padding: 0,
+            color: 'inherit',
+            font: 'inherit',
+            fontFamily: 'var(--ol-font-sans)',
+            marginRight: 12,
+            cursor: autoUpdater.checking || autoUpdater.busy ? 'default' : 'pointer',
+          }}
+        >
+          {autoUpdater.checking
+            ? t('settings.about.checkingUpdate')
+            : t('shell.footer.version', { version: APP_VERSION_LABEL })}
+        </button>
         <div style={{ marginRight: 12 }}>
           <FooterIcon name="settings" tip={t('shell.footer.settings')} active={settingsOpen} onClick={() => openSettings()} />
         </div>
       </div>
+
+      <GlobalUpdaterModals />
 
       {/* Settings modal — rendered inside this window */}
       {settingsOpen && (

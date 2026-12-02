@@ -37,7 +37,11 @@
     "check:expert-style-pack-output": "node scripts/check-expert-style-pack-output.mjs",
     "check:scene-recognition-router": "node scripts/check-scene-recognition-router.mjs",
     "check:native-deps": "bash ../../scripts/ensure-native-deps.sh --check",
-    "fetch:native-deps": "bash ../../scripts/ensure-native-deps.sh --download"
+    "fetch:native-deps": "bash ../../scripts/ensure-native-deps.sh --download",
+    "updater:sign-local": "bash scripts/release-selfhosted-updater.sh --sign-local",
+    "updater:release:dry-run": "bash scripts/release-selfhosted-updater.sh --dry-run",
+    "updater:release:publish": "bash scripts/release-selfhosted-updater.sh --publish",
+    "updater:verify-online": "bash scripts/release-selfhosted-updater.sh --verify-online"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.1",

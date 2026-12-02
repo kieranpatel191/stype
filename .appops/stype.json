@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "slug": "stype",
+  "name": "Stype",
+  "projectDir": "/Users/fengyang-macbook-m2max/Desktop/myappcode/Stype-1.3.22/openless-all/app",
+  "channel": "stable",
+  "websiteMode": "existing",
+  "websiteDecision": "explicit",
+  "publisherSignature": "Sky · SOPC",
+  "domain": "stype.sopc.club",
+  "websiteDir": "/Users/fengyang-macbook-m2max/Desktop/myappcode/Stype-1.3.22/website",
+  "websiteVersionCommand": "node -e \"const fs=require('fs'); const html=fs.readFileSync('index.html','utf8'); const m=html.match(/<meta name=\\\"app-version\\\" content=\\\"([^\\\"]+)\\\"/); if (!m) process.exit(1); console.log(m[1]);\"",
+  "websitePublishCommand": "bash \"$APPOPS_PROJECT_DIR/scripts/publish-stype-website.sh\" \"{version}\" \"{domain}\" \"{websiteDir}\"",
+  "websiteVerifyCommands": [
+    "bash \"$APPOPS_PROJECT_DIR/scripts/verify-stype-website.sh\" \"{version}\" \"{domain}\""
+  ],
+  "description": "Stype 是本地优先的 macOS/Windows 智能语音输入、单键四合一 AI 指令、离线语音中心与桌面生产力助手。",
+  "versionCommand": "node -p \"require('./package.json').version\"",
+  "buildCommand": "rm -rf src-tauri/target/release/bundle/macos src-tauri/target/release/bundle/dmg src-tauri/target/release/bundle/updater && find src-tauri/target/release/local-bundle/macos -maxdepth 1 -name 'Stype-*.zip' -delete 2>/dev/null || true; TAURI_SIGNING_PRIVATE_KEY_PATH=\"$HOME/.config/appops/secrets/stype-tauri-updater.key\" APPLE_SIGNING_IDENTITY=\"Developer ID Application: feng yang (42M7GZT4B7)\" OPENLESS_UPDATE_PUBLIC_BASE_URL=\"https://stype.sopc.club/downloads/stable\" INSTALL=0 bash scripts/build-mac.sh && TAURI_SIGNING_PRIVATE_KEY_PATH=\"$HOME/.config/appops/secrets/stype-tauri-updater.key\" APPLE_SIGNING_IDENTITY=\"Developer ID Application: feng yang (42M7GZT4B7)\" APPLE_NOTARY_PROFILE=\"skyapp\" bash scripts/notarize-macos-release.sh && OPENLESS_UPDATE_TARGET=darwin OPENLESS_UPDATE_ARCH=aarch64 OPENLESS_UPDATE_PUBLIC_BASE_URL=\"https://stype.sopc.club/downloads/stable\" node scripts/write-updater-manifest.mjs",
+  "verifyCommands": [
+    "test -f src-tauri/target/release/bundle/updater/latest.json",
+    "test -f src-tauri/target/release/bundle/updater/updater-latest.json",
+    "test -f src-tauri/target/release/bundle/latest-darwin-aarch64-public.json",
+    "test -f src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",
+    "codesign --verify --deep --strict src-tauri/target/release/local-bundle/macos/Stype.app",
+    "xcrun stapler validate src-tauri/target/release/local-bundle/macos/Stype.app",
+    "spctl --assess --type execute --verbose=4 src-tauri/target/release/local-bundle/macos/Stype.app",
+    "xcrun stapler validate src-tauri/target/release/bundle/macos/Stype.app",
+    "xcrun stapler validate src-tauri/target/release/bundle/dmg/Stype_{version}_aarch64.dmg",
+    "scripts/check-macos-app-launch-smoke.sh src-tauri/target/release/local-bundle/macos/Stype.app 3"
+  ],
+  "releaseNotesCommand": "printf '1. 端侧离线语音中心升级：新增 228MB 通用极速版（SenseVoice Small INT8，支持中/英/粤/日/韩、自动标点与数字规范化）与千问 AcLLM 双擎流式重评协同，支持云端断网零感兜底；2. 单键四合一手势与 ✦ AI 原位指令：Right ⌥ 单按免提、长按松手即发、双按 AI 创作/划词改写、+Shift 实时直译，支持热键冲突独占接管；3. 自建 VPS 应用内一键自动更新全链路：支持 https://stype.sopc.club/updater/latest.json 静态托管、Ed25519 + SHA-256 双重密码学校验、只读目录智能降级、重启前活跃语音与 SQLite WAL 保护及升级后 Release Notes 首屏速览。'",
+  "artifacts": [
+    {
+      "glob": "src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",
+      "label": "macOS Stype.app ZIP",
+      "platform": "macOS arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/dmg/*.dmg",
+      "label": "macOS DMG",
+      "platform": "macOS arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/macos/*.app.tar.gz",
+      "label": "Tauri updater package",
+      "platform": "macOS updater arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/macos/*.app.tar.gz.sig",
+      "label": "Tauri updater signature",
+      "platform": "macOS updater arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/latest-darwin-aarch64-public.json",
+      "label": "Public updater manifest",
+      "platform": "macOS updater arm64"
+    },
+    {
+      "glob": "src-tauri/target/release/bundle/updater/updater-latest.json",
+      "label": "Unified static updater manifest (updater/latest.json)",
+      "platform": "macOS updater arm64"
+    }
+  ]
+}

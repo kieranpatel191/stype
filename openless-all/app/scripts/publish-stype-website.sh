@@ -27,13 +27,13 @@ version="$4"
 channel_dir="${releases_root}/${slug}/${channel}"
 version_dir="${channel_dir}/${version}"
 
-for file in Stype.app.tar.gz Stype.app.tar.gz.sig latest-darwin-aarch64-public.json; do
+for file in Stype.app.tar.gz Stype.app.tar.gz.sig latest-darwin-aarch64-public.json updater-latest.json; do
   test -f "${version_dir}/${file}"
 done
 
 # Publish the payload first and the manifest last so clients never see a new
 # version that still points at the previous package.
-for file in Stype.app.tar.gz Stype.app.tar.gz.sig latest-darwin-aarch64-public.json; do
+for file in Stype.app.tar.gz Stype.app.tar.gz.sig latest-darwin-aarch64-public.json updater-latest.json; do
   temp="${channel_dir}/.${file}.${version}.next"
   cp "${version_dir}/${file}" "$temp"
   mv -f "$temp" "${channel_dir}/${file}"
@@ -72,6 +72,10 @@ rsync -az --delete \
 
 jq 'del(.jobId, .artifacts)' "$RELEASE_JSON" > "$SITE_DIR/latest.json"
 cp "$RELEASE_JSON" "$SITE_DIR/release.json"
+mkdir -p "$SITE_DIR/updater"
+REMOTE_UPDATER_MANIFEST="${REMOTE_RELEASE_ROOT}/${SLUG}/${CHANNEL}/${VERSION}/updater-latest.json"
+ssh "$HOST" "cat $(printf '%q' "$REMOTE_UPDATER_MANIFEST")" > "$SITE_DIR/updater/latest.json"
+jq -e --arg version "$VERSION" '.version == $version and (.platforms["darwin-aarch64"].signature | length > 40) and (.platforms["darwin-aarch64"].sha256 | length == 64)' "$SITE_DIR/updater/latest.json" >/dev/null
 
 if grep -R "assets/dl" "$SITE_DIR" >/dev/null; then
   echo "stale placeholder download path found in prepared site" >&2

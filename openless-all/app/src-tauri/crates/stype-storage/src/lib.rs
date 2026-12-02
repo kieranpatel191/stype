@@ -173,6 +173,13 @@ impl StypeDatabase {
         })
     }
 
+    /// 执行 SQLite WAL 截断检查点，确保自动更新替换安装或重启前所有 WAL 页已完整刷回主库文件。
+    pub fn checkpoint_wal_truncate(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .context("SQLite WAL TRUNCATE checkpoint failed")
+    }
+
     // ─────────────────────── History Mirror & Search ───────────────────────
 
     pub fn sync_history_values(&self, entries: &[Value]) -> Result<usize> {
