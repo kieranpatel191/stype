@@ -1388,10 +1388,31 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         start_app_name.as_deref(),
         start_bundle_id.as_deref(),
     );
+    inner
+        .active_air_gap_enforced
+        .store(start_air_gap.enforced, Ordering::SeqCst);
 
     let active_asr = if start_air_gap.enforced && start_air_gap.block_cloud_asr {
         #[cfg(target_os = "macos")]
         {
+            let preferred_id = inner.prefs.get().local_asr_active_model;
+            let has_local_model = crate::asr::local::models::ModelId::from_str(&preferred_id)
+                .map(crate::asr::local::models::is_downloaded)
+                .unwrap_or(false)
+                || crate::asr::local::models::ModelId::all()
+                    .iter()
+                    .any(|&id| crate::asr::local::models::is_downloaded(id));
+            if !has_local_model {
+                let msg =
+                    "🔒 隐私气隙已阻断外网 · 请先在设置下载本机离线模型，或仅开启阻断云端润色"
+                        .to_string();
+                log::warn!("[air-gap] blocked cloud ASR while no local Qwen3 model is downloaded");
+                emit_capsule(inner, CapsuleState::Error, 0.0, 0, Some(msg.clone()), None);
+                inner.active_air_gap_enforced.store(false, Ordering::SeqCst);
+                inner.state.lock().phase = SessionPhase::Idle;
+                schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                return Err(msg);
+            }
             log::info!(
                 "[air-gap] Privacy Air-Gap enforced for {:?}; forcing local-qwen3 offline ASR",
                 start_air_gap.matched_pattern
@@ -2582,7 +2603,11 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             .map(|e| e.phrase.clone())
             .collect();
         let (phonetic_text, phonetic_hits) =
-            stype_lexicon::apply_phonetic_lexicon_pass(&raw.text, &canonical_for_phonetic);
+            stype_lexicon::apply_phonetic_lexicon_pass_with_fuzzy(
+                &raw.text,
+                &canonical_for_phonetic,
+                prefs_for_accuracy.phonetic_fuzzy_enabled,
+            );
         if !phonetic_hits.is_empty() {
             for hit in phonetic_hits {
                 personal_term_corrections.push(PersonalTermCorrection {
@@ -2915,19 +2940,28 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let mut hotword_strs = enabled_phrases(inner);
     let mut workspace_symbols_injected = 0usize;
     if prefs.workspace_symbol_radar_enabled
-        && stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
+        && (stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
             front_app_name.as_deref(),
             front_app_bundle_id.as_deref(),
-        )
+        ) || !prefs.workspace_symbol_roots.is_empty())
     {
-        if let Ok(cwd) = std::env::current_dir() {
-            let symbols = inner.symbol_radar.collect_symbols_for_root(&cwd);
-            for sym in symbols.into_iter().take(24) {
-                if !hotword_strs.iter().any(|h| h.eq_ignore_ascii_case(&sym)) {
-                    hotword_strs.push(sym);
-                    workspace_symbols_injected += 1;
-                }
+        let (_, active_root, _, symbols) = super::collect_active_workspace_symbols_for_inner(
+            inner,
+            front_app_name.as_deref(),
+            front_app_bundle_id.as_deref(),
+        );
+        for sym in symbols.into_iter().take(24) {
+            if !hotword_strs.iter().any(|h| h.eq_ignore_ascii_case(&sym)) {
+                hotword_strs.push(sym);
+                workspace_symbols_injected += 1;
             }
+        }
+        if workspace_symbols_injected > 0 {
+            log::info!(
+                "[symbol-radar] injected {} active workspace symbols from {:?}",
+                workspace_symbols_injected,
+                active_root
+            );
         }
     }
     let working_languages = prefs.working_languages.clone();
@@ -3461,6 +3495,66 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     } else {
         None
     };
+    // Stype 2.0 Semantic Truth Lock™ — Pre-Insertion Deterministic Verification & Guard!
+    // Must execute BEFORE `inserter.insert` so hallucinated number drops, negation flips, or
+    // deleted personal dictionary terms can be intercepted before touching the user's app!
+    let effective_truth_policy = if !prefs.semantic_truth_lock_enabled {
+        crate::types::TruthLockPolicy::Off
+    } else {
+        prefs.truth_lock_policy
+    };
+    let locked_terms_for_audit: Vec<String> = personal_term_corrections
+        .iter()
+        .map(|c| c.to.clone())
+        .collect();
+    let mut truth_lock_auto_guarded = false;
+    let truth_audit = if effective_truth_policy != crate::types::TruthLockPolicy::Off
+        && !command_track_active
+    {
+        let initial_audit = stype_intent::audit_truth_lock_and_diff(
+            &asr_raw_transcript,
+            &polished,
+            &locked_terms_for_audit,
+            translation_active,
+        );
+        if initial_audit.status == stype_domain::TruthLockSummaryStatus::Warning
+            && effective_truth_policy == crate::types::TruthLockPolicy::AutoGuard
+            && !already_streamed
+            && !translation_active
+        {
+            let deterministic_safe = finalize_polished_text(
+                raw.text.trim().to_string(),
+                false,
+                false,
+                PolishMode::Raw,
+                &None,
+                chinese_script_preference,
+                &correction_rules,
+                false,
+            );
+            if !deterministic_safe.trim().is_empty() && deterministic_safe != polished {
+                log::warn!(
+                    "[truth-lock] AutoGuard intercepted LLM drift (missing_nums={:?}, missing_terms={:?}, neg_dropped={}); restoring deterministic safe text",
+                    initial_audit.missing_numbers,
+                    initial_audit.missing_locked_terms,
+                    initial_audit.negation_dropped
+                );
+                polished = deterministic_safe;
+                truth_lock_auto_guarded = true;
+            }
+            stype_intent::audit_truth_lock_and_diff(
+                &asr_raw_transcript,
+                &polished,
+                &locked_terms_for_audit,
+                translation_active,
+            )
+        } else {
+            initial_audit
+        }
+    } else {
+        stype_domain::TruthLockAuditResult::default()
+    };
+
     // 原子化最后一次 cancel 检查 + 转 Inserting：
     // 在同一 lock 内决定「丢弃」还是「进入 Inserting」。一旦设到 Inserting，
     // cancel_session 就拒绝介入（Cmd+V 已发出，撤销不掉）。这是 audit HIGH #2 的修复，
@@ -3642,20 +3736,6 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     );
     context_evidence.applied_style_memory_count =
         applied_style_memory_count.min(u32::MAX as usize) as u32;
-    let locked_terms_for_audit: Vec<String> = personal_term_corrections
-        .iter()
-        .map(|c| c.to.clone())
-        .collect();
-    let truth_audit = if prefs.semantic_truth_lock_enabled && !command_track_active {
-        stype_intent::audit_truth_lock_and_diff(
-            &asr_raw_transcript,
-            &polished,
-            &locked_terms_for_audit,
-            translation_active,
-        )
-    } else {
-        stype_domain::TruthLockAuditResult::default()
-    };
 
     let mut trace_dag = build_v2_session_trace_dag(
         &history_session_id,
@@ -3810,8 +3890,26 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         Some("润色失败，已插入原文".to_string())
     } else {
         match status {
+            InsertStatus::Inserted if air_gap_eval.enforced => {
+                Some(format!("🔒 离线气隙直写 · {inserted_chars} 字"))
+            }
+            InsertStatus::Inserted if truth_lock_auto_guarded => {
+                Some(format!("🛡️ 真值锁防篡改保真 · {inserted_chars} 字"))
+            }
+            InsertStatus::Inserted
+                if truth_audit.status == stype_domain::TruthLockSummaryStatus::Warning =>
+            {
+                Some("⚠️ 真值锁提醒：请核对数值或否定词".to_string())
+            }
+            InsertStatus::Inserted if !inline_cmd_result.applied_commands.is_empty() => {
+                Some(format!("✦ 口头微指令生效 · 输入 {inserted_chars} 字"))
+            }
             InsertStatus::Inserted if personal_term_correction_count > 0 => Some(format!(
-                "按你的常用说法修正 {personal_term_correction_count} 处"
+                "✦ 词库纠偏 {personal_term_correction_count} 处 · {inserted_chars} 字"
+            )),
+            InsertStatus::Inserted if !truth_audit.locked_anchors.is_empty() => Some(format!(
+                "🛡️ 已锁定 {} 处数值专名 · {inserted_chars} 字",
+                truth_audit.locked_anchors.len()
             )),
             InsertStatus::Inserted => None,
             InsertStatus::PasteSent => Some("已尝试粘贴".to_string()),
@@ -3833,6 +3931,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         done_message,
         Some(inserted_chars),
     );
+    inner.active_air_gap_enforced.store(false, Ordering::SeqCst);
 
     let still_current = {
         let mut state = inner.state.lock();

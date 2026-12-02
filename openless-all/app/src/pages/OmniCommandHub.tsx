@@ -1,20 +1,36 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
 import { ShortcutRecorder } from '../components/ShortcutRecorder';
 import { HotkeyConflictRadar } from '../features/v2/HotkeyConflictRadar';
+import { XRayTruthLockPanel } from '../features/v2/XRayTruthLockPanel';
 import { formatComboLabel } from '../lib/hotkey';
 import {
+  clearAudioVault,
   computeTruthLockDiff,
+  getAudioVaultSummary,
   getV2StorageHealth,
+  inspectWorkspaceSymbolRadar,
+  isTauri,
+  listHistory,
+  listRunningHostApps,
+  probeMcpServerStatus,
   resolveHotkeyConflict,
   setAiCommandHotkey,
   setDictationHotkey,
+  syncV2StorageNow,
 } from '../lib/ipc';
+import { listLocalAsrModels } from '../lib/localAsr';
 import type {
+  AudioVaultSummary,
+  DictationSession,
   HotkeyMode,
+  McpServerSelfTestResult,
+  RunningHostApp,
   StorageHealthStats,
   TruthLockAuditResult,
+  TruthLockPolicy,
+  WorkspaceRadarInspection,
 } from '../lib/types';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import type { AppTab } from '../state/useAppState';
@@ -28,13 +44,29 @@ interface OmniCommandHubProps {
 }
 
 type InspectorPresetId = 'pass' | 'numDrift' | 'negFlip';
+type WorkbenchTab = 'recent' | 'lab';
+
+function formatBytesCompact(bytes: number): string {
+  if (bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubProps) {
   const { t } = useTranslation();
   const { prefs, updatePrefs, refresh } = useHotkeySettings();
   const [sandboxText, setSandboxText] = useState(() => t('v2.omniHub.sandboxSample'));
   const [health, setHealth] = useState<StorageHealthStats | null>(null);
-  const [mcpCopied, setMcpCopied] = useState(false);
+  const [vault, setVault] = useState<AudioVaultSummary | null>(null);
+  const [vaultToast, setVaultToast] = useState<string | null>(null);
+  const [radar, setRadar] = useState<WorkspaceRadarInspection | null>(null);
+  const [hostApps, setHostApps] = useState<RunningHostApp[]>([]);
+  const [localAsrReady, setLocalAsrReady] = useState<boolean | null>(null);
+  const [mcpProbe, setMcpProbe] = useState<McpServerSelfTestResult | null>(null);
+  const [mcpCopied, setMcpCopied] = useState<'json' | 'cli' | null>(null);
+  const [recentSessions, setRecentSessions] = useState<DictationSession[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('recent');
 
   // Live Semantic Truth Lock™ Inspector state
   const [activePreset, setActivePreset] = useState<InspectorPresetId>('numDrift');
@@ -42,17 +74,50 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
   const [finalSample, setFinalSample] = useState(() => t('v2.omniHub.presetNumFinal'));
   const [liveAudit, setLiveAudit] = useState<TruthLockAuditResult | null>(null);
 
+  const reloadTelemetry = useCallback(async () => {
+    const [healthRes, vaultRes, radarRes, appsRes, modelsRes, histRes] = await Promise.allSettled([
+      getV2StorageHealth(),
+      getAudioVaultSummary(),
+      inspectWorkspaceSymbolRadar(),
+      listRunningHostApps(),
+      listLocalAsrModels(),
+      listHistory(),
+    ]);
+    if (healthRes.status === 'fulfilled') setHealth(healthRes.value);
+    if (vaultRes.status === 'fulfilled') setVault(vaultRes.value);
+    if (radarRes.status === 'fulfilled') setRadar(radarRes.value);
+    if (appsRes.status === 'fulfilled') setHostApps(appsRes.value);
+    if (modelsRes.status === 'fulfilled') {
+      setLocalAsrReady(modelsRes.value.some(m => m.isDownloaded));
+    }
+    if (histRes.status === 'fulfilled') {
+      const top = histRes.value.slice(0, 5);
+      setRecentSessions(top);
+      setSelectedSessionId(prev => (prev && top.some(s => s.id === prev) ? prev : top[0]?.id ?? null));
+    }
+  }, []);
+
   useEffect(() => {
+    void reloadTelemetry();
+  }, [reloadTelemetry]);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void getV2StorageHealth()
-      .then(res => {
-        if (!cancelled) setHealth(res);
-      })
-      .catch(() => undefined);
+    void (async () => {
+      const { listen } = await import('@tauri-apps/api/event');
+      const handle = await listen('dictation:result-card', () => {
+        void reloadTelemetry();
+      });
+      if (cancelled) handle();
+      else unlisten = handle;
+    })();
     return () => {
       cancelled = true;
+      unlisten?.();
     };
-  }, []);
+  }, [reloadTelemetry]);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,26 +191,52 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
     }
   };
 
-  const handleCopyMcp = async () => {
-    const snippet = JSON.stringify(
-      {
-        mcpServers: {
-          'stype-voice': {
-            command: '/Applications/Stype.app/Contents/MacOS/openless',
-            args: ['--mcp-server'],
-          },
-        },
-      },
-      null,
-      2,
-    );
+  const resolvedExePath = mcpProbe?.executablePath || '/Applications/Stype.app/Contents/MacOS/openless';
+
+  const handleCopyMcp = async (kind: 'json' | 'cli') => {
+    const snippet =
+      kind === 'cli'
+        ? `claude mcp add stype-voice -- "${resolvedExePath}" --mcp-server`
+        : JSON.stringify(
+            {
+              mcpServers: {
+                'stype-voice': {
+                  command: resolvedExePath,
+                  args: ['--mcp-server'],
+                },
+              },
+            },
+            null,
+            2,
+          );
     await navigator.clipboard.writeText(snippet);
-    setMcpCopied(true);
-    window.setTimeout(() => setMcpCopied(false), 2200);
+    setMcpCopied(kind);
+    window.setTimeout(() => setMcpCopied(null), 2200);
+  };
+
+  const handleProbeMcp = async () => {
+    const res = await probeMcpServerStatus();
+    setMcpProbe(res);
+  };
+
+  const handleClearVault = async () => {
+    const count = await clearAudioVault();
+    setVaultToast(t('v2.omniHub.vaultClearedToast', { count }));
+    void reloadTelemetry();
+    window.setTimeout(() => setVaultToast(null), 2600);
   };
 
   const airGapEnabled = Boolean(prefs.privacyAirGap?.enabled);
-  const protectedCount = prefs.privacyAirGap?.protectedAppPatterns?.length ?? 6;
+  const protectedPatterns = prefs.privacyAirGap?.protectedAppPatterns ?? [
+    'com.1password',
+    'com.bitwarden',
+    'com.apple.keychainaccess',
+  ];
+  const protectedCount = protectedPatterns.length;
+  const currentTruthPolicy: TruthLockPolicy = !(prefs.semanticTruthLockEnabled ?? true)
+    ? 'off'
+    : (prefs.truthLockPolicy ?? 'autoGuard');
+  const activeSession = recentSessions.find(s => s.id === selectedSessionId) ?? recentSessions[0] ?? null;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -307,7 +398,7 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
               {[
                 { badge: '< 280ms', text: t('v2.hotkey.omniSingle'), tone: 'var(--ol-ok)' },
                 { badge: '≥ 280ms', text: t('v2.hotkey.omniHold'), tone: 'var(--ol-ink-2)' },
-                { badge: '2× ≤ 600ms', text: t('v2.hotkey.omniDouble'), tone: 'var(--ol-accent-text)' },
+                { badge: '2× ≤ 800ms', text: t('v2.hotkey.omniDouble'), tone: 'var(--ol-accent-text)' },
                 { badge: '+ Shift', text: t('v2.hotkey.omniShift'), tone: 'var(--ol-ink-3)' },
               ].map((vec, i) => (
                 <div
@@ -393,13 +484,13 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))',
             gap: 10,
             fontVariantNumeric: 'tabular-nums',
           }}
         >
           {/* S1: SQLite WAL + FTS5 */}
-          <div style={{ padding: '12px 13px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ padding: '12px 13px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10 }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
                 <Icon name="search" size={13} />
@@ -412,95 +503,241 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                 })}
               </div>
             </div>
-            {onNavigate && (
-              <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Btn
+                size="sm"
+                variant="ghost"
+                icon="refresh"
+                onClick={async () => {
+                  const next = await syncV2StorageNow();
+                  if (next) setHealth(next);
+                }}
+              >
+                {t('v2.omniHub.syncDbBtn')}
+              </Btn>
+              {onNavigate && (
                 <Btn size="sm" variant="ghost" onClick={() => onNavigate('history')}>
                   {t('v2.omniHub.pillarS1Action')}
                 </Btn>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* S2: 320ms Pre-Roll & AudioVault */}
           <div style={{ padding: '12px 13px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8 }}>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
-                <Icon name="mic" size={13} />
-                <span>{t('v2.omniHub.pillarS2Title')}</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
+                  <Icon name="mic" size={13} />
+                  <span>{t('v2.omniHub.pillarS2Title')}</span>
+                </div>
+                <Toggle
+                  on={prefs.audioVaultEnabled ?? true}
+                  onToggle={val => void updatePrefs({ ...prefs, audioVaultEnabled: val })}
+                />
               </div>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.45 }}>
-                {t('v2.omniHub.pillarS2Stat', {
-                  audio: health?.audioVaultCount ?? 0,
-                  secs: prefs.warmStreamHoldSecs ?? 15,
+                {t('v2.omniHub.vaultSummary', {
+                  count: vault?.recordingCount ?? health?.audioVaultCount ?? 0,
+                  size: formatBytesCompact(vault?.totalBytes ?? 0),
                 })}
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 11, color: 'var(--ol-ok)', fontWeight: 600 }}>
-                {t('v2.omniHub.pillarS2Action')}
-              </span>
-              <Toggle
-                on={prefs.audioVaultEnabled ?? true}
-                onToggle={val => void updatePrefs({ ...prefs, audioVaultEnabled: val })}
-              />
+            <div style={{ display: 'grid', gap: 6 }}>
+              <div style={{ display: 'inline-flex', padding: 2, borderRadius: 7, background: 'rgba(0,0,0,0.05)', gap: 2, alignSelf: 'flex-start' }}>
+                {[0, 5, 15, 30, 60].map(sec => {
+                  const active = (prefs.warmStreamHoldSecs ?? 15) === sec;
+                  return (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => void updatePrefs({ ...prefs, warmStreamHoldSecs: sec })}
+                      style={{
+                        padding: '3px 7px',
+                        fontSize: 10.5,
+                        fontWeight: active ? 600 : 450,
+                        border: 0,
+                        borderRadius: 5,
+                        fontFamily: 'inherit',
+                        background: active ? '#FFFFFF' : 'transparent',
+                        color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                        boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {sec === 0 ? t('v2.omniHub.warmOff') : `${sec}s`}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 11, color: vaultToast ? 'var(--ol-blue)' : 'var(--ol-ok)', fontWeight: 550 }}>
+                  {vaultToast || t('v2.omniHub.pillarS2Action')}
+                </span>
+                {(vault?.recordingCount ?? 0) > 0 && (
+                  <Btn size="sm" variant="ghost" onClick={() => void handleClearVault()}>
+                    {t('v2.omniHub.clearVaultBtn')}
+                  </Btn>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* S3: Spoken Meta-Commands & Truth Lock */}
+          {/* S3: Spoken Meta-Commands & Truth Lock + Auto-Enter */}
           <div style={{ padding: '12px 13px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8 }}>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
-                <Icon name="sparkle" size={13} />
-                <span>{t('v2.omniHub.pillarS3Title')}</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
+                  <Icon name="sparkle" size={13} />
+                  <span>{t('v2.omniHub.pillarS3Title')}</span>
+                </div>
+                <Toggle
+                  on={prefs.inlineMetaCommandsEnabled ?? true}
+                  onToggle={val => void updatePrefs({ ...prefs, inlineMetaCommandsEnabled: val })}
+                />
               </div>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.45 }}>
                 {t('v2.omniHub.pillarS3Stat')}
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
-              <Toggle
-                on={(prefs.inlineMetaCommandsEnabled ?? true) && (prefs.semanticTruthLockEnabled ?? true)}
-                onToggle={val =>
-                  void updatePrefs({
-                    ...prefs,
-                    inlineMetaCommandsEnabled: val,
-                    semanticTruthLockEnabled: val,
-                  })
-                }
-              />
+            <div style={{ display: 'grid', gap: 6 }}>
+              <div style={{ display: 'inline-flex', padding: 2, borderRadius: 7, background: 'rgba(0,0,0,0.05)', gap: 2, alignSelf: 'flex-start' }}>
+                {([
+                  ['autoGuard', t('v2.omniHub.policyAutoGuard')],
+                  ['warnOnly', t('v2.omniHub.policyWarnOnly')],
+                  ['off', t('v2.omniHub.policyOff')],
+                ] as Array<[TruthLockPolicy, string]>).map(([pol, label]) => {
+                  const active = currentTruthPolicy === pol;
+                  return (
+                    <button
+                      key={pol}
+                      type="button"
+                      onClick={() =>
+                        void updatePrefs({
+                          ...prefs,
+                          semanticTruthLockEnabled: pol !== 'off',
+                          truthLockPolicy: pol,
+                        })
+                      }
+                      style={{
+                        padding: '3px 8px',
+                        fontSize: 10.5,
+                        fontWeight: active ? 600 : 450,
+                        border: 0,
+                        borderRadius: 5,
+                        fontFamily: 'inherit',
+                        background: active ? '#FFFFFF' : 'transparent',
+                        color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                        boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              {hostApps.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 10.5, color: 'var(--ol-ink-4)' }}>{t('v2.omniHub.autoEnterChipsLabel')}</span>
+                  {hostApps.slice(0, 4).map(app => {
+                    const list = prefs.autoSendEnterApps ?? [];
+                    const selected = list.some(
+                      x => x.toLowerCase() === app.matcher || x.toLowerCase() === app.name.toLowerCase(),
+                    );
+                    return (
+                      <button
+                        key={`hub-ae-${app.matcher}`}
+                        type="button"
+                        onClick={() => {
+                          const next = selected
+                            ? list.filter(
+                                x => x.toLowerCase() !== app.matcher && x.toLowerCase() !== app.name.toLowerCase(),
+                              )
+                            : [...list, app.matcher];
+                          void updatePrefs({ ...prefs, autoSendEnterApps: next });
+                        }}
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          border: selected ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
+                          background: selected ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
+                          color: selected ? 'var(--ol-accent-text)' : 'var(--ol-ink-3)',
+                          fontSize: 10.5,
+                          fontFamily: 'inherit',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {selected ? `↵ ${app.name}` : app.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
           {/* S4: Phonetic Lexicon & IDE Symbol Radar */}
           <div style={{ padding: '12px 13px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8 }}>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
-                <Icon name="vocab" size={13} />
-                <span>{t('v2.omniHub.pillarS4Title')}</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
+                  <Icon name="vocab" size={13} />
+                  <span>{t('v2.omniHub.pillarS4Title')}</span>
+                </div>
+                <Toggle
+                  on={prefs.workspaceSymbolRadarEnabled ?? true}
+                  onToggle={val => void updatePrefs({ ...prefs, workspaceSymbolRadarEnabled: val })}
+                />
               </div>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.45 }}>
                 {t('v2.omniHub.pillarS4Stat', { lexicon: health?.lexiconCount ?? 0 })}
               </div>
+              {radar?.activeRoot && (
+                <div style={{ marginTop: 4, fontSize: 10.5, fontFamily: 'var(--ol-font-mono)', color: 'var(--ol-ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {radar.activeRoot.split('/').slice(-2).join('/')} · {radar.symbols.slice(0, 3).join(', ')}
+                </div>
+              )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              <Btn
+                size="sm"
+                variant="ghost"
+                icon="refresh"
+                onClick={async () => setRadar(await inspectWorkspaceSymbolRadar())}
+              >
+                {t('v2.omniHub.radarRefreshBtn')}
+              </Btn>
               {onNavigate && (
                 <Btn size="sm" variant="ghost" onClick={() => onNavigate('vocab')}>
                   {t('v2.omniHub.pillarS4Action')}
                 </Btn>
               )}
-              <Toggle
-                on={prefs.workspaceSymbolRadarEnabled ?? true}
-                onToggle={val => void updatePrefs({ ...prefs, workspaceSymbolRadarEnabled: val })}
-              />
             </div>
           </div>
 
           {/* S5: Privacy Air-Gap™ Shield */}
           <div style={{ padding: '12px 13px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8 }}>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
-                <Icon name="eye" size={13} />
-                <span>{t('v2.omniHub.pillarS5Title')}</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
+                  <Icon name="eye" size={13} />
+                  <span>{t('v2.omniHub.pillarS5Title')}</span>
+                </div>
+                <Toggle
+                  on={airGapEnabled}
+                  onToggle={next =>
+                    void updatePrefs({
+                      ...prefs,
+                      privacyAirGap: {
+                        enabled: next,
+                        protectedAppPatterns: protectedPatterns,
+                        blockCloudAsr: prefs.privacyAirGap?.blockCloudAsr ?? true,
+                        blockCloudLlm: prefs.privacyAirGap?.blockCloudLlm ?? true,
+                      },
+                    })
+                  }
+                />
               </div>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.45 }}>
                 {airGapEnabled
@@ -508,30 +745,30 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                   : t('v2.omniHub.pillarS5StatOff')}
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              {localAsrReady !== null && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings?.('advanced')}
+                  style={{
+                    padding: 0,
+                    border: 0,
+                    background: 'transparent',
+                    fontSize: 10.5,
+                    color: localAsrReady ? 'var(--ol-ok)' : 'var(--ol-warn)',
+                    fontFamily: 'inherit',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  {localAsrReady ? t('v2.omniHub.localAsrReadyTag') : t('v2.omniHub.localAsrMissingTag')}
+                </button>
+              )}
               {onOpenSettings && (
                 <Btn size="sm" variant="ghost" onClick={() => onOpenSettings('liquidMind')}>
                   {t('v2.omniHub.pillarS5Action')}
                 </Btn>
               )}
-              <Toggle
-                on={airGapEnabled}
-                onToggle={next =>
-                  void updatePrefs({
-                    ...prefs,
-                    privacyAirGap: {
-                      enabled: next,
-                      protectedAppPatterns: prefs.privacyAirGap?.protectedAppPatterns ?? [
-                        'com.1password',
-                        'com.bitwarden',
-                        'com.apple.keychainaccess',
-                      ],
-                      blockCloudAsr: prefs.privacyAirGap?.blockCloudAsr ?? true,
-                      blockCloudLlm: prefs.privacyAirGap?.blockCloudLlm ?? true,
-                    },
-                  })
-                }
-              />
             </div>
           </div>
 
@@ -543,12 +780,20 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                 <span>{t('v2.omniHub.pillarS6Title')}</span>
               </div>
               <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.45 }}>
-                {t('v2.omniHub.pillarS6Stat')}
+                {mcpProbe
+                  ? t('v2.omniHub.mcpTestPass', { ms: mcpProbe.latencyMs, count: mcpProbe.toolNames.length })
+                  : t('v2.omniHub.pillarS6Stat')}
               </div>
             </div>
-            <div>
-              <Btn size="sm" variant="primary" icon="copy" onClick={() => void handleCopyMcp()}>
-                {mcpCopied ? t('v2.omniHub.pillarS6Copied') : t('v2.omniHub.pillarS6CopyBtn')}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Btn size="sm" variant="ghost" icon="bolt" onClick={() => void handleProbeMcp()}>
+                {t('v2.omniHub.mcpTestBtn')}
+              </Btn>
+              <Btn size="sm" variant="primary" icon="copy" onClick={() => void handleCopyMcp('json')}>
+                {mcpCopied === 'json' ? t('v2.omniHub.pillarS6Copied') : t('v2.omniHub.pillarS6CopyBtn')}
+              </Btn>
+              <Btn size="sm" variant="ghost" icon="copy" onClick={() => void handleCopyMcp('cli')}>
+                {mcpCopied === 'cli' ? t('v2.omniHub.pillarS6Copied') : t('v2.omniHub.mcpCopyCliBtn')}
               </Btn>
             </div>
           </div>
@@ -597,41 +842,121 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
           />
         </Card>
 
-        {/* Right Workbench: Live Semantic Truth Lock™ & X-Ray Token Diff Inspector */}
+        {/* Right Workbench: Live Real-Session X-Ray Feed + Truth Lock Stress Lab */}
         <Card padding={16}>
-          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ol-ink)', marginBottom: 4 }}>
-            {t('v2.omniHub.inspectorTitle')}
-          </div>
-          <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.5, marginBottom: 10 }}>
-            {t('v2.omniHub.inspectorDesc')}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ol-ink)' }}>
+              {t('v2.omniHub.inspectorTitle')}
+            </div>
+            <div style={{ display: 'inline-flex', padding: 2, borderRadius: 7, background: 'rgba(0,0,0,0.05)', gap: 2 }}>
+              {([
+                ['recent', t('v2.omniHub.tabRecentReal')],
+                ['lab', t('v2.omniHub.tabStressLab')],
+              ] as Array<[WorkbenchTab, string]>).map(([tabId, label]) => {
+                const active = workbenchTab === tabId;
+                return (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setWorkbenchTab(tabId)}
+                    style={{
+                      padding: '3px 9px',
+                      fontSize: 11,
+                      fontWeight: active ? 600 : 450,
+                      border: 0,
+                      borderRadius: 5,
+                      fontFamily: 'inherit',
+                      background: active ? '#FFFFFF' : 'transparent',
+                      color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                      boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-            {([
-              ['pass', t('v2.omniHub.presetPass')],
-              ['numDrift', t('v2.omniHub.presetNumDrift')],
-              ['negFlip', t('v2.omniHub.presetNegFlip')],
-            ] as Array<[InspectorPresetId, string]>).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => selectInspectorPreset(id)}
-                style={{
-                  padding: '4px 10px',
-                  borderRadius: 999,
-                  border: activePreset === id ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
-                  background: activePreset === id ? 'var(--ol-blue-soft)' : 'var(--ol-surface-2)',
-                  color: activePreset === id ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
-                  fontSize: 11.5,
-                  fontWeight: activePreset === id ? 650 : 500,
-                  fontFamily: 'inherit',
-                  cursor: 'default',
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {workbenchTab === 'recent' ? (
+            activeSession ? (
+              <div style={{ display: 'grid', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {recentSessions.map((sess, idx) => {
+                    const active = sess.id === activeSession.id;
+                    const labelText = (sess.finalText || sess.rawTranscript || '…').trim().slice(0, 14);
+                    return (
+                      <button
+                        key={sess.id}
+                        type="button"
+                        onClick={() => setSelectedSessionId(sess.id)}
+                        style={{
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          border: active ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
+                          background: active ? 'var(--ol-blue-soft)' : 'var(--ol-surface-2)',
+                          color: active ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
+                          fontSize: 11,
+                          fontFamily: 'inherit',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        #{idx + 1} {labelText}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ padding: '8px 10px', borderRadius: 'var(--ol-r-sm)', background: 'var(--ol-surface-2)', fontSize: 12, color: 'var(--ol-ink)', lineHeight: 1.55 }}>
+                  {activeSession.finalText || activeSession.rawTranscript}
+                </div>
+                <XRayTruthLockPanel
+                  sessionId={activeSession.id}
+                  rawText={activeSession.rawTranscript}
+                  finalText={activeSession.finalText}
+                  lockedTerms={(activeSession.personalTermCorrections ?? []).map(c => c.to)}
+                  onRetranscribed={updated => {
+                    setRecentSessions(prev => prev.map(s => (s.id === updated.id ? updated : s)));
+                  }}
+                />
+              </div>
+            ) : (
+              <div style={{ padding: '16px 12px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6 }}>
+                {t('v2.omniHub.recentEmptyHint')}
+              </div>
+            )
+          ) : (
+            <>
+              <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.5, marginBottom: 10 }}>
+                {t('v2.omniHub.inspectorDesc')}
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                {([
+                  ['pass', t('v2.omniHub.presetPass')],
+                  ['numDrift', t('v2.omniHub.presetNumDrift')],
+                  ['negFlip', t('v2.omniHub.presetNegFlip')],
+                ] as Array<[InspectorPresetId, string]>).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => selectInspectorPreset(id)}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      border: activePreset === id ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
+                      background: activePreset === id ? 'var(--ol-blue-soft)' : 'var(--ol-surface-2)',
+                      color: activePreset === id ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
+                      fontSize: 11.5,
+                      fontWeight: activePreset === id ? 650 : 500,
+                      fontFamily: 'inherit',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
           <div style={{ display: 'grid', gap: 6, marginBottom: 10 }}>
             <label style={{ fontSize: 10.5, fontFamily: 'var(--ol-font-mono)', color: 'var(--ol-ink-4)' }}>
@@ -757,6 +1082,8 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                 })}
               </div>
             </div>
+          )}
+            </>
           )}
         </Card>
       </div>

@@ -8,6 +8,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRadarInspection {
+    pub enabled: bool,
+    pub detected_app: Option<String>,
+    pub active_root: Option<String>,
+    pub active_file: Option<String>,
+    pub symbols: Vec<String>,
+    pub configured_roots: Vec<String>,
+}
 
 const CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_SCANNED_ENTRIES: usize = 250;
@@ -82,6 +94,9 @@ impl WorkspaceSymbolRadar {
     }
 
     pub fn collect_symbols_for_root(&self, root: &Path) -> Vec<String> {
+        if is_unbounded_system_dir(root, None) {
+            return Vec::new();
+        }
         {
             let guard = self.cache.lock();
             if let Some(cached) = guard.as_ref() {
@@ -99,6 +114,234 @@ impl WorkspaceSymbolRadar {
         });
         symbols
     }
+
+    pub fn invalidate_cache(&self) {
+        *self.cache.lock() = None;
+    }
+
+    /// Resolves the best active workspace project root + exported identifiers using:
+    /// 1. Active editor file (`AXDocument`) walking up to `.git` / `Cargo.toml` / `package.json`
+    /// 2. Active IDE window title (`AXTitle`, e.g. `"dictation.rs — Stype-1.3.22"`) matched against
+    ///    user-pinned `configured_roots` and common dev folders (`~/Desktop/myappcode`, `~/Developer`, etc.)
+    /// 3. User-pinned `configured_roots`
+    /// 4. Process `cwd` ONLY when it is a real project directory (never `"/"` or bare `$HOME`).
+    pub fn collect_for_ide_context(
+        &self,
+        configured_roots: &[String],
+        active_file: Option<&Path>,
+        window_title: Option<&str>,
+        home_dir: Option<&Path>,
+    ) -> (Option<PathBuf>, Vec<String>) {
+        let mut combined = Vec::new();
+
+        if let Some(file_path) = active_file.filter(|p| p.is_file()) {
+            for sym in extract_file_exported_symbols(file_path) {
+                if !combined.iter().any(|s: &String| s.eq_ignore_ascii_case(&sym)) {
+                    combined.push(sym);
+                }
+            }
+        }
+
+        let resolved_root = resolve_workspace_root_from_hints(
+            configured_roots,
+            active_file,
+            window_title,
+            home_dir,
+        );
+
+        if let Some(ref root) = resolved_root {
+            for sym in self.collect_symbols_for_root(root) {
+                if !combined.iter().any(|s| s.eq_ignore_ascii_case(&sym)) {
+                    combined.push(sym);
+                }
+                if combined.len() >= MAX_RETURNED_SYMBOLS {
+                    break;
+                }
+            }
+        }
+
+        combined.truncate(MAX_RETURNED_SYMBOLS);
+        (resolved_root, combined)
+    }
+}
+
+const PROJECT_ROOT_MARKERS: &[&str] = &[
+    ".git",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "CMakeLists.txt",
+];
+
+fn is_unbounded_system_dir(path: &Path, home_dir: Option<&Path>) -> bool {
+    let clean = path.as_os_str();
+    if clean.is_empty() || path == Path::new("/") || path == Path::new("/Users") || path == Path::new("/Applications") {
+        return true;
+    }
+    if let Some(home) = home_dir {
+        if path == home {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn find_project_root_upward(start: &Path, home_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut cur = if start.is_file() {
+        start.parent()?
+    } else {
+        start
+    };
+    for _ in 0..10 {
+        if is_unbounded_system_dir(cur, home_dir) {
+            break;
+        }
+        if PROJECT_ROOT_MARKERS.iter().any(|m| cur.join(m).exists()) {
+            return Some(cur.to_path_buf());
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    start
+        .parent()
+        .filter(|p| !is_unbounded_system_dir(p, home_dir) && p.is_dir())
+        .map(Path::to_path_buf)
+}
+
+pub fn resolve_workspace_root_from_hints(
+    configured_roots: &[String],
+    active_file: Option<&Path>,
+    window_title: Option<&str>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(file) = active_file.filter(|p| p.exists()) {
+        if let Some(root) = find_project_root_upward(file, home_dir) {
+            return Some(root);
+        }
+    }
+
+    let cleaned_configured: Vec<PathBuf> = configured_roots
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir() && !is_unbounded_system_dir(p, home_dir))
+        .collect();
+
+    if let Some(title) = window_title.map(str::trim).filter(|t| !t.is_empty()) {
+        let tokens: Vec<String> = title
+            .split(['—', '–', '|', '·', '/', '\\', '[', ']', '(', ')'])
+            .flat_map(|seg| seg.split(" - "))
+            .map(|s| s.trim())
+            .filter(|s| s.len() >= 2 && s.len() <= 64)
+            .map(|s| s.to_string())
+            .collect();
+
+        for cfg_root in &cleaned_configured {
+            if let Some(name) = cfg_root.file_name().and_then(|n| n.to_str()) {
+                if tokens.iter().any(|tok| tok.eq_ignore_ascii_case(name)) {
+                    return Some(cfg_root.clone());
+                }
+            }
+            for tok in &tokens {
+                let child = cfg_root.join(tok);
+                if child.is_dir() {
+                    return Some(child);
+                }
+            }
+        }
+
+        if let Some(home) = home_dir {
+            let search_bases = [
+                home.join("Desktop/myappcode"),
+                home.join("Desktop"),
+                home.join("Developer"),
+                home.join("Projects"),
+                home.join("Code"),
+                home.join("Documents"),
+                home.join("workspace"),
+            ];
+            for base in &search_bases {
+                if !base.is_dir() {
+                    continue;
+                }
+                for tok in &tokens {
+                    let candidate = base.join(tok);
+                    if candidate.is_dir() && !is_unbounded_system_dir(&candidate, home_dir) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(first_cfg) = cleaned_configured.into_iter().next() {
+        return Some(first_cfg);
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        if !is_unbounded_system_dir(&cwd, home_dir)
+            && PROJECT_ROOT_MARKERS.iter().any(|m| cwd.join(m).exists())
+        {
+            return Some(cwd);
+        }
+    }
+
+    None
+}
+
+pub fn extract_file_exported_symbols(file_path: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(file_path) else {
+        return Vec::new();
+    };
+    let slice = if bytes.len() > 65_536 {
+        &bytes[..65_536]
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(slice);
+    let mut found = BTreeSet::new();
+    const KEYWORDS: &[&str] = &[
+        "struct ",
+        "enum ",
+        "trait ",
+        "fn ",
+        "interface ",
+        "type ",
+        "class ",
+        "function ",
+        "const ",
+        "def ",
+    ];
+
+    for line in text.lines().take(900) {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with('*') {
+            continue;
+        }
+        for kw in KEYWORDS {
+            if let Some(pos) = trimmed.find(kw) {
+                let after = &trimmed[pos + kw.len()..];
+                let ident: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if is_high_signal_identifier(&ident) {
+                    found.insert(ident);
+                }
+            }
+        }
+        if found.len() >= 24 {
+            break;
+        }
+    }
+    found.into_iter().collect()
 }
 
 fn scan_directory_symbols(root: &Path) -> Vec<String> {
@@ -180,5 +423,17 @@ mod tests {
         let symbols = radar.collect_symbols_for_root(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(symbols.contains(&"symbol_radar".to_string()));
         assert!(symbols.contains(&"importers".to_string()));
+    }
+
+    #[test]
+    fn resolves_project_root_from_active_file_and_extracts_code_symbols() {
+        let this_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/symbol_radar.rs");
+        let radar = WorkspaceSymbolRadar::new();
+        let (root, syms) = radar.collect_for_ide_context(&[], Some(&this_file), None, None);
+        assert!(root.is_some());
+        assert!(syms.contains(&"WorkspaceSymbolRadar".to_string()));
+        assert!(syms.contains(&"WorkspaceRadarInspection".to_string()));
+        // Never scans root `/`
+        assert!(radar.collect_symbols_for_root(Path::new("/")).is_empty());
     }
 }

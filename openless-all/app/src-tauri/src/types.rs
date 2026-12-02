@@ -2240,6 +2240,70 @@ pub struct UserPreferences {
     /// Stype 2.0：是否已完成旧版切换式热键向四合一全能键（tapOrHold）的首次无损升级。
     #[serde(default)]
     pub v2_omni_hotkey_initialized: bool,
+    /// Stype 2.0：语义真值锁处置策略（`autoGuard` 上屏前自动保真拦截 / `warnOnly` 仅提醒 / `off` 关闭）。
+    #[serde(default)]
+    pub truth_lock_policy: TruthLockPolicy,
+    /// Stype 2.0：6800 字拼音同音引擎是否开启前后鼻音与平翘舌模糊容错（默认开启）。
+    #[serde(default = "default_true")]
+    pub phonetic_fuzzy_enabled: bool,
+    /// Stype 2.0：工作区代码符号雷达用户手动固定的常用项目根目录列表。
+    #[serde(default)]
+    pub workspace_symbol_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TruthLockPolicy {
+    #[default]
+    AutoGuard,
+    WarnOnly,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningHostApp {
+    pub name: String,
+    pub bundle_id: String,
+    pub matcher: String,
+    pub is_preset: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioVaultSummary {
+    pub recording_count: usize,
+    pub total_bytes: u64,
+    pub retention_hours: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneticLexiconHitWire {
+    pub from: String,
+    pub to: String,
+    pub match_kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneticLexiconTestResult {
+    pub input_text: String,
+    pub output_text: String,
+    pub hits: Vec<PhoneticLexiconHitWire>,
+    pub dictionary_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerSelfTestResult {
+    pub ok: bool,
+    pub protocol_version: String,
+    pub executable_path: String,
+    pub tool_names: Vec<String>,
+    pub history_count: u64,
+    pub lexicon_count: u64,
+    pub latency_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2441,6 +2505,12 @@ struct UserPreferencesWire {
     exclusive_hotkey_takeover: bool,
     #[serde(default)]
     v2_omni_hotkey_initialized: bool,
+    #[serde(default)]
+    truth_lock_policy: Option<TruthLockPolicy>,
+    #[serde(default = "default_true")]
+    phonetic_fuzzy_enabled: bool,
+    #[serde(default)]
+    workspace_symbol_roots: Vec<String>,
 }
 
 impl Default for UserPreferencesWire {
@@ -2534,6 +2604,9 @@ impl Default for UserPreferencesWire {
             privacy_air_gap: prefs.privacy_air_gap,
             exclusive_hotkey_takeover: prefs.exclusive_hotkey_takeover,
             v2_omni_hotkey_initialized: prefs.v2_omni_hotkey_initialized,
+            truth_lock_policy: Some(prefs.truth_lock_policy),
+            phonetic_fuzzy_enabled: prefs.phonetic_fuzzy_enabled,
+            workspace_symbol_roots: prefs.workspace_symbol_roots,
         }
     }
 }
@@ -2670,6 +2743,24 @@ impl<'de> Deserialize<'de> for UserPreferences {
             privacy_air_gap: wire.privacy_air_gap,
             exclusive_hotkey_takeover: wire.exclusive_hotkey_takeover,
             v2_omni_hotkey_initialized: wire.v2_omni_hotkey_initialized,
+            truth_lock_policy: match wire.truth_lock_policy {
+                Some(policy) => {
+                    if !wire.semantic_truth_lock_enabled && policy != TruthLockPolicy::Off {
+                        TruthLockPolicy::Off
+                    } else {
+                        policy
+                    }
+                }
+                None => {
+                    if wire.semantic_truth_lock_enabled {
+                        TruthLockPolicy::AutoGuard
+                    } else {
+                        TruthLockPolicy::Off
+                    }
+                }
+            },
+            phonetic_fuzzy_enabled: wire.phonetic_fuzzy_enabled,
+            workspace_symbol_roots: wire.workspace_symbol_roots,
         })
     }
 }
@@ -3206,6 +3297,9 @@ impl Default for UserPreferences {
             privacy_air_gap: PrivacyAirGapConfig::default(),
             exclusive_hotkey_takeover: false,
             v2_omni_hotkey_initialized: true,
+            truth_lock_policy: TruthLockPolicy::AutoGuard,
+            phonetic_fuzzy_enabled: true,
+            workspace_symbol_roots: Vec::new(),
         }
     }
 }
@@ -3766,6 +3860,8 @@ pub struct CapsulePayload {
     pub selection_attached: bool,
     #[serde(default)]
     pub gesture_hint: Option<String>,
+    #[serde(default)]
+    pub air_gap_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

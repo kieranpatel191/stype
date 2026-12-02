@@ -593,6 +593,56 @@ export interface UserPreferences {
   privacyAirGap?: PrivacyAirGapConfig;
   exclusiveHotkeyTakeover?: boolean;
   v2OmniHotkeyInitialized?: boolean;
+  truthLockPolicy?: TruthLockPolicy;
+  phoneticFuzzyEnabled?: boolean;
+  workspaceSymbolRoots?: string[];
+}
+
+export type TruthLockPolicy = 'autoGuard' | 'warnOnly' | 'off';
+
+export interface RunningHostApp {
+  name: string;
+  bundleId: string;
+  matcher: string;
+  isPreset: boolean;
+}
+
+export interface AudioVaultSummary {
+  recordingCount: number;
+  totalBytes: number;
+  retentionHours: number;
+}
+
+export interface WorkspaceRadarInspection {
+  enabled: boolean;
+  detectedApp?: string | null;
+  activeRoot?: string | null;
+  activeFile?: string | null;
+  symbols: string[];
+  configuredRoots: string[];
+}
+
+export interface PhoneticLexiconHit {
+  from: string;
+  to: string;
+  matchKind: string;
+}
+
+export interface PhoneticLexiconTestResult {
+  inputText: string;
+  outputText: string;
+  hits: PhoneticLexiconHit[];
+  dictionaryCount: number;
+}
+
+export interface McpServerSelfTestResult {
+  ok: boolean;
+  protocolVersion: string;
+  executablePath: string;
+  toolNames: string[];
+  historyCount: number;
+  lexiconCount: number;
+  latencyMs: number;
 }
 
 export type HotkeyConflictGesture = 'singleTap' | 'doubleTap' | 'hold' | 'combo';
@@ -914,6 +964,7 @@ export interface CapsulePayload {
   commandMode?: boolean;
   selectionAttached?: boolean;
   gestureHint?: string | null;
+  airGapActive?: boolean;
 }
 
 export interface CredentialsStatus {

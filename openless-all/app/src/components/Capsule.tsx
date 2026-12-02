@@ -522,6 +522,7 @@ export function Capsule() {
   const [commandMode, setCommandMode] = useState<boolean>(false);
   const [selectionAttached, setSelectionAttached] = useState<boolean>(false);
   const [gestureHint, setGestureHint] = useState<string>('handsFree');
+  const [airGapActive, setAirGapActive] = useState<boolean>(false);
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
   useEffect(() => {
@@ -571,6 +572,7 @@ export function Capsule() {
         setCommandMode(p.commandMode === true);
         setSelectionAttached(p.selectionAttached === true);
         setGestureHint(p.gestureHint ?? 'handsFree');
+        setAirGapActive(p.airGapActive === true);
         if (p.state !== 'recording' || previousState !== 'recording') setLiveTranscript('');
       });
       if (cancelled) handle();
@@ -739,23 +741,25 @@ export function Capsule() {
     && liveTranscript.trim().length > 0;
 
   // Single concise inline mode label — zero stacked floating top pill, zero AI-slop emojis
-  const inlineModeLabel = translation
-    ? t('capsule.translating')
-    : commandMode
-      ? selectionAttached
-        ? t('v2.capsule.trackCommandSelection')
-        : t('v2.capsule.trackCommand')
-      : bgPolishingCount > 0
-        ? t('flowTurbo.capsuleBgPolishing', { count: bgPolishingCount })
-        : clipboardImageAttached
-          ? t('flowTurbo.capsuleImageProtected')
-          : clipboardAttached
-            ? t('flowTurbo.capsuleClipboardAttached')
-            : selectionAttached
-              ? t('v2.capsule.trackSelectionHint')
-              : gestureHint === 'holdToSend'
-                ? t('v2.capsule.trackHold')
-                : t('v2.capsule.trackExpress');
+  const inlineModeLabel = airGapActive
+    ? `🔒 ${t('v2.capsule.airGapActive')}`
+    : translation
+      ? t('capsule.translating')
+      : commandMode
+        ? selectionAttached
+          ? t('v2.capsule.trackCommandSelection')
+          : t('v2.capsule.trackCommand')
+        : bgPolishingCount > 0
+          ? t('flowTurbo.capsuleBgPolishing', { count: bgPolishingCount })
+          : clipboardImageAttached
+            ? t('flowTurbo.capsuleImageProtected')
+            : clipboardAttached
+              ? t('flowTurbo.capsuleClipboardAttached')
+              : selectionAttached
+                ? t('v2.capsule.trackSelectionHint')
+                : gestureHint === 'holdToSend'
+                  ? t('v2.capsule.trackHold')
+                  : t('v2.capsule.trackExpress');
 
   const bottomAnchor = os === 'win' ? hostMetrics.bottomInset : hostMetrics.bottomInset;
   const captionBottomOffset = bottomAnchor + metrics.height + 12;

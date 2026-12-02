@@ -14,24 +14,40 @@ pub struct PhoneticLexiconHit {
 /// Built-in high-frequency ASR phonetic confusions for technical terms & AI product names
 /// when the user has registered the canonical target term in their personal dictionary.
 const BUILTIN_TECH_HOMOPHONES: &[(&str, &[&str])] = &[
-    ("claude", &["cloud", "kloud", "克劳德", "可劳德"]),
+    ("claude", &["cloud", "kloud", "克劳德", "可劳德", "科劳德"]),
+    ("codex", &["code x", "考德克斯", "寇德克斯"]),
     ("cursor", &["科瑟", "卡瑟"]),
     ("supabase", &["supabaze", "superbase", "苏帕贝斯"]),
     ("postgres", &["postgress", "postgre"]),
     ("kubernetes", &["kubernets", "库伯内特斯"]),
-    ("tauri", &["torry", "tory", "塔瑞"]),
+    ("tauri", &["torry", "tory", "塔瑞", "桃瑞"]),
     ("qwen", &["千问", "通义千问"]),
-    ("stype", &["s-type", "styletype"]),
-    ("antigravity", &["anti-gravity", "anti gravity"]),
+    ("stype", &["s-type", "styletype", "斯泰普"]),
+    ("antigravity", &["anti-gravity", "anti gravity", "反重力"]),
     ("typescript", &["type script"]),
     ("fastapi", &["fast api"]),
+    ("deepseek", &["deep seek", "深度求索"]),
+    ("sqlite", &["sql lite", "sequel lite"]),
+    ("tailwind", &["tail wind"]),
+    ("volcengine", &["火山引擎"]),
 ];
 
-/// Applies Aho-Corasick multi-alias matching plus safe English phonetic skeleton matching
-/// for registered canonical phrases (`>= 5` ASCII chars or registered built-in tech homophones).
+/// Applies Aho-Corasick multi-alias matching plus English phonetic skeleton and 20,892-Hanzi
+/// Pinyin homophone matching (with Southern/Northern Mandarin fuzzy Pinyin enabled by default).
 pub fn apply_phonetic_lexicon_pass(
     input: &str,
     canonical_phrases: &[String],
+) -> (String, Vec<PhoneticLexiconHit>) {
+    apply_phonetic_lexicon_pass_with_fuzzy(input, canonical_phrases, true)
+}
+
+/// Applies Aho-Corasick multi-alias matching, English consonant-skeleton matching, and full
+/// 20,892-Hanzi Pinyin homophone matching with configurable `fuzzy_mandarin` (`zh/z`, `ch/c`,
+/// `sh/s`, `in/ing`, `en/eng`, `an/ang`).
+pub fn apply_phonetic_lexicon_pass_with_fuzzy(
+    input: &str,
+    canonical_phrases: &[String],
+    fuzzy_mandarin: bool,
 ) -> (String, Vec<PhoneticLexiconHit>) {
     if input.trim().is_empty() || canonical_phrases.is_empty() {
         return (input.to_string(), Vec::new());
@@ -109,19 +125,23 @@ pub fn apply_phonetic_lexicon_pass(
         current = replace_ascii_skeleton_tokens(&current, &ascii_targets, &mut hits);
     }
 
-    // Pass 3: Multi-character Chinese homophone group matching (2..=4 CJK chars)
-    let cjk_targets: Vec<(&str, String)> = canonical_phrases
+    // Pass 3: Multi-character Chinese homophone matching across 20,892 Hanzi (2..=6 CJK chars)
+    let cjk_targets: Vec<(&str, String, String)> = canonical_phrases
         .iter()
         .map(|s| s.trim())
         .filter(|s| {
             let count = s.chars().count();
-            (2..=4).contains(&count) && s.chars().all(is_cjk_char)
+            (2..=6).contains(&count) && s.chars().all(is_cjk_char)
         })
-        .filter_map(|s| cjk_phrase_pinyin_key(s).map(|key| (s, key)))
+        .filter_map(|s| {
+            let exact = cjk_phrase_pinyin_key(s, false)?;
+            let fuzzy = cjk_phrase_pinyin_key(s, true)?;
+            Some((s, exact, fuzzy))
+        })
         .collect();
 
     if !cjk_targets.is_empty() {
-        current = replace_cjk_homophone_runs(&current, &cjk_targets, &mut hits);
+        current = replace_cjk_homophone_runs(&current, &cjk_targets, fuzzy_mandarin, &mut hits);
     }
 
     (current, hits)
@@ -234,55 +254,50 @@ fn bounded_edit_distance_le_2(a: &str, b: &str) -> bool {
 }
 
 fn is_cjk_char(ch: char) -> bool {
-    ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+    ('\u{4E00}'..='\u{9FA5}').contains(&ch)
 }
 
 fn cjk_char_pinyin(ch: char) -> Option<&'static str> {
-    Some(match ch {
-        '张' | '章' | '彰' | '璋' => "zhang",
-        '王' | '亡' => "wang",
-        '黄' | '皇' | '凰' => "huang",
-        '李' | '理' | '里' | '礼' => "li",
-        '林' | '琳' | '霖' | '临' => "lin",
-        '陈' | '晨' | '尘' | '臣' => "chen",
-        '程' | '成' | '诚' | '城' => "cheng",
-        '刘' | '留' | '流' | '柳' => "liu",
-        '杨' | '洋' | '阳' | '扬' => "yang",
-        '赵' | '照' | '兆' => "zhao",
-        '周' | '洲' | '舟' => "zhou",
-        '吴' | '无' | '吾' | '梧' => "wu",
-        '徐' => "xu",
-        '许' | '栩' | '旭' => "xu",
-        '小' | '晓' | '筱' => "xiao",
-        '雨' | '宇' | '语' | '羽' | '禹' => "yu",
-        '惟' | '维' | '伟' | '苇' | '玮' => "wei",
-        '清' | '青' | '轻' | '倾' => "qing",
-        '晴' | '情' => "qing",
-        '峰' | '锋' | '风' | '枫' | '丰' | '冯' => "feng",
-        '铭' | '明' | '鸣' | '茗' => "ming",
-        '浩' | '昊' | '皓' | '号' => "hao",
-        '欣' | '馨' | '新' | '心' | '鑫' => "xin",
-        '怡' | '仪' | '宜' | '疑' | '移' => "yi",
-        '博' | '勃' | '柏' => "bo",
-        '思' | '斯' | '司' | '丝' => "si",
-        '源' | '元' | '园' | '员' | '圆' | '袁' => "yuan",
-        '智' | '志' | '致' | '制' | '质' => "zhi",
-        '慧' | '会' | '汇' | '绘' => "hui",
-        _ => return None,
-    })
+    crate::hanzi_pinyin_table::lookup_hanzi_pinyin(ch)
 }
 
-fn cjk_phrase_pinyin_key(phrase: &str) -> Option<String> {
+fn normalize_fuzzy_syllable(syl: &str) -> String {
+    let mut s = if let Some(rest) = syl.strip_prefix("zh") {
+        format!("z{rest}")
+    } else if let Some(rest) = syl.strip_prefix("ch") {
+        format!("c{rest}")
+    } else if let Some(rest) = syl.strip_prefix("sh") {
+        format!("s{rest}")
+    } else {
+        syl.to_string()
+    };
+    if let Some(stem) = s.strip_suffix("ing") {
+        s = format!("{stem}in");
+    } else if let Some(stem) = s.strip_suffix("eng") {
+        s = format!("{stem}en");
+    } else if let Some(stem) = s.strip_suffix("ang") {
+        s = format!("{stem}an");
+    }
+    s
+}
+
+fn cjk_phrase_pinyin_key(phrase: &str, fuzzy: bool) -> Option<String> {
     let mut parts = Vec::new();
     for ch in phrase.chars() {
-        parts.push(cjk_char_pinyin(ch)?);
+        let base = cjk_char_pinyin(ch)?;
+        if fuzzy {
+            parts.push(normalize_fuzzy_syllable(base));
+        } else {
+            parts.push(base.to_string());
+        }
     }
     Some(parts.join("-"))
 }
 
 fn replace_cjk_homophone_runs(
     text: &str,
-    targets: &[(&str, String)],
+    targets: &[(&str, String, String)],
+    fuzzy_mandarin: bool,
     hits: &mut Vec<PhoneticLexiconHit>,
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -291,7 +306,7 @@ fn replace_cjk_homophone_runs(
 
     while i < chars.len() {
         let mut matched = false;
-        for win_len in (2..=4).rev() {
+        for win_len in (2..=6).rev() {
             if i + win_len > chars.len() {
                 continue;
             }
@@ -300,13 +315,14 @@ fn replace_cjk_homophone_runs(
                 continue;
             }
             let candidate_str: String = slice.iter().collect();
-            let Some(key) = cjk_phrase_pinyin_key(&candidate_str) else {
+            let Some(exact_key) = cjk_phrase_pinyin_key(&candidate_str, false) else {
                 continue;
             };
-            if let Some((canonical, _)) = targets
-                .iter()
-                .find(|(canon, target_key)| canon.chars().count() == win_len && *canon != candidate_str && *target_key == key)
-            {
+            if let Some((canonical, _, _)) = targets.iter().find(|(canon, target_exact, _)| {
+                canon.chars().count() == win_len
+                    && *canon != candidate_str
+                    && *target_exact == exact_key
+            }) {
                 hits.push(PhoneticLexiconHit {
                     from: candidate_str,
                     to: (*canonical).to_string(),
@@ -316,6 +332,26 @@ fn replace_cjk_homophone_runs(
                 i += win_len;
                 matched = true;
                 break;
+            }
+            if fuzzy_mandarin {
+                let Some(fuzzy_key) = cjk_phrase_pinyin_key(&candidate_str, true) else {
+                    continue;
+                };
+                if let Some((canonical, _, _)) = targets.iter().find(|(canon, _, target_fuzzy)| {
+                    canon.chars().count() == win_len
+                        && *canon != candidate_str
+                        && *target_fuzzy == fuzzy_key
+                }) {
+                    hits.push(PhoneticLexiconHit {
+                        from: candidate_str,
+                        to: (*canonical).to_string(),
+                        match_kind: "fuzzyPinyinHomophone".to_string(),
+                    });
+                    out.push_str(canonical);
+                    i += win_len;
+                    matched = true;
+                    break;
+                }
             }
         }
         if !matched {
@@ -340,6 +376,20 @@ mod tests {
         let raw = "把章晓宇写的那个 cloud 脚本连上 supabaze 数据库";
         let (resolved, hits) = apply_phonetic_lexicon_pass(raw, &dict);
         assert_eq!(resolved, "把张小雨写的那个 Claude 脚本连上 Supabase 数据库");
+        assert_eq!(hits.len(), 3);
+    }
+
+    #[test]
+    fn matches_full_gb2312_hanzi_and_fuzzy_mandarin_phrases() {
+        let dict = vec![
+            "火山方舟".to_string(),
+            "陈晓东".to_string(),
+            "微内核".to_string(),
+        ];
+        // "货山方州" (exact pinyin) + "岑小冬" (fuzzy ch/c + ing/in/ong) + "威内合" (exact pinyin)
+        let raw = "我们用货山方州测试岑小冬写的威内合模块";
+        let (resolved, hits) = apply_phonetic_lexicon_pass_with_fuzzy(raw, &dict, true);
+        assert_eq!(resolved, "我们用火山方舟测试陈晓东写的微内核模块");
         assert_eq!(hits.len(), 3);
     }
 }

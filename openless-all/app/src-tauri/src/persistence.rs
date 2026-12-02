@@ -2933,6 +2933,75 @@ pub fn get_v2_storage_health() -> Option<stype_storage::StorageHealthStats> {
     global_stype_db().and_then(|db| db.health_stats().ok())
 }
 
+pub fn force_sync_v2_storage(
+    history: &HistoryStore,
+    vocab: &DictionaryStore,
+) -> Option<stype_storage::StorageHealthStats> {
+    let db = global_stype_db()?;
+    if let Ok(sessions) = history.list() {
+        if let Ok(values) = sessions
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        {
+            let _ = db.sync_history_values(&values);
+        }
+    }
+    if let Ok(entries) = vocab.list() {
+        if let Ok(values) = entries
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        {
+            let _ = db.sync_lexicon_values(&values);
+        }
+    }
+    db.health_stats().ok()
+}
+
+pub fn get_audio_vault_summary() -> crate::types::AudioVaultSummary {
+    let mut recording_count = 0usize;
+    let mut total_bytes = 0u64;
+    if let Ok(root) = recordings_root() {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("wav") {
+                    if let Ok(meta) = entry.metadata() {
+                        recording_count += 1;
+                        total_bytes = total_bytes.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+    }
+    crate::types::AudioVaultSummary {
+        recording_count,
+        total_bytes,
+        retention_hours: DEFAULT_AUDIO_VAULT_MAX_HOURS,
+    }
+}
+
+pub fn clear_audio_vault_recordings() -> Result<usize> {
+    let mut removed = 0usize;
+    if let Ok(root) = recordings_root() {
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("wav")
+                    && fs::remove_file(&path).is_ok()
+                {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    if let Some(db) = global_stype_db() {
+        let _ = db.drain_stale_audio_recordings(i64::MAX, 0);
+    }
+    Ok(removed)
+}
+
 /// 统计 `needle` 在 `haystack` 中的非重叠出现次数。两侧调用前都应已转小写。
 fn count_occurrences(haystack: &str, needle: &str) -> u64 {
     if needle.is_empty() || haystack.len() < needle.len() {

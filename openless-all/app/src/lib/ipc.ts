@@ -2791,4 +2791,85 @@ export function resolveHotkeyConflict(
   );
 }
 
+import type {
+  AudioVaultSummary,
+  McpServerSelfTestResult,
+  PhoneticLexiconTestResult,
+  RunningHostApp,
+  WorkspaceRadarInspection,
+} from './types';
+
+export function syncV2StorageNow(): Promise<StorageHealthStats | null> {
+  return invokeOrMock('sync_v2_storage_now', undefined, () => ({
+    dbPath: '~/Library/Application Support/OpenLess/stype_v2.db',
+    schemaVersion: 1,
+    historyCount: mockHistory.length,
+    lexiconCount: mockVocab.length,
+    traceCount: mockHistory.length,
+    audioVaultCount: 2,
+  }));
+}
+
+export function getAudioVaultSummary(): Promise<AudioVaultSummary> {
+  return invokeOrMock('get_audio_vault_summary', undefined, () => ({
+    recordingCount: 2,
+    totalBytes: 384_000,
+    retentionHours: 24,
+  }));
+}
+
+export function clearAudioVault(): Promise<number> {
+  return invokeOrMock('clear_audio_vault', undefined, () => 2);
+}
+
+export function inspectWorkspaceSymbolRadar(): Promise<WorkspaceRadarInspection> {
+  return invokeOrMock('inspect_workspace_symbol_radar', undefined, () => ({
+    enabled: Boolean(mockSettings.workspaceSymbolRadarEnabled ?? true),
+    detectedApp: 'Antigravity',
+    activeRoot: '~/Desktop/myappcode/Stype-1.3.22',
+    activeFile: 'OmniCommandHub.tsx',
+    symbols: ['FinalizeOrderGuard', 'OmniCommandHub', 'TruthLockAuditResult', 'CapsulePayload'],
+    configuredRoots: mockSettings.workspaceSymbolRoots ?? [],
+  }));
+}
+
+export function testPhoneticLexicon(sampleText: string): Promise<PhoneticLexiconTestResult> {
+  return invokeOrMock('test_phonetic_lexicon', { sampleText }, () => ({
+    inputText: sampleText,
+    outputText: sampleText.replace(/cloud/gi, 'Claude').replace(/supabaze/gi, 'Supabase'),
+    hits: sampleText.toLowerCase().includes('cloud')
+      ? [{ from: 'cloud', to: 'Claude', matchKind: 'builtinHomophone' }]
+      : [],
+    dictionaryCount: mockVocab.length,
+  }));
+}
+
+export function probeMcpServerStatus(): Promise<McpServerSelfTestResult> {
+  return invokeOrMock('probe_mcp_server_status', undefined, () => ({
+    ok: true,
+    protocolVersion: '2024-11-05',
+    executablePath: '/Applications/Stype.app/Contents/MacOS/openless',
+    toolNames: [
+      'stype_status',
+      'stype_get_recent_dictations',
+      'stype_search_dictations',
+      'stype_get_personal_lexicon',
+      'stype_speak_prompt',
+      'stype_voice_ask_developer',
+    ],
+    historyCount: mockHistory.length,
+    lexiconCount: mockVocab.length,
+    latencyMs: 2,
+  }));
+}
+
+export function listRunningHostApps(): Promise<RunningHostApp[]> {
+  return invokeOrMock('list_running_host_apps', undefined, () => [
+    { name: '微信', bundleId: 'com.tencent.xinwechat', matcher: 'com.tencent.xinwechat', isPreset: false },
+    { name: '1Password', bundleId: 'com.1password', matcher: 'com.1password', isPreset: true },
+    { name: 'Cursor', bundleId: 'com.todesktop.230313mzl4w4u92', matcher: 'com.todesktop.230313mzl4w4u92', isPreset: true },
+    { name: 'Claude', bundleId: 'com.anthropic.claudefordesktop', matcher: 'com.anthropic.claudefordesktop', isPreset: false },
+  ]);
+}
+
 export { isTauri };

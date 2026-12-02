@@ -164,6 +164,7 @@ struct Inner {
     live_keystroke_streaming_active: AtomicBool,
     active_live_clipboard_attached: AtomicBool,
     active_live_clipboard_image_attached: AtomicBool,
+    active_air_gap_enforced: AtomicBool,
     selection_probe_in_flight: AtomicBool,
     live_clipboard: Mutex<crate::live_clipboard::LiveClipboardTracker>,
     post_insert_learning: Mutex<crate::post_insert_learner::PostInsertLearningStore>,
@@ -381,6 +382,7 @@ impl Coordinator {
                     live_keystroke_streaming_active: AtomicBool::new(false),
                     active_live_clipboard_attached: AtomicBool::new(false),
                     active_live_clipboard_image_attached: AtomicBool::new(false),
+                    active_air_gap_enforced: AtomicBool::new(false),
                     selection_probe_in_flight: AtomicBool::new(false),
                     live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
                     post_insert_learning: Mutex::new(
@@ -479,6 +481,7 @@ impl Coordinator {
                 live_keystroke_streaming_active: AtomicBool::new(false),
                 active_live_clipboard_attached: AtomicBool::new(false),
                 active_live_clipboard_image_attached: AtomicBool::new(false),
+                active_air_gap_enforced: AtomicBool::new(false),
                 selection_probe_in_flight: AtomicBool::new(false),
                 live_clipboard: Mutex::new(crate::live_clipboard::LiveClipboardTracker::new()),
                 post_insert_learning: Mutex::new(
@@ -1717,6 +1720,75 @@ impl Coordinator {
 
     pub fn cli_toggle_ai_command(&self) {
         handle_action_hotkey_pressed(&self.inner, ActionHotkeyKind::AiCommand);
+    }
+
+    pub fn inspect_workspace_symbol_radar(&self) -> stype_lexicon::WorkspaceRadarInspection {
+        let prefs = self.inner.prefs.get();
+        let (detected_app, active_root, active_file, symbols) =
+            collect_active_workspace_symbols_for_inner(&self.inner, None, None);
+        stype_lexicon::WorkspaceRadarInspection {
+            enabled: prefs.workspace_symbol_radar_enabled,
+            detected_app,
+            active_root: active_root.map(|p| p.to_string_lossy().to_string()),
+            active_file: active_file.map(|p| p.to_string_lossy().to_string()),
+            symbols,
+            configured_roots: prefs.workspace_symbol_roots,
+        }
+    }
+
+    pub fn test_phonetic_lexicon(
+        &self,
+        sample_text: String,
+    ) -> crate::types::PhoneticLexiconTestResult {
+        let prefs = self.inner.prefs.get();
+        let vocab_entries = self.inner.vocab.list().unwrap_or_default();
+        let mut hits = Vec::new();
+        let (after_exact, exact_matches) = apply_personal_term_corrections_to_text(
+            &sample_text,
+            &vocab_entries,
+            None,
+            None,
+        );
+        for m in exact_matches {
+            hits.push(crate::types::PhoneticLexiconHitWire {
+                from: m.from,
+                to: m.to,
+                match_kind: "personalTerm".to_string(),
+            });
+        }
+        let mut canonical: Vec<String> = vocab_entries
+            .iter()
+            .filter(|e| e.enabled && !e.phrase.trim().is_empty())
+            .map(|e| e.phrase.clone())
+            .collect();
+        let dict_count = canonical.len();
+        if prefs.workspace_symbol_radar_enabled {
+            let (_, _, _, ws_syms) =
+                collect_active_workspace_symbols_for_inner(&self.inner, None, None);
+            for sym in ws_syms {
+                if !canonical.iter().any(|c| c.eq_ignore_ascii_case(&sym)) {
+                    canonical.push(sym);
+                }
+            }
+        }
+        let (final_out, phonetic_hits) = stype_lexicon::apply_phonetic_lexicon_pass_with_fuzzy(
+            &after_exact,
+            &canonical,
+            prefs.phonetic_fuzzy_enabled,
+        );
+        for ph in phonetic_hits {
+            hits.push(crate::types::PhoneticLexiconHitWire {
+                from: ph.from,
+                to: ph.to,
+                match_kind: ph.match_kind,
+            });
+        }
+        crate::types::PhoneticLexiconTestResult {
+            input_text: sample_text,
+            output_text: final_out,
+            hits,
+            dictionary_count: dict_count,
+        }
     }
 
     pub async fn execute_inline_voice_command(
@@ -3726,6 +3798,297 @@ fn capture_frontmost_app() -> Option<String> {
     None
 }
 
+fn collect_active_workspace_symbols_for_inner(
+    inner: &Arc<Inner>,
+    front_app_name: Option<&str>,
+    front_app_bundle_id: Option<&str>,
+) -> (
+    Option<String>,
+    Option<std::path::PathBuf>,
+    Option<std::path::PathBuf>,
+    Vec<String>,
+) {
+    let prefs = inner.prefs.get();
+    let home_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+
+    let (ide_app, active_file, win_title) =
+        probe_coding_ide_window_hints(front_app_name, front_app_bundle_id);
+
+    let (root, symbols) = inner.symbol_radar.collect_for_ide_context(
+        &prefs.workspace_symbol_roots,
+        active_file.as_deref(),
+        win_title.as_deref(),
+        home_dir.as_deref(),
+    );
+    (ide_app, root, active_file, symbols)
+}
+
+#[cfg(target_os = "macos")]
+fn probe_coding_ide_window_hints(
+    front_app_name: Option<&str>,
+    front_app_bundle_id: Option<&str>,
+) -> (Option<String>, Option<std::path::PathBuf>, Option<String>) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    unsafe {
+        let Some(cls) = AnyClass::get("NSWorkspace") else {
+            return (None, None, None);
+        };
+        let workspace: *mut AnyObject = msg_send![cls, sharedWorkspace];
+        if workspace.is_null() {
+            return (None, None, None);
+        }
+
+        // 1. Check frontmostApplication first if it is a coding IDE
+        let front_obj: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        if !front_obj.is_null() {
+            let name = nsstring_to_string(msg_send![front_obj, localizedName]);
+            let bundle = nsstring_to_string(msg_send![front_obj, bundleIdentifier]);
+            let eff_name = front_app_name.map(str::to_string).or(name);
+            let eff_bundle = front_app_bundle_id.map(str::to_string).or(bundle);
+            if stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
+                eff_name.as_deref(),
+                eff_bundle.as_deref(),
+            ) {
+                let pid: i32 = msg_send![front_obj, processIdentifier];
+                let (doc, title) = macos_ide_ax::read_app_focused_window_doc_and_title(pid);
+                return (eff_name, doc, title);
+            }
+        }
+
+        // 2. If Stype itself (or a non-IDE app) is frontmost during inspection, check running coding IDEs
+        let apps_arr: *mut AnyObject = msg_send![workspace, runningApplications];
+        if !apps_arr.is_null() {
+            let count: usize = msg_send![apps_arr, count];
+            for idx in 0..count.min(120) {
+                let app_obj: *mut AnyObject = msg_send![apps_arr, objectAtIndex: idx];
+                if app_obj.is_null() {
+                    continue;
+                }
+                let policy: isize = msg_send![app_obj, activationPolicy];
+                if policy != 0 {
+                    continue; // Regular foreground/dock GUI apps only
+                }
+                let name = nsstring_to_string(msg_send![app_obj, localizedName]);
+                let bundle = nsstring_to_string(msg_send![app_obj, bundleIdentifier]);
+                if bundle.as_deref() == Some("com.openless.app") {
+                    continue;
+                }
+                if stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
+                    name.as_deref(),
+                    bundle.as_deref(),
+                ) {
+                    let pid: i32 = msg_send![app_obj, processIdentifier];
+                    let (doc, title) = macos_ide_ax::read_app_focused_window_doc_and_title(pid);
+                    if doc.is_some() || title.is_some() {
+                        return (name, doc, title);
+                    }
+                }
+            }
+        }
+        (None, None, None)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_coding_ide_window_hints(
+    front_app_name: Option<&str>,
+    front_app_bundle_id: Option<&str>,
+) -> (Option<String>, Option<std::path::PathBuf>, Option<String>) {
+    if stype_lexicon::WorkspaceSymbolRadar::is_coding_app(front_app_name, front_app_bundle_id) {
+        (
+            front_app_name.map(str::to_string),
+            None,
+            front_app_name.map(str::to_string),
+        )
+    } else {
+        (None, None, None)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn list_macos_running_gui_apps() -> Vec<(String, String)> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    let mut out = Vec::new();
+    unsafe {
+        let Some(cls) = AnyClass::get("NSWorkspace") else {
+            return out;
+        };
+        let workspace: *mut AnyObject = msg_send![cls, sharedWorkspace];
+        if workspace.is_null() {
+            return out;
+        }
+        let apps_arr: *mut AnyObject = msg_send![workspace, runningApplications];
+        if apps_arr.is_null() {
+            return out;
+        }
+        let count: usize = msg_send![apps_arr, count];
+        for idx in 0..count.min(160) {
+            let app_obj: *mut AnyObject = msg_send![apps_arr, objectAtIndex: idx];
+            if app_obj.is_null() {
+                continue;
+            }
+            let policy: isize = msg_send![app_obj, activationPolicy];
+            if policy != 0 {
+                continue;
+            }
+            let Some(name) = nsstring_to_string(msg_send![app_obj, localizedName]) else {
+                continue;
+            };
+            let bundle = nsstring_to_string(msg_send![app_obj, bundleIdentifier]).unwrap_or_default();
+            if bundle == "com.openless.app" || bundle == "com.apple.finder" {
+                continue;
+            }
+            if !out.iter().any(|(n, b): &(String, String)| {
+                (!bundle.is_empty() && b == &bundle) || n == &name
+            }) {
+                out.push((name, bundle));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+mod macos_ide_ax {
+    use std::ffi::{c_void, CStr};
+    use std::os::raw::c_char;
+    use std::path::PathBuf;
+
+    #[repr(C)]
+    struct OpaqueAxRef(c_void);
+    type AxUiElementRef = *mut OpaqueAxRef;
+    type CFStringRef = *const c_void;
+    type CFTypeRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+
+    const AX_ERROR_SUCCESS: i32 = 0;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXUIElementCreateApplication(pid: i32) -> AxUiElementRef;
+        fn AXUIElementCopyAttributeValue(
+            element: AxUiElementRef,
+            attribute: CFStringRef,
+            value: *mut CFTypeRef,
+        ) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: CFTypeRef);
+        fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringCreateWithCString(
+            allocator: CFAllocatorRef,
+            cstr: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFStringGetLength(s: CFStringRef) -> isize;
+        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCString(
+            s: CFStringRef,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+    }
+
+    struct CfGuard(CFTypeRef);
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    unsafe fn cf_str(bytes: &[u8]) -> Option<CfGuard> {
+        let ptr = CFStringCreateWithCString(
+            std::ptr::null(),
+            bytes.as_ptr() as *const c_char,
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        if ptr.is_null() {
+            None
+        } else {
+            Some(CfGuard(ptr))
+        }
+    }
+
+    unsafe fn read_str_attr(el: AxUiElementRef, attr_bytes: &[u8]) -> Option<String> {
+        let attr = cf_str(attr_bytes)?;
+        let mut val: CFTypeRef = std::ptr::null();
+        if AXUIElementCopyAttributeValue(el, attr.0, &mut val) != AX_ERROR_SUCCESS || val.is_null()
+        {
+            return None;
+        }
+        let _guard = CfGuard(val);
+        if CFGetTypeID(val) != CFStringGetTypeID() {
+            return None;
+        }
+        let len = CFStringGetLength(val);
+        if !(1..=4096).contains(&len) {
+            return None;
+        }
+        let cap = CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) + 1;
+        let mut buf = vec![0u8; cap as usize];
+        if !CFStringGetCString(
+            val,
+            buf.as_mut_ptr() as *mut c_char,
+            cap,
+            K_CF_STRING_ENCODING_UTF8,
+        ) {
+            return None;
+        }
+        CStr::from_ptr(buf.as_ptr() as *const c_char)
+            .to_str()
+            .ok()
+            .map(str::to_string)
+    }
+
+    pub fn read_app_focused_window_doc_and_title(pid: i32) -> (Option<PathBuf>, Option<String>) {
+        if pid <= 0 {
+            return (None, None);
+        }
+        unsafe {
+            let app_el = AXUIElementCreateApplication(pid);
+            if app_el.is_null() {
+                return (None, None);
+            }
+            let _app_guard = CfGuard(app_el as CFTypeRef);
+            let Some(win_attr) = cf_str(b"AXFocusedWindow\0") else {
+                return (None, None);
+            };
+            let mut win_ref: CFTypeRef = std::ptr::null();
+            if AXUIElementCopyAttributeValue(app_el, win_attr.0, &mut win_ref) != AX_ERROR_SUCCESS
+                || win_ref.is_null()
+            {
+                return (None, None);
+            }
+            let _win_guard = CfGuard(win_ref);
+            let win_el = win_ref as AxUiElementRef;
+            let doc_str = read_str_attr(win_el, b"AXDocument\0");
+            let title_str = read_str_attr(win_el, b"AXTitle\0");
+            let doc_path = doc_str.and_then(|raw| {
+                if raw.starts_with("file://") {
+                    url::Url::parse(&raw).ok().and_then(|u| u.to_file_path().ok())
+                } else {
+                    let p = PathBuf::from(&raw);
+                    p.exists().then_some(p)
+                }
+            });
+            (doc_path, title_str)
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn restore_focus_target_if_possible(target: Option<usize>) -> bool {
     use std::ffi::c_void;
@@ -4080,6 +4443,7 @@ fn emit_capsule(
         command_mode,
         selection_attached,
         gesture_hint,
+        air_gap_active: inner.active_air_gap_enforced.load(Ordering::SeqCst),
     };
 
     // visible / translation 是「这一帧 capsule:state event 的 payload」内容 ——

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import {
   computeTruthLockDiff,
   getSessionTrace,
   hasAudioRecording,
+  readAudioRecording,
   retranscribeHistoryEntry,
 } from '../../lib/ipc';
 import type {
@@ -42,7 +43,26 @@ export function XRayTruthLockPanel({
   const [showDiff, setShowDiff] = useState(!compact);
   const [showTrace, setShowTrace] = useState(false);
   const [retranscribing, setRetranscribing] = useState(false);
+  const [playingAudio, setPlayingAudio] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+
+  const stopAudioPlayback = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setPlayingAudio(false);
+  };
+
+  useEffect(() => {
+    return () => stopAudioPlayback();
+  }, [sessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,6 +110,34 @@ export function XRayTruthLockPanel({
 
   const stageTitle = (stage: PipelineStageKind): string =>
     t(`v2.xray.stage_${stage}`);
+
+  const handleTogglePlayAudio = async () => {
+    if (!sessionId) return;
+    if (playingAudio) {
+      stopAudioPlayback();
+      return;
+    }
+    try {
+      const rawBytes = await readAudioRecording(sessionId);
+      const src = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+      if (src.byteLength === 0) return;
+      const copy = new Uint8Array(src.byteLength);
+      copy.set(src);
+      stopAudioPlayback();
+      const blob = new Blob([copy], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      const el = new Audio(url);
+      audioUrlRef.current = url;
+      audioRef.current = el;
+      setPlayingAudio(true);
+      el.onended = () => stopAudioPlayback();
+      el.onerror = () => stopAudioPlayback();
+      await el.play();
+    } catch (err) {
+      stopAudioPlayback();
+      setToast(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const handleRetranscribe = async () => {
     if (!sessionId || retranscribing) return;
@@ -216,28 +264,51 @@ export function XRayTruthLockPanel({
             </button>
           )}
           {audioReady && (
-            <button
-              type="button"
-              disabled={retranscribing}
-              onClick={() => void handleRetranscribe()}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '3px 9px',
-                borderRadius: 6,
-                border: '0.5px solid var(--ol-blue)',
-                background: 'var(--ol-blue-soft)',
-                color: 'var(--ol-blue)',
-                font: 'inherit',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: retranscribing ? 'default' : 'pointer',
-              }}
-            >
-              <Icon name="refresh" size={11} />
-              {retranscribing ? t('v2.xray.retranscribing') : t('v2.xray.retranscribeBtn')}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void handleTogglePlayAudio()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 9px',
+                  borderRadius: 6,
+                  border: '0.5px solid var(--ol-line-strong)',
+                  background: playingAudio ? 'var(--ol-surface)' : 'transparent',
+                  color: 'var(--ol-ink-2)',
+                  font: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 550,
+                  cursor: 'pointer',
+                }}
+              >
+                <Icon name="volume" size={11} />
+                {playingAudio ? t('v2.xray.stopAudioBtn') : t('v2.xray.playAudioBtn')}
+              </button>
+              <button
+                type="button"
+                disabled={retranscribing}
+                onClick={() => void handleRetranscribe()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 9px',
+                  borderRadius: 6,
+                  border: '0.5px solid var(--ol-blue)',
+                  background: 'var(--ol-blue-soft)',
+                  color: 'var(--ol-blue)',
+                  font: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: retranscribing ? 'default' : 'pointer',
+                }}
+              >
+                <Icon name="refresh" size={11} />
+                {retranscribing ? t('v2.xray.retranscribing') : t('v2.xray.retranscribeBtn')}
+              </button>
+            </>
           )}
         </div>
       </div>

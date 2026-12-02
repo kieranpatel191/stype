@@ -857,7 +857,34 @@ pub(super) fn enabled_dictation_hotwords(inner: &Arc<Inner>) -> Vec<DictionaryHo
 pub(super) fn asr_guidance_phrases(inner: &Arc<Inner>) -> Vec<String> {
     let mut phrases = enabled_phrases(inner);
     append_scene_recognition_asr_guidance(inner, &mut phrases);
+    append_workspace_symbol_asr_guidance(inner, &mut phrases);
     phrases
+}
+
+pub(super) fn append_workspace_symbol_asr_guidance(inner: &Arc<Inner>, phrases: &mut Vec<String>) {
+    let prefs = inner.prefs.get();
+    if !prefs.workspace_symbol_radar_enabled {
+        return;
+    }
+    let front_label = inner.state.lock().front_app.clone();
+    let (front_name, front_bundle) = super::dictation::split_front_app_label(front_label.as_deref());
+    if !stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
+        front_name.as_deref(),
+        front_bundle.as_deref(),
+    ) && prefs.workspace_symbol_roots.is_empty()
+    {
+        return;
+    }
+    let (_, _, _, syms) = super::collect_active_workspace_symbols_for_inner(
+        inner,
+        front_name.as_deref(),
+        front_bundle.as_deref(),
+    );
+    for sym in syms.into_iter().take(24) {
+        if !phrases.iter().any(|p| p.eq_ignore_ascii_case(&sym)) {
+            phrases.push(sym);
+        }
+    }
 }
 
 pub(super) fn append_scene_recognition_asr_guidance(inner: &Arc<Inner>, phrases: &mut Vec<String>) {

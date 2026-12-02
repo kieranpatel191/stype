@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::types::{DictationSession, UserPreferences};
+use crate::types::{DictionaryEntry, DictationSession, McpServerSelfTestResult, UserPreferences};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -164,6 +164,19 @@ fn dispatch_method(
                     }
                 },
                 {
+                    "name": "stype_get_personal_lexicon",
+                    "description": "Read the developer's active personal dictionary terms, pronunciation aliases, and workspace code symbols so AI coding agents use exact domain terminology.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "limit": {
+                                "type": "integer",
+                                "description": "Maximum dictionary entries to return (1..200, default 80)."
+                            }
+                        }
+                    }
+                },
+                {
                     "name": "stype_speak_prompt",
                     "description": "Speak a short status update or question aloud to the developer via local OS TTS.",
                     "inputSchema": {
@@ -175,6 +188,28 @@ fn dispatch_method(
                             }
                         },
                         "required": ["text"]
+                    }
+                },
+                {
+                    "name": "stype_voice_ask_developer",
+                    "description": "Bidirectional voice bridge: speak a concise architectural or confirmation question aloud, optionally pop open Stype's microphone capsule, and wait for the developer's spoken reply.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "description": "Short spoken question for the developer (max 200 chars)."
+                            },
+                            "autoListen": {
+                                "type": "boolean",
+                                "description": "Automatically trigger Stype dictation after speaking (default true)."
+                            },
+                            "timeoutSecs": {
+                                "type": "integer",
+                                "description": "Seconds to wait for a spoken answer (0..60, default 25)."
+                            }
+                        },
+                        "required": ["question"]
                     }
                 }
             ]
@@ -309,6 +344,45 @@ fn call_tool(name: &str, args: &Value, data_dir: &Path) -> Result<Value, (i64, S
                 "items": items,
             }))
         }
+        "stype_get_personal_lexicon" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(80)
+                .clamp(1, 200) as usize;
+            let prefs = read_prefs(data_dir);
+            let vocab_path = data_dir.join("dictionary.json");
+            let entries: Vec<DictionaryEntry> = fs::read_to_string(vocab_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Vec<DictionaryEntry>>(&raw).ok())
+                .unwrap_or_default();
+            let terms: Vec<Value> = entries
+                .into_iter()
+                .filter(|e| e.enabled && !e.phrase.trim().is_empty())
+                .take(limit)
+                .map(|e| {
+                    json!({
+                        "phrase": e.phrase,
+                        "aliases": e.pronunciation_aliases,
+                        "wrongTranscripts": e.wrong_transcripts,
+                    })
+                })
+                .collect();
+            let radar = stype_lexicon::WorkspaceSymbolRadar::new();
+            let home_dir = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let (active_root, workspace_symbols) = radar.collect_for_ide_context(
+                &prefs.workspace_symbol_roots,
+                None,
+                None,
+                home_dir.as_deref(),
+            );
+            Ok(json!({
+                "termCount": terms.len(),
+                "terms": terms,
+                "activeWorkspaceRoot": active_root.map(|p| p.to_string_lossy().to_string()),
+                "workspaceSymbols": workspace_symbols,
+            }))
+        }
         "stype_speak_prompt" => {
             let raw_text = args
                 .get("text")
@@ -319,10 +393,81 @@ fn call_tool(name: &str, args: &Value, data_dir: &Path) -> Result<Value, (i64, S
                 return Err((-32602, "text must not be empty".into()));
             }
             let safe_text: String = raw_text.chars().take(240).collect();
-            let spoken = speak_via_os_tts(&safe_text);
+            let spoken = speak_via_os_tts(&safe_text, false);
             Ok(json!({
                 "spoken": spoken,
                 "chars": safe_text.chars().count(),
+            }))
+        }
+        "stype_voice_ask_developer" => {
+            let question = args
+                .get("question")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if question.is_empty() {
+                return Err((-32602, "question must not be empty".into()));
+            }
+            let auto_listen = args
+                .get("autoListen")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let timeout_secs = args
+                .get("timeoutSecs")
+                .and_then(Value::as_u64)
+                .unwrap_or(25)
+                .min(60);
+
+            let safe_question: String = question.chars().take(200).collect();
+            // Speak blocking so the microphone does not capture Stype's own TTS prompt.
+            let spoken = speak_via_os_tts(&safe_question, timeout_secs > 0);
+            let baseline_latest_id = read_recent_sessions(data_dir)
+                .into_iter()
+                .next()
+                .map(|s| s.id);
+
+            if auto_listen && timeout_secs > 0 {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe)
+                        .arg("--toggle-dictation")
+                        .spawn();
+                }
+            }
+
+            if timeout_secs == 0 {
+                return Ok(json!({
+                    "spoken": spoken,
+                    "answered": false,
+                    "timedOut": true,
+                    "reply": Value::Null,
+                }));
+            }
+
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                if let Some(latest) = read_recent_sessions(data_dir).into_iter().next() {
+                    if baseline_latest_id.as_deref() != Some(latest.id.as_str())
+                        && !latest.final_text.trim().is_empty()
+                    {
+                        return Ok(json!({
+                            "spoken": spoken,
+                            "answered": true,
+                            "timedOut": false,
+                            "reply": redact_secrets(&latest.final_text),
+                            "rawTranscript": redact_secrets(&latest.raw_transcript),
+                            "sessionId": latest.id,
+                        }));
+                    }
+                }
+            }
+
+            Ok(json!({
+                "spoken": spoken,
+                "answered": false,
+                "timedOut": true,
+                "reply": Value::Null,
             }))
         }
         _ => Err((-32602, format!("Unknown tool: {name}"))),
@@ -398,17 +543,99 @@ fn redact_session_summary(session: DictationSession) -> Value {
     })
 }
 
-fn speak_via_os_tts(text: &str) -> bool {
+pub fn run_self_test(data_dir: &Path) -> McpServerSelfTestResult {
+    let started = std::time::Instant::now();
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "/Applications/Stype.app/Contents/MacOS/openless".to_string());
+
+    let init_ok = handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+        data_dir,
+    )
+    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+    let tools_val = handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        data_dir,
+    )
+    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+
+    let status_val = handle_jsonrpc_line(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stype_status","arguments":{}}}"#,
+        data_dir,
+    )
+    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    .and_then(|v| {
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
+    });
+
+    let tool_names: Vec<String> = tools_val
+        .as_ref()
+        .and_then(|v| v["result"]["tools"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let protocol_version = init_ok
+        .as_ref()
+        .and_then(|v| v["result"]["protocolVersion"].as_str())
+        .unwrap_or(MCP_PROTOCOL_VERSION)
+        .to_string();
+
+    let history_count = status_val
+        .as_ref()
+        .and_then(|v| v["sqliteHealth"]["historyCount"].as_u64())
+        .unwrap_or(0);
+    let lexicon_count = status_val
+        .as_ref()
+        .and_then(|v| v["sqliteHealth"]["lexiconCount"].as_u64())
+        .unwrap_or(0);
+
+    McpServerSelfTestResult {
+        ok: init_ok.is_some() && !tool_names.is_empty(),
+        protocol_version,
+        executable_path: exe_path,
+        tool_names,
+        history_count,
+        lexicon_count,
+        latency_ms: started.elapsed().as_millis() as u64,
+    }
+}
+
+fn speak_via_os_tts(text: &str, wait: bool) -> bool {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("/usr/bin/say")
-            .arg(text)
-            .spawn()
-            .is_ok()
+        let mut cmd = std::process::Command::new("/usr/bin/say");
+        cmd.arg(text);
+        if wait {
+            cmd.status().map(|s| s.success()).unwrap_or(false)
+        } else {
+            cmd.spawn().is_ok()
+        }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = text;
+        let escaped = text.replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{escaped}')"
+        );
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]);
+        if wait {
+            cmd.status().map(|s| s.success()).unwrap_or(false)
+        } else {
+            cmd.spawn().is_ok()
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (text, wait);
         false
     }
 }
@@ -473,7 +700,7 @@ mod tests {
         )
         .unwrap();
         let list_val: Value = serde_json::from_str(&list_resp).unwrap();
-        assert_eq!(list_val["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list_val["result"]["tools"].as_array().unwrap().len(), 6);
 
         let call_resp = handle_jsonrpc_line(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stype_get_recent_dictations","arguments":{"limit":3,"appFilter":"cursor"}}}"#,

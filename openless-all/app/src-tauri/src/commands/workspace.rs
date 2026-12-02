@@ -32,6 +32,91 @@ pub fn get_v2_storage_health() -> Option<stype_storage::StorageHealthStats> {
 }
 
 #[tauri::command]
+pub fn sync_v2_storage_now(
+    coord: CoordinatorState<'_>,
+) -> Option<stype_storage::StorageHealthStats> {
+    crate::persistence::force_sync_v2_storage(coord.history(), coord.vocab())
+}
+
+#[tauri::command]
+pub fn get_audio_vault_summary() -> crate::types::AudioVaultSummary {
+    crate::persistence::get_audio_vault_summary()
+}
+
+#[tauri::command]
+pub fn clear_audio_vault() -> Result<usize, String> {
+    crate::persistence::clear_audio_vault_recordings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn inspect_workspace_symbol_radar(
+    coord: CoordinatorState<'_>,
+) -> stype_lexicon::WorkspaceRadarInspection {
+    coord.inspect_workspace_symbol_radar()
+}
+
+#[tauri::command]
+pub fn test_phonetic_lexicon(
+    coord: CoordinatorState<'_>,
+    sample_text: String,
+) -> crate::types::PhoneticLexiconTestResult {
+    coord.test_phonetic_lexicon(sample_text)
+}
+
+#[tauri::command]
+pub fn probe_mcp_server_status() -> Result<crate::types::McpServerSelfTestResult, String> {
+    let dir = crate::persistence::data_dir().map_err(|e| e.to_string())?;
+    Ok(crate::mcp_server::run_self_test(&dir))
+}
+
+#[tauri::command]
+pub fn list_running_host_apps() -> Vec<crate::types::RunningHostApp> {
+    let mut out: Vec<crate::types::RunningHostApp> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        for (name, bundle_id) in crate::coordinator::list_macos_running_gui_apps() {
+            let matcher = if !bundle_id.is_empty() {
+                bundle_id.to_ascii_lowercase()
+            } else {
+                name.to_ascii_lowercase()
+            };
+            out.push(crate::types::RunningHostApp {
+                name,
+                bundle_id,
+                matcher,
+                is_preset: false,
+            });
+        }
+    }
+    const PRESETS: &[(&str, &str)] = &[
+        ("微信", "com.tencent.xinwechat"),
+        ("飞书", "com.electron.lark"),
+        ("Slack", "com.tinyspeck.slackmacgap"),
+        ("1Password", "com.1password"),
+        ("Bitwarden", "com.bitwarden"),
+        ("Cursor", "com.todesktop.230313mzl4w4u92"),
+        ("Claude", "com.anthropic.claudefordesktop"),
+        ("Antigravity", "com.google.antigravity"),
+        ("Telegram", "ru.keepcoder.telegram"),
+        ("备忘录", "com.apple.notes"),
+    ];
+    for &(label, matcher) in PRESETS {
+        if !out
+            .iter()
+            .any(|item| item.matcher == matcher || item.name.eq_ignore_ascii_case(label))
+        {
+            out.push(crate::types::RunningHostApp {
+                name: label.to_string(),
+                bundle_id: matcher.to_string(),
+                matcher: matcher.to_string(),
+                is_preset: true,
+            });
+        }
+    }
+    out
+}
+
+#[tauri::command]
 pub fn delete_history_entry(coord: CoordinatorState<'_>, id: String) -> Result<(), String> {
     coord.history().delete(&id).map_err(|e| e.to_string())
 }

@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getV2StorageHealth } from '../../lib/ipc';
-import type { PrivacyAirGapConfig, StorageHealthStats } from '../../lib/types';
+import {
+  getV2StorageHealth,
+  listRunningHostApps,
+} from '../../lib/ipc';
+import { listLocalAsrModels } from '../../lib/localAsr';
+import type {
+  PrivacyAirGapConfig,
+  RunningHostApp,
+  StorageHealthStats,
+  TruthLockPolicy,
+} from '../../lib/types';
 import { Btn, Card, Pill } from '../../pages/_atoms';
 import { SettingRow, Toggle, inputStyle } from '../../pages/settings/shared';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
@@ -21,15 +30,24 @@ export function PrivacyAirGapSection() {
   const [patternDraft, setPatternDraft] = useState('');
   const [autoEnterDraft, setAutoEnterDraft] = useState<string | null>(null);
   const [health, setHealth] = useState<StorageHealthStats | null>(null);
+  const [hostApps, setHostApps] = useState<RunningHostApp[]>([]);
+  const [localModelReady, setLocalModelReady] = useState<boolean | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    void getV2StorageHealth()
-      .then(stats => {
-        if (!cancelled) setHealth(stats);
-      })
-      .catch(err => console.warn('[v2] storage health query failed', err));
+    void Promise.allSettled([
+      getV2StorageHealth(),
+      listRunningHostApps(),
+      listLocalAsrModels(),
+    ]).then(([healthRes, appsRes, modelsRes]) => {
+      if (cancelled) return;
+      if (healthRes.status === 'fulfilled') setHealth(healthRes.value);
+      if (appsRes.status === 'fulfilled') setHostApps(appsRes.value);
+      if (modelsRes.status === 'fulfilled') {
+        setLocalModelReady(modelsRes.value.some(m => m.isDownloaded));
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -123,10 +141,45 @@ export function PrivacyAirGapSection() {
         label={t('v2.airGap.truthLockLabel')}
         desc={t('v2.airGap.truthLockDesc')}
       >
-        <Toggle
-          on={prefs.semanticTruthLockEnabled ?? true}
-          onToggle={next => void updatePrefs({ ...prefs, semanticTruthLockEnabled: next })}
-        />
+        <div style={{ display: 'inline-flex', padding: 2, borderRadius: 8, background: 'var(--ol-line-soft)', gap: 2 }}>
+          {([
+            ['autoGuard', t('v2.omniHub.policyAutoGuard')],
+            ['warnOnly', t('v2.omniHub.policyWarnOnly')],
+            ['off', t('v2.omniHub.policyOff')],
+          ] as Array<[TruthLockPolicy, string]>).map(([pol, label]) => {
+            const currentPol: TruthLockPolicy = !(prefs.semanticTruthLockEnabled ?? true)
+              ? 'off'
+              : (prefs.truthLockPolicy ?? 'autoGuard');
+            const active = currentPol === pol;
+            return (
+              <button
+                key={pol}
+                type="button"
+                onClick={() =>
+                  void updatePrefs({
+                    ...prefs,
+                    semanticTruthLockEnabled: pol !== 'off',
+                    truthLockPolicy: pol,
+                  })
+                }
+                style={{
+                  padding: '4px 9px',
+                  fontSize: 11,
+                  fontWeight: active ? 600 : 450,
+                  border: 0,
+                  borderRadius: 6,
+                  fontFamily: 'inherit',
+                  background: active ? 'var(--ol-surface)' : 'transparent',
+                  color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                  boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
       </SettingRow>
 
       <SettingRow
@@ -171,6 +224,40 @@ export function PrivacyAirGapSection() {
           style={{ ...inputStyle, width: 220 }}
         />
       </SettingRow>
+      {hostApps.length > 0 && (
+        <div style={{ marginTop: 4, marginBottom: 6, display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>{t('v2.airGap.quickPickAppsLabel')}</span>
+          {hostApps.slice(0, 8).map(app => {
+            const list = prefs.autoSendEnterApps ?? [];
+            const selected = list.some(x => x.toLowerCase() === app.matcher || x.toLowerCase() === app.name.toLowerCase());
+            return (
+              <button
+                key={`ae-${app.matcher}`}
+                type="button"
+                onClick={() => {
+                  const next = selected
+                    ? list.filter(x => x.toLowerCase() !== app.matcher && x.toLowerCase() !== app.name.toLowerCase())
+                    : [...list, app.matcher];
+                  setAutoEnterDraft(null);
+                  void updatePrefs({ ...prefs, autoSendEnterApps: next });
+                }}
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  border: selected ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
+                  background: selected ? 'var(--ol-blue-soft)' : 'var(--ol-surface-2)',
+                  color: selected ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
+                  fontSize: 11,
+                  fontFamily: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                {selected ? `✓ ${app.name}` : `+ ${app.name}`}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div style={{ marginTop: 10, paddingTop: 10, borderTop: '0.5px solid var(--ol-line-soft)' }}>
         <SettingRow
@@ -186,10 +273,17 @@ export function PrivacyAirGapSection() {
         {airGap.enabled && (
           <div style={{ marginTop: 6, padding: '10px 12px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-surface-2)', display: 'grid', gap: 8 }}>
             <SettingRow label={t('v2.airGap.blockCloudAsrLabel')}>
-              <Toggle
-                on={airGap.blockCloudAsr}
-                onToggle={next => updateAirGap({ blockCloudAsr: next })}
-              />
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {localModelReady !== null && (
+                  <span style={{ fontSize: 11, color: localModelReady ? 'var(--ol-ok)' : 'var(--ol-warn)' }}>
+                    {localModelReady ? t('v2.omniHub.localAsrReadyTag') : t('v2.omniHub.localAsrMissingTag')}
+                  </span>
+                )}
+                <Toggle
+                  on={airGap.blockCloudAsr}
+                  onToggle={next => updateAirGap({ blockCloudAsr: next })}
+                />
+              </div>
             </SettingRow>
             <SettingRow label={t('v2.airGap.blockCloudLlmLabel')}>
               <Toggle
@@ -251,6 +345,47 @@ export function PrivacyAirGapSection() {
                 {t('v2.airGap.addBtn')}
               </Btn>
             </div>
+            {hostApps.length > 0 && (
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>{t('v2.airGap.quickPickAppsLabel')}</span>
+                {hostApps.slice(0, 10).map(app => {
+                  const selected = airGap.protectedAppPatterns.some(
+                    p => p.toLowerCase() === app.matcher || app.matcher.includes(p.toLowerCase()),
+                  );
+                  return (
+                    <button
+                      key={`ag-${app.matcher}`}
+                      type="button"
+                      onClick={() => {
+                        if (selected) {
+                          updateAirGap({
+                            protectedAppPatterns: airGap.protectedAppPatterns.filter(
+                              p => p.toLowerCase() !== app.matcher && !app.matcher.includes(p.toLowerCase()),
+                            ),
+                          });
+                        } else {
+                          updateAirGap({
+                            protectedAppPatterns: [...airGap.protectedAppPatterns, app.matcher],
+                          });
+                        }
+                      }}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        border: selected ? '0.5px solid var(--ol-blue)' : '0.5px solid var(--ol-line)',
+                        background: selected ? 'var(--ol-blue-soft)' : 'var(--ol-surface)',
+                        color: selected ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
+                        fontSize: 11,
+                        fontFamily: 'inherit',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {selected ? `🔒 ${app.name}` : `+ ${app.name}`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
