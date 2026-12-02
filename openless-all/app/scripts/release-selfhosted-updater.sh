@@ -326,6 +326,27 @@ wait_for_appops_job() {
   done
 }
 
+find_active_appops_job_for_slug() {
+  node - "$SLUG" <<'NODE'
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const slug = process.argv[2];
+const jobsDir = path.join(os.homedir(), '.local/share/appops/jobs');
+if (!fs.existsSync(jobsDir)) process.exit(0);
+const files = fs.readdirSync(jobsDir).filter(f => f.endsWith('.json')).sort().reverse();
+for (const file of files.slice(0, 10)) {
+  try {
+    const job = JSON.parse(fs.readFileSync(path.join(jobsDir, file), 'utf8'));
+    if ((job.state === 'running' || job.state === 'pending') && job.request?.slug === slug) {
+      console.log(job.id);
+      process.exit(0);
+    }
+  } catch {}
+}
+NODE
+}
+
 cmd_publish() {
   check_gitignore_key_isolation
   check_version_sync 1
@@ -341,13 +362,22 @@ cmd_publish() {
     nas_online=1
   fi
 
-  if [ "$nas_online" = "1" ]; then
+  local existing_job
+  existing_job="$(find_active_appops_job_for_slug)"
+
+  if [ -n "$existing_job" ]; then
+    echo "▶ 检测到正在执行的 AppOps GUI Worker 任务 (${existing_job})，直接挂载等待其完成（避免重复提交）..."
+    wait_for_appops_job "$appops_bin" "$existing_job"
+    if [ "$nas_online" != "1" ]; then
+      sync_local_release_to_vps_and_website "$version"
+    fi
+  elif [ "$nas_online" = "1" ]; then
     echo "▶ 检测到 VPS 与 NAS 均在线，提交 AppOps 全量发布任务 (Stype v${version} -> https://${DOMAIN})..."
     local submit_json job_id rc=0
     submit_json="$("$appops_bin" submit "$SLUG")"
     job_id="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.id || j.jobId || "");' "$submit_json")"
     [ -n "$job_id" ] || { echo "✗ 无法解析 AppOps 任务 ID：$submit_json" >&2; exit 9; }
-    echo "  已入队 GUI Worker 任务：$job_id"
+    echo "  已入队 GUI Worker 任务：${job_id}"
     wait_for_appops_job "$appops_bin" "$job_id" || rc=$?
     if [ "$rc" = "75" ]; then
       local retry_json retry_id
@@ -364,7 +394,7 @@ cmd_publish() {
     submit_json="$("$appops_bin" submit "$SLUG" --local-only)"
     job_id="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.id || j.jobId || "");' "$submit_json")"
     [ -n "$job_id" ] || { echo "✗ 无法解析 AppOps 任务 ID：$submit_json" >&2; exit 9; }
-    echo "  已入队 GUI Worker 本地公证任务：$job_id（正在执行构建、Apple Notary 公证、Ed25519 签名与清单生成...）"
+    echo "  已入队 GUI Worker 本地公证任务：${job_id}（正在执行构建、Apple Notary 公证、Ed25519 签名与清单生成...）"
     wait_for_appops_job "$appops_bin" "$job_id"
     sync_local_release_to_vps_and_website "$version"
   fi
