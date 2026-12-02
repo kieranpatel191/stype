@@ -165,17 +165,17 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
             alignItems: 'stretch',
           }}
         >
-          {/* Left: Tactile Sculpted Hardware Keycap */}
+          {/* Left: Clean Apple Pure Daylight Sculpted Tactile Keycap */}
           <div
             style={{
               borderRadius: 'var(--ol-r-lg)',
-              background: 'linear-gradient(160deg, #151722 0%, #1e2235 100%)',
+              background: 'var(--ol-canvas)',
+              border: '0.5px solid var(--ol-line)',
               padding: '16px 16px 14px',
-              color: '#f8fafc',
+              color: 'var(--ol-ink)',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
-              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12), var(--ol-shadow-md)',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -184,19 +184,16 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  fontSize: 10,
-                  fontFamily: 'var(--ol-font-mono)',
-                  letterSpacing: '0.06em',
-                  color: '#a5b4fc',
+                  fontSize: 10.5,
+                  color: 'var(--ol-ink-3)',
                 }}
               >
                 <span
                   style={{
-                    width: 6,
-                    height: 6,
+                    width: 5,
+                    height: 5,
                     borderRadius: 999,
-                    background: '#34d399',
-                    boxShadow: '0 0 8px rgba(52, 211, 153, 0.8)',
+                    background: 'var(--ol-ok)',
                   }}
                 />
                 {t('v2.omniHub.keycapActiveTag')}
@@ -204,11 +201,12 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
               <span
                 style={{
                   fontSize: 10.5,
-                  fontFamily: 'var(--ol-font-mono)',
+                  fontFamily: 'var(--ol-font-sans)',
                   padding: '2px 7px',
-                  borderRadius: 999,
-                  background: 'rgba(129, 140, 248, 0.18)',
-                  color: '#e0e7ff',
+                  borderRadius: 5,
+                  background: 'var(--ol-surface)',
+                  boxShadow: '0 0 0 0.5px rgba(0,0,0,0.09)',
+                  color: 'var(--ol-ink-2)',
                 }}
               >
                 {aiCmdKeyLabel}
@@ -220,41 +218,45 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
               <div
                 style={{
                   minWidth: 148,
-                  padding: '3px 4px 7px',
-                  borderRadius: 16,
-                  background: 'linear-gradient(180deg, #3b4262 0%, #0f111a 100%)',
-                  boxShadow: '0 12px 24px -8px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255,255,255,0.14) inset',
+                  padding: '2px 3px 5px',
+                  borderRadius: 14,
+                  background: '#E5E5EA',
+                  boxShadow: '0 6px 16px -6px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0,0,0,0.08)',
                 }}
               >
                 <div
                   style={{
                     padding: '14px 20px',
-                    borderRadius: 12,
-                    background: 'linear-gradient(180deg, #272c44 0%, #1b1f32 100%)',
-                    border: '0.5px solid rgba(165, 180, 252, 0.28)',
+                    borderRadius: 11,
+                    background: '#FFFFFF',
+                    boxShadow: '0 0.5px 1px rgba(0,0,0,0.06), 0 0 0 0.5px rgba(0,0,0,0.07)',
                     textAlign: 'center',
                   }}
                 >
                   <div
                     style={{
-                      fontFamily: 'var(--ol-font-mono)',
-                      fontSize: 20,
-                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      fontFamily: 'var(--ol-font-sans)',
+                      fontSize: 18,
+                      fontWeight: 500,
                       letterSpacing: '-0.02em',
-                      color: '#ffffff',
+                      color: 'var(--ol-ink)',
                     }}
                   >
-                    {primaryKeyLabel}
+                    <span style={{ width: 5.5, height: 5.5, borderRadius: '50%', background: 'var(--ol-blue)' }} />
+                    <span>{primaryKeyLabel}</span>
                   </div>
                   <div
                     style={{
-                      marginTop: 4,
-                      fontSize: 10.5,
-                      color: 'rgba(226, 232, 240, 0.72)',
+                      marginTop: 5,
+                      fontSize: 10,
+                      color: 'var(--ol-ink-4)',
                       fontFamily: 'var(--ol-font-mono)',
                     }}
                   >
-                    TAP · HOLD · 2×✦AI · +SHIFT
+                    TAP · HOLD · 2× AI · +SHIFT
                   </div>
                 </div>
               </div>
@@ -265,8 +267,8 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
               style={{
                 display: 'flex',
                 padding: 2,
-                borderRadius: 9,
-                background: 'rgba(255, 255, 255, 0.08)',
+                borderRadius: 8,
+                background: 'rgba(0, 0, 0, 0.05)',
                 gap: 2,
               }}
             >
@@ -280,14 +282,15 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                     style={{
                       flex: opt.mode === 'tapOrHold' ? '1.6 1 auto' : '1 1 auto',
                       padding: '5px 7px',
-                      fontSize: 10.5,
-                      fontWeight: active ? 650 : 500,
+                      fontSize: 11,
+                      fontWeight: active ? 500 : 400,
                       border: 0,
-                      borderRadius: 7,
+                      borderRadius: 6,
                       fontFamily: 'inherit',
-                      background: active ? '#f8fafc' : 'transparent',
-                      color: active ? '#0f172a' : 'rgba(248, 250, 252, 0.72)',
-                      cursor: 'default',
+                      background: active ? '#FFFFFF' : 'transparent',
+                      boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                      color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                      cursor: 'pointer',
                       whiteSpace: 'nowrap',
                     }}
                   >
@@ -302,17 +305,18 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
           <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
               {[
-                { badge: '< 280ms', text: t('v2.hotkey.omniSingle'), tone: 'var(--ol-ok)', bg: 'var(--ol-ok-soft)' },
-                { badge: '≥ 280ms', text: t('v2.hotkey.omniHold'), tone: 'var(--ol-blue)', bg: 'var(--ol-blue-soft)' },
-                { badge: '2× ≤ 600ms', text: t('v2.hotkey.omniDouble'), tone: '#4f46e5', bg: 'rgba(79, 70, 229, 0.09)' },
-                { badge: '+ Shift', text: t('v2.hotkey.omniShift'), tone: 'var(--ol-ink-2)', bg: 'var(--ol-surface-2)' },
+                { badge: '< 280ms', text: t('v2.hotkey.omniSingle'), tone: 'var(--ol-ok)' },
+                { badge: '≥ 280ms', text: t('v2.hotkey.omniHold'), tone: 'var(--ol-ink-2)' },
+                { badge: '2× ≤ 600ms', text: t('v2.hotkey.omniDouble'), tone: 'var(--ol-accent-text)' },
+                { badge: '+ Shift', text: t('v2.hotkey.omniShift'), tone: 'var(--ol-ink-3)' },
               ].map((vec, i) => (
                 <div
                   key={i}
                   style={{
                     padding: '10px 12px',
                     borderRadius: 'var(--ol-r-md)',
-                    background: vec.bg,
+                    background: 'var(--ol-surface-2)',
+                    border: '0.5px solid var(--ol-line)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 4,
@@ -322,14 +326,14 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                     style={{
                       fontFamily: 'var(--ol-font-mono)',
                       fontSize: 10.5,
-                      fontWeight: 700,
+                      fontWeight: 500,
                       color: vec.tone,
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
                     {vec.badge}
                   </span>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ol-ink)', lineHeight: 1.35 }}>
+                  <span style={{ fontSize: 12, fontWeight: 450, color: 'var(--ol-ink)', lineHeight: 1.35 }}>
                     {vec.text}
                   </span>
                 </div>

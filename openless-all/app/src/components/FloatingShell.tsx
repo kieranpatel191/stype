@@ -42,6 +42,16 @@ import {
   PROVIDER_SETUP_PROMPT_DEFERRED_KEY,
   shouldShowProviderSetupPrompt,
 } from '../lib/providerSetup';
+import {
+  DEFAULT_PINNED_TAB_IDS,
+  isDefaultPinnedLayout,
+  movePinnedNavItem,
+  readSidebarNavPrefs,
+  saveSidebarNavPrefs,
+  splitSidebarNavItems,
+  togglePinNavItem,
+  type SidebarNavPrefs,
+} from '../lib/navPrefs';
 import { type SettingsSectionId } from '../pages/Settings';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { useAppState, type AppTab } from '../state/useAppState';
@@ -139,16 +149,58 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
   );
   const Page = (NAV.find((n) => n.id === displayTab) ?? NAV[0]).cmp;
 
-  // sidebar nav 滑动指示器：测量当前 active button 的 offsetTop / height，
-  // 用一个 absolute pill 平滑滑过去，而不是每个按钮各自瞬切背景色。
-  const navItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // 主次折叠抽屉与用户自定义置顶导航状态
+  const [navPrefs, setNavPrefs] = useState<SidebarNavPrefs>(() => readSidebarNavPrefs());
+  const [editingNav, setEditingNav] = useState(false);
+
+  const updateNavPrefs = (updater: (prev: SidebarNavPrefs) => SidebarNavPrefs) => {
+    setNavPrefs(prev => {
+      const next = updater(prev);
+      saveSidebarNavPrefs(next);
+      return next;
+    });
+  };
+
+  const { primary: primaryNav, secondary: secondaryNav } = useMemo(
+    () => splitSidebarNavItems(NAV, navPrefs.pinnedIds),
+    [NAV, navPrefs.pinnedIds],
+  );
+
+  const currentInSecondary = useMemo(
+    () => secondaryNav.some(item => item.id === currentTab),
+    [secondaryNav, currentTab],
+  );
+
+  // 当通过其他入口跳转到次要功能时自动展开抽屉，确保当前选中项始终可见
+  useEffect(() => {
+    if (currentInSecondary && !navPrefs.secondaryExpanded) {
+      updateNavPrefs(prev => ({ ...prev, secondaryExpanded: true }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentInSecondary]);
+
+  const drawerOpen = editingNav || navPrefs.secondaryExpanded;
+  const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const navContainerRef = useRef<HTMLElement | null>(null);
   const [pillRect, setPillRect] = useState<{ top: number; height: number } | null>(null);
   useLayoutEffect(() => {
-    const idx = NAV.findIndex(n => n.id === currentTab);
-    const el = navItemRefs.current[idx];
-    if (!el) return;
-    setPillRect({ top: el.offsetTop, height: el.offsetHeight });
-  }, [currentTab, NAV]);
+    const el = navBtnRefs.current[currentTab];
+    const container = navContainerRef.current;
+    if (!el || !container || (currentInSecondary && !drawerOpen)) {
+      setPillRect(null);
+      return;
+    }
+    const cRect = container.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    if (eRect.height <= 0) {
+      setPillRect(null);
+      return;
+    }
+    setPillRect({
+      top: eRect.top - cRect.top + container.scrollTop,
+      height: eRect.height,
+    });
+  }, [currentTab, primaryNav, secondaryNav, drawerOpen, editingNav, currentInSecondary]);
 
   useEffect(() => {
     let cancelled = false;
@@ -370,31 +422,33 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
           zIndex: 1,
         }}>
 
-        {/* Sidebar — 透明地坐在外层磨砂底板上，让 LOGO/导航/快捷键/BETA/footer 共用同一片磨砂玻璃 */}
+        {/* Sidebar — Apple Pure Daylight 原生极简侧栏：上方「常用」+ 下方「更多功能」折叠抽屉 + 自定义置顶/排序 */}
         <aside
           style={{
-            width: 188,
+            width: 198,
             flexShrink: 0,
             display: 'flex', flexDirection: 'column',
             background: 'transparent',
-            padding: '10px 10px 12px',
+            padding: '10px 10px 8px',
+            minHeight: 0,
           }}>
 
           {/* brand */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '2px 8px 12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '2px 8px 14px' }}>
             <img
               src="AppIcon.png"
               alt="Stype"
-              style={{ width: 22, height: 22, borderRadius: 5, boxShadow: 'var(--ol-shadow-sm)' }} />
+              style={{ width: 20, height: 20, borderRadius: 5, boxShadow: 'var(--ol-shadow-sm)' }} />
 
-            <div style={{ fontSize: 13.5, fontWeight: 600, letterSpacing: '-0.01em', color: 'var(--ol-ink)' }}>Stype</div>
+            <div style={{ fontSize: 13, fontWeight: 500, letterSpacing: '-0.01em', color: 'var(--ol-ink)' }}>Stype</div>
           </div>
 
-          {/* nav — 滑动指示器：active pill 是 absolute 元素，currentTab 改变时 top/height
-              过渡到目标按钮的位置，而非各按钮自己瞬切背景色。hover 灰底通过 .ol-nav-btn 的
-              CSS :hover 规则实现，仅对非 active 项生效。 */}
-          <nav style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 1 }}>
-            {pillRect && (
+          <nav
+            ref={el => { navContainerRef.current = el; }}
+            className="ol-noscrollbar"
+            style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto' }}
+          >
+            {pillRect && !editingNav && (
               <div
                 aria-hidden
                 style={{
@@ -404,59 +458,323 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
                   top: pillRect.top,
                   height: pillRect.height,
                   background: 'var(--ol-surface)',
-                  borderRadius: 'var(--ol-r-md)',
+                  borderRadius: 7,
                   boxShadow: 'var(--ol-shadow-sm)',
-                  transition: 'top 0.36s var(--ol-motion-spring), height 0.36s var(--ol-motion-spring)',
+                  transition: 'top 0.28s var(--ol-motion-spring), height 0.28s var(--ol-motion-spring)',
                   pointerEvents: 'none',
                   zIndex: 0,
                 }}
               />
             )}
-            {NAV.map((n, i) => {
-              const active = currentTab === n.id;
-              return (
+
+            {/* Primary Group Header + Edit / Done / Reset */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 8px 5px', fontSize: 11, color: 'var(--ol-ink-4)' }}>
+              <span>{t('nav.groupPrimary')}</span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {editingNav && !isDefaultPinnedLayout(navPrefs.pinnedIds) && (
+                  <button
+                    type="button"
+                    onClick={() => updateNavPrefs(prev => ({ ...prev, pinnedIds: [...DEFAULT_PINNED_TAB_IDS] }))}
+                    style={{
+                      fontSize: 10.5,
+                      color: 'var(--ol-ink-4)',
+                      padding: '1px 4px',
+                      borderRadius: 4,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {t('nav.resetNav')}
+                  </button>
+                )}
                 <button
-                  key={n.id}
-                  ref={el => { navItemRefs.current[i] = el; }}
-                  onClick={() => setCurrentTab(n.id)}
-                  className={active ? 'ol-nav-btn ol-nav-btn-active' : 'ol-nav-btn'}
+                  type="button"
+                  onClick={() => setEditingNav(v => !v)}
                   style={{
-                    display: 'flex', alignItems: 'center', gap: 10,
-                    padding: '7px 10px',
-                    borderRadius: 'var(--ol-r-md)', border: 0,
-                    background: 'transparent',
-                    fontFamily: 'inherit', fontSize: 13,
-                    cursor: 'default',
-                    transition: 'color 0.16s var(--ol-motion-quick), background 0.16s var(--ol-motion-quick)',
-                    textAlign: 'left',
-                    position: 'relative',
-                    zIndex: 1,
-                  }}>
-
-                  <Icon name={n.icon} size={14} />
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.name}</span>
+                    fontSize: 11,
+                    fontWeight: editingNav ? 500 : 400,
+                    color: editingNav ? 'var(--ol-accent-text)' : 'var(--ol-ink-4)',
+                    background: editingNav ? 'var(--ol-blue-soft)' : 'transparent',
+                    padding: editingNav ? '1px 6px' : '1px 4px',
+                    borderRadius: 4,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {editingNav ? t('nav.doneEdit') : t('nav.editNav')}
                 </button>
-              );
-            })}
-          </nav>
+              </div>
+            </div>
 
-          <div style={{ flex: 1 }} />
+            {/* Primary Pinned Nav Items */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              {primaryNav.map((n, idx) => {
+                const active = currentTab === n.id;
+                const isFixedOverview = n.id === 'overview';
+                return (
+                  <div
+                    key={n.id}
+                    style={{
+                      position: 'relative',
+                      zIndex: 1,
+                      display: 'flex',
+                      alignItems: 'center',
+                      borderRadius: 7,
+                      background: editingNav && active ? 'var(--ol-surface)' : 'transparent',
+                      boxShadow: editingNav && active ? 'var(--ol-shadow-sm)' : 'none',
+                    }}
+                  >
+                    <button
+                      ref={el => { navBtnRefs.current[n.id] = el; }}
+                      type="button"
+                      onClick={() => setCurrentTab(n.id)}
+                      className={active ? 'ol-nav-btn ol-nav-btn-active' : 'ol-nav-btn'}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        height: 30,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        padding: '0 9px',
+                        borderRadius: 7,
+                        border: 0,
+                        background: 'transparent',
+                        fontFamily: 'inherit',
+                        fontSize: 12.5,
+                        letterSpacing: '-0.005em',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <Icon name={n.icon} size={14} />
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {n.name}
+                      </span>
+                      {!editingNav && active && (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 4.5,
+                            height: 4.5,
+                            borderRadius: '50%',
+                            background: 'var(--ol-blue)',
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                    </button>
+
+                    {editingNav && (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2, paddingRight: 6, flexShrink: 0 }}>
+                        {isFixedOverview ? (
+                          <span style={{ fontSize: 10, color: 'var(--ol-ink-4)', padding: '0 3px' }}>
+                            {t('nav.pinnedFixed')}
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={t('nav.moveUp')}
+                              title={t('nav.moveUp')}
+                              disabled={idx <= 1}
+                              onClick={() => updateNavPrefs(prev => movePinnedNavItem(prev, n.id, -1))}
+                              style={{
+                                width: 16,
+                                height: 18,
+                                fontSize: 10,
+                                color: idx <= 1 ? 'var(--ol-ink-5)' : 'var(--ol-ink-3)',
+                                cursor: idx <= 1 ? 'default' : 'pointer',
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t('nav.moveDown')}
+                              title={t('nav.moveDown')}
+                              disabled={idx >= primaryNav.length - 1}
+                              onClick={() => updateNavPrefs(prev => movePinnedNavItem(prev, n.id, 1))}
+                              style={{
+                                width: 16,
+                                height: 18,
+                                fontSize: 10,
+                                color: idx >= primaryNav.length - 1 ? 'var(--ol-ink-5)' : 'var(--ol-ink-3)',
+                                cursor: idx >= primaryNav.length - 1 ? 'default' : 'pointer',
+                              }}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateNavPrefs(prev => togglePinNavItem(prev, n.id))}
+                              style={{
+                                fontSize: 10,
+                                color: 'var(--ol-accent-text)',
+                                background: 'var(--ol-blue-soft)',
+                                padding: '1px 5px',
+                                borderRadius: 4,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {t('nav.unpinItem')}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Collapsible Secondary Drawer */}
+            {secondaryNav.length > 0 && (
+              <>
+                <div style={{ height: 0.5, background: 'var(--ol-line)', margin: '10px 8px 8px', flexShrink: 0 }} />
+
+                <button
+                  type="button"
+                  aria-expanded={drawerOpen}
+                  onClick={() => {
+                    if (editingNav) return;
+                    updateNavPrefs(prev => ({ ...prev, secondaryExpanded: !prev.secondaryExpanded }));
+                  }}
+                  style={{
+                    height: 26,
+                    padding: '0 8px',
+                    borderRadius: 6,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: 11.5,
+                    fontWeight: 400,
+                    color: 'var(--ol-ink-3)',
+                    cursor: editingNav ? 'default' : 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        display: 'inline-flex',
+                        transform: drawerOpen ? 'rotate(90deg)' : 'rotate(0deg)',
+                        transition: 'transform 0.18s var(--ol-motion-quick)',
+                        color: 'var(--ol-ink-4)',
+                      }}
+                    >
+                      <Icon name="chevRight" size={11} />
+                    </span>
+                    <span>{t('nav.groupMore')}</span>
+                  </span>
+                  <span style={{ fontSize: 10.5, color: 'var(--ol-ink-4)', fontVariantNumeric: 'tabular-nums' }}>
+                    {secondaryNav.length}
+                  </span>
+                </button>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateRows: drawerOpen ? '1fr' : '0fr',
+                    transition: 'grid-template-rows 0.2s var(--ol-motion-soft)',
+                  }}
+                  aria-hidden={!drawerOpen}
+                >
+                  <div style={{ overflow: 'hidden', minHeight: 0 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingTop: 3 }}>
+                      {secondaryNav.map(n => {
+                        const active = currentTab === n.id;
+                        return (
+                          <div
+                            key={n.id}
+                            style={{
+                              position: 'relative',
+                              zIndex: 1,
+                              display: 'flex',
+                              alignItems: 'center',
+                              borderRadius: 7,
+                              background: editingNav && active ? 'var(--ol-surface)' : 'transparent',
+                            }}
+                          >
+                            <button
+                              ref={el => { navBtnRefs.current[n.id] = el; }}
+                              type="button"
+                              onClick={() => setCurrentTab(n.id)}
+                              className={active ? 'ol-nav-btn ol-nav-btn-active' : 'ol-nav-btn'}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                height: 28,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 9,
+                                padding: '0 9px',
+                                borderRadius: 7,
+                                border: 0,
+                                background: 'transparent',
+                                fontFamily: 'inherit',
+                                fontSize: 12,
+                                letterSpacing: '-0.005em',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <Icon name={n.icon} size={13.5} />
+                              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {n.name}
+                              </span>
+                              {!editingNav && active && (
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    width: 4.5,
+                                    height: 4.5,
+                                    borderRadius: '50%',
+                                    background: 'var(--ol-blue)',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                              )}
+                            </button>
+
+                            {editingNav && (
+                              <button
+                                type="button"
+                                onClick={() => updateNavPrefs(prev => togglePinNavItem(prev, n.id))}
+                                style={{
+                                  marginRight: 6,
+                                  fontSize: 10,
+                                  color: 'var(--ol-ink-3)',
+                                  background: 'var(--ol-line-soft)',
+                                  padding: '1px 6px',
+                                  borderRadius: 4,
+                                  cursor: 'pointer',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {t('nav.pinItem')}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </nav>
         </aside>
 
-        {/* Main content — v1.3.1-8 用户希望"sidebar / main panel / caption 三处玻璃统一"。
-            从 var(--ol-surface) 不透明白底 改成半透明白 + backdrop-filter，跟 sidebar
-            一起坐在 WindowChrome 的磨砂底板上，整体一块连续玻璃。 */}
-        <div style={{ flex: 1, minWidth: 0, padding: '4px 8px 6px 0', display: 'flex' }}>
+        {/* Main Pure White Canvas */}
+        <div style={{ flex: 1, minWidth: 0, padding: '4px 10px 4px 0', display: 'flex' }}>
           <main
             style={{
               flex: 1, minWidth: 0,
               overflow: 'hidden',
-              background: 'var(--ol-glass-bg)',
-              backdropFilter: 'blur(var(--ol-glass-blur)) saturate(170%)',
-              WebkitBackdropFilter: 'blur(var(--ol-glass-blur)) saturate(170%)',
+              background: 'var(--ol-surface)',
               borderRadius: 'var(--ol-window-console-radius)',
               border: '0.5px solid var(--ol-line)',
-              boxShadow: '0 1px 0 var(--ol-glass-border) inset, var(--ol-shadow-soft)',
+              boxShadow: 'var(--ol-shadow-soft)',
               display: 'flex',
               flexDirection: 'column',
             }}
@@ -709,12 +1027,12 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
            inline color/fontWeight 留给 active 项写最高优先级；非 active 走 class，
            这样 :hover 能正确覆盖（CSS 不能盖 inline style）。 */
         .ol-nav-btn {
-          color: var(--ol-ink-3);
-          font-weight: 500;
+          color: var(--ol-ink-2);
+          font-weight: 400;
         }
         .ol-nav-btn.ol-nav-btn-active {
           color: var(--ol-ink);
-          font-weight: 600;
+          font-weight: 500;
         }
         .ol-nav-btn:not(.ol-nav-btn-active):hover {
           background: var(--ol-line-soft);

@@ -59,7 +59,7 @@ button {
    用 box-shadow 而非 outline 是因为组件内联 style 可能用 outline:none
    把默认 ring 干掉，box-shadow 不受影响仍能上色。配合 pr-agent #407 的 a11y 要求。 */
 .ol-focus-ring:focus-visible {
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.45);
+  box-shadow: 0 0 0 2px var(--ol-blue-ring);
 }
 
 input, textarea {

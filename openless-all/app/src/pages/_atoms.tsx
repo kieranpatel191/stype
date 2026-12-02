@@ -14,13 +14,13 @@ interface PageHeaderProps {
 
 export function PageHeader({ kicker, title, desc, right }: PageHeaderProps) {
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 24, marginBottom: 24 }}>
+    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 20, marginBottom: 18 }}>
       <div style={{ minWidth: 0 }}>
         {kicker && (
-          <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--ol-ink-4)', marginBottom: 8 }}>{kicker}</div>
+          <div style={{ fontSize: 11, fontWeight: 450, letterSpacing: '0.04em', color: 'var(--ol-ink-4)', marginBottom: 4 }}>{kicker}</div>
         )}
-        <h1 style={{ margin: 0, fontSize: 26, fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--ol-ink)' }}>{title}</h1>
-        {desc && <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--ol-ink-3)', maxWidth: 640, lineHeight: 1.55 }}>{desc}</p>}
+        <h1 style={{ margin: 0, fontSize: 19, fontWeight: 500, letterSpacing: '-0.02em', lineHeight: 1.3, color: 'var(--ol-ink)' }}>{title}</h1>
+        {desc && <p style={{ margin: '5px 0 0', fontSize: 12.5, fontWeight: 400, color: 'var(--ol-ink-3)', maxWidth: 640, lineHeight: 1.55 }}>{desc}</p>}
       </div>
       {right}
     </div>
@@ -86,7 +86,7 @@ export function Pill({ children, tone = 'default', size = 'md', style }: PillPro
         background: t.bg,
         color: t.color,
         border: t.bd === 'transparent' ? '0.5px solid transparent' : `0.5px solid ${t.bd}`,
-        fontWeight: 500,
+        fontWeight: 450,
         ...sz,
         ...style,
       }}
@@ -131,7 +131,7 @@ export function Btn({ children, variant = 'ghost', size = 'md', icon, style, onC
         border: v.bd === 'transparent' ? '0.5px solid transparent' : `0.5px solid ${v.bd}`,
         borderRadius: 'var(--ol-r-md)',
         boxShadow: v.sh,
-        fontFamily: 'inherit', fontWeight: 500,
+        fontFamily: 'inherit', fontWeight: 450,
         cursor: disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? 0.55 : 1,
         transition: 'background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick), box-shadow 0.18s var(--ol-motion-soft), transform 0.12s var(--ol-motion-quick)',
@@ -204,7 +204,7 @@ export function Collapsible({ title, desc, defaultOpen = false, embedded = false
         }}
       >
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>{title}</div>
+          <div style={{ fontSize: 12.5, fontWeight: 500 }}>{title}</div>
           {desc && (
             <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginTop: 3, lineHeight: 1.5 }}>{desc}</div>
           )}

@@ -99,9 +99,9 @@ export function HotkeyConflictRadar({ hideGestureMatrix = false }: { hideGesture
           >
             {[
               { text: t('v2.hotkey.omniSingle'), accent: 'var(--ol-ink-2)' },
-              { text: t('v2.hotkey.omniHold'), accent: 'var(--ol-blue)' },
-              { text: t('v2.hotkey.omniDouble'), accent: '#4f46e5' },
-              { text: t('v2.hotkey.omniShift'), accent: 'var(--ol-ok)' },
+              { text: t('v2.hotkey.omniHold'), accent: 'var(--ol-ink-2)' },
+              { text: t('v2.hotkey.omniDouble'), accent: 'var(--ol-accent-text)' },
+              { text: t('v2.hotkey.omniShift'), accent: 'var(--ol-ink-3)' },
             ].map((item, idx) => (
               <div
                 key={idx}

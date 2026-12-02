@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../components/Icon';
 import { SpeedDoctorBadge, SpeedDoctorPanel } from '../components/SpeedDoctorPanel';
 import { KbdCap } from '../components/ui/KbdCap';
-import { Waveform } from '../components/ui/Waveform';
 import { formatComboLabel } from '../lib/hotkey';
 import {
   checkAccessibilityPermission,
@@ -312,29 +311,63 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
   );
 
   if (minimalHome) {
-    // 极简首页:hero + 状态 pill + 全宽 TODAY 概览 + Keys 条。详细记录统一留在历史页。
+    // 极简首页:Apple Pure Daylight 问候 + 语言即世界 Slogan + 一体式细线状态条 + 全宽 TODAY 双栏卡 + 底部键帽条。
     return (
       <>
         <OverviewHero
           todaySegments={historyError ? null : metrics.segmentsToday}
           lastSession={latestSession}
+          trigger={triggerLabel}
+          onOpenOmniHub={() => onNavigate?.('omniHub')}
         />
 
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 18 }}>
-          {statusPills}
-          {permissionOk(permissions.accessibility) && (
-            <ProviderCard name={t('overview.a11yName')} status="configured" configuredText={t('overview.a11yGranted')} />
-          )}
-          <SpeedDoctorBadge
-            open={showSpeedDoctor}
-            onToggle={() => setShowSpeedDoctor(v => !v)}
-            refreshToken={history.length}
-          />
-          <div style={{ marginLeft: 'auto' }}>
-            <Btn size="sm" variant="ghost" onClick={() => setShowToolkit(v => !v)}>
-              {showToolkit ? t('overview.toolkitHide') : t('overview.toolkitShow')}
-            </Btn>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            marginBottom: 14,
+            padding: '8px 14px',
+            borderRadius: 9,
+            background: 'var(--ol-surface-2)',
+            border: '0.5px solid var(--ol-line)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', minWidth: 0 }}>
+            {statusPills}
+            {permissionOk(permissions.accessibility) && (
+              <>
+                <span aria-hidden style={{ width: 0.5, height: 11, background: 'var(--ol-line-strong)' }} />
+                <ProviderCard name={t('overview.a11yName')} status="configured" configuredText={t('overview.a11yGranted')} />
+              </>
+            )}
+            <span aria-hidden style={{ width: 0.5, height: 11, background: 'var(--ol-line-strong)' }} />
+            <SpeedDoctorBadge
+              open={showSpeedDoctor}
+              onToggle={() => setShowSpeedDoctor(v => !v)}
+              refreshToken={history.length}
+            />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowToolkit(v => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              fontSize: 11.5,
+              fontWeight: 400,
+              color: 'var(--ol-ink-3)',
+              cursor: 'pointer',
+              padding: '2px 4px',
+              borderRadius: 5,
+            }}
+          >
+            <span>{showToolkit ? t('overview.toolkitHide') : t('overview.toolkitShow')}</span>
+            <span aria-hidden>›</span>
+          </button>
         </div>
 
         {showSpeedDoctor && (
@@ -342,41 +375,11 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
             refreshToken={history.length}
             onOpenProviders={() => onOpenSettings?.('providers')}
             onOpenRecording={() => onOpenSettings?.()}
-            style={{ marginBottom: 18 }}
+            style={{ marginBottom: 14 }}
           />
         )}
 
         {showToolkit && guidanceStack}
-
-        <div
-          style={{
-            marginBottom: 14,
-            padding: '10px 14px',
-            borderRadius: 'var(--ol-r-md)',
-            background: 'var(--ol-surface-2)',
-            border: '0.5px solid var(--ol-line)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <Pill tone="blue">{t('v2.omniHub.overviewEntryBadge')}</Pill>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--ol-ink)' }}>
-                {t('v2.omniHub.overviewEntryTitle')}
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>
-                {t('v2.omniHub.overviewEntryDesc')}
-              </div>
-            </div>
-          </div>
-          <Btn size="sm" variant="ghost" icon="bolt" onClick={() => onNavigate?.('omniHub')}>
-            {t('v2.omniHub.overviewEntryBtn')}
-          </Btn>
-        </div>
 
         <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
           <TodayCard
@@ -388,19 +391,40 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
           />
         </div>
 
-        {/* 快捷键速查条:主听写键来自 prefs(有则真实值),其余为固定组合键展示。 */}
-        <CheatBar trigger={triggerLabel} qaLabel={qaLabel} adoptLabel={adoptLabel} rawLabel={rawLabel} lengthLabel={lengthLabel} />
+        <CheatBar
+          trigger={triggerLabel}
+          qaLabel={qaLabel}
+          adoptLabel={adoptLabel}
+          rawLabel={rawLabel}
+          lengthLabel={lengthLabel}
+          onManageShortcuts={() => onNavigate?.('omniHub')}
+        />
       </>
     );
   }
 
   return (
     <>
-      {/* Soft Current hero:问候(签名 serif)+ slogan + 装饰声纹。数据逻辑不变,只是重排。 */}
-      <OverviewHero />
+      <OverviewHero
+        trigger={triggerLabel}
+        onOpenOmniHub={() => onNavigate?.('omniHub')}
+      />
 
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 18 }}>
+      <div
+        style={{
+          display: 'flex',
+          gap: 14,
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          marginBottom: 16,
+          padding: '8px 14px',
+          borderRadius: 9,
+          background: 'var(--ol-surface-2)',
+          border: '0.5px solid var(--ol-line)',
+        }}
+      >
         {statusPills}
+        <span aria-hidden style={{ width: 0.5, height: 11, background: 'var(--ol-line-strong)' }} />
         <SpeedDoctorBadge
           open={showSpeedDoctor}
           onToggle={() => setShowSpeedDoctor(v => !v)}
@@ -456,13 +480,19 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
         </Card>
       </div>
 
-      {/* 快捷键速查条:主听写键来自 prefs(有则真实值),其余为固定组合键展示。 */}
-      <CheatBar trigger={triggerLabel} qaLabel={qaLabel} adoptLabel={adoptLabel} rawLabel={rawLabel} lengthLabel={lengthLabel} />
+      <CheatBar
+        trigger={triggerLabel}
+        qaLabel={qaLabel}
+        adoptLabel={adoptLabel}
+        rawLabel={rawLabel}
+        lengthLabel={lengthLabel}
+        onManageShortcuts={() => onNavigate?.('omniHub')}
+      />
     </>
   );
 }
 
-/** 极简首页全宽 TODAY 卡:两项主指标 + 节奏摘要，不展示具体听写内容。 */
+/** 极简首页全宽 TODAY 卡:两项主指标 + 2px 进度丝摘要，不展示具体听写内容。 */
 function TodayCard({
   metrics,
   weekly,
@@ -491,33 +521,62 @@ function TodayCard({
     { label: t('overview.weekAverage'), value: weeklyAverage.toLocaleString(i18n.language, { maximumFractionDigits: 1 }), unit: t('overview.todayDictationUnit') },
     { label: t('overview.weekActiveDays'), value: activeDays.toLocaleString(), unit: t('overview.weekDayUnit') },
   ];
+  const dailyProgressPct = metrics.charsToday > 0
+    ? Math.min(100, Math.max(8, Math.round((metrics.charsToday / 6000) * 100)))
+    : 0;
+
   return (
-    <Card padding={24} style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 300 }}>
-      <div style={{ fontSize: 11.5, fontWeight: 600, letterSpacing: '.08em', color: 'var(--ol-ink-3)', marginBottom: 10 }}>
-        {t('overview.todayTitle')}
-      </div>
+    <Card padding={26} style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 290 }}>
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(280px, 0.8fr) minmax(380px, 1.2fr)',
+          gridTemplateColumns: 'minmax(270px, 0.88fr) minmax(360px, 1.24fr)',
           flex: 1,
           minHeight: 0,
           alignItems: 'stretch',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, padding: '10px 34px 8px 4px' }}>
-          {rows.map(row => (
-            <div key={row.cap} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 18, padding: '14px 0', borderBottom: '0.5px solid var(--ol-line-soft)' }}>
-              <span style={{ fontSize: 12.5, color: 'var(--ol-ink-3)' }}>{row.cap}</span>
-              <span style={{ fontSize: 40, fontWeight: 400, fontFamily: 'var(--ol-font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ol-accent-text)', lineHeight: 1.05, whiteSpace: 'nowrap' }}>
-                {historyError ? '—' : row.value.toLocaleString()}
-                <small style={{ fontSize: 13, fontWeight: 500, color: 'var(--ol-ink-3)', marginLeft: 5 }}>{row.unit}</small>
-              </span>
+        <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minWidth: 0, padding: '2px 30px 2px 2px' }}>
+          <div style={{ fontSize: 11, fontWeight: 450, letterSpacing: '0.02em', color: 'var(--ol-ink-4)' }}>
+            {t('overview.todayTitle')}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 20, margin: '12px 0' }}>
+            {rows.map(row => (
+              <div key={row.cap} style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 18 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 400, color: 'var(--ol-ink-3)' }}>{row.cap}</span>
+                <span
+                  style={{
+                    fontSize: 36,
+                    fontWeight: 300,
+                    fontFamily: 'var(--ol-font-sans)',
+                    fontVariantNumeric: 'tabular-nums',
+                    letterSpacing: '-0.035em',
+                    color: 'var(--ol-ink)',
+                    lineHeight: 1.05,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {historyError ? '—' : row.value.toLocaleString()}
+                  <small style={{ fontSize: 12, fontWeight: 400, letterSpacing: 0, color: 'var(--ol-ink-4)', marginLeft: 5 }}>{row.unit}</small>
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ paddingTop: 14, borderTop: '0.5px solid var(--ol-line)' }}>
+            <div style={{ width: '100%', height: 2, borderRadius: 2, background: '#F0F0F2', overflow: 'hidden', marginBottom: 10 }}>
+              <div
+                style={{
+                  width: `${dailyProgressPct}%`,
+                  height: '100%',
+                  borderRadius: 2,
+                  background: 'var(--ol-blue)',
+                  transition: 'width 0.3s var(--ol-motion-soft)',
+                }}
+              />
             </div>
-          ))}
-          <div style={{ marginTop: 'auto', paddingTop: 18 }}>
-            <Waveform bars={28} height={24} heat={0.3} />
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.6, marginTop: 9, maxWidth: 420 }}>
+            <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--ol-ink-2)', lineHeight: 1.5, maxWidth: 420 }}>
               {historyError
                 ? t('overview.historyLoadError')
                 : metrics.charsToday > 0
@@ -525,7 +584,7 @@ function TodayCard({
                   : t('overview.todayTipEmpty', { trigger })}
             </div>
             {!historyError && (
-              <div style={{ fontSize: 10.5, fontFamily: 'var(--ol-font-mono)', color: 'var(--ol-ink-4)', marginTop: 7 }}>
+              <div style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--ol-ink-4)', marginTop: 5 }}>
                 {t('overview.todayStatsLine', {
                   duration: formatDuration(metrics.totalDurationMs, t),
                   latency: metrics.avgLatencyMs == null ? '—' : formatDuration(metrics.avgLatencyMs, t),
@@ -541,24 +600,24 @@ function TodayCard({
             display: 'flex',
             flexDirection: 'column',
             minWidth: 0,
-            padding: '12px 8px 10px 38px',
-            borderLeft: '0.5px solid var(--ol-line-soft)',
+            padding: '2px 4px 2px 34px',
+            borderLeft: '0.5px solid var(--ol-line)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 16 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ol-ink-2)' }}>{t('overview.weekTitle')}</span>
-            <span style={{ fontSize: 11, fontFamily: 'var(--ol-font-mono)', color: 'var(--ol-ink-4)', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: 11, fontWeight: 450, letterSpacing: '0.02em', color: 'var(--ol-ink-4)' }}>{t('overview.weekTitle')}</span>
+            <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--ol-ink-4)', whiteSpace: 'nowrap' }}>
               {dayLabels[activeDay]} · {weekly[activeDay] ?? 0} {t('overview.todayDictationUnit')}
             </span>
           </div>
           {!historyError && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', marginTop: 24, paddingBottom: 18, borderBottom: '0.5px solid var(--ol-line-soft)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', marginTop: 16, paddingBottom: 16, borderBottom: '0.5px solid var(--ol-line)' }}>
               {weeklyStats.map((stat, index) => (
-                <div key={stat.label} style={{ minWidth: 0, padding: index === 0 ? '0 18px 0 0' : '0 18px', borderLeft: index === 0 ? 'none' : '0.5px solid var(--ol-line-soft)' }}>
-                  <div style={{ fontSize: 10.5, color: 'var(--ol-ink-4)', marginBottom: 8, whiteSpace: 'nowrap' }}>{stat.label}</div>
-                  <div style={{ fontFamily: 'var(--ol-font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ol-ink-2)', whiteSpace: 'nowrap' }}>
-                    <span style={{ fontSize: 25, lineHeight: 1 }}>{stat.value}</span>
-                    <span style={{ fontSize: 10.5, color: 'var(--ol-ink-4)', marginLeft: 5 }}>{stat.unit}</span>
+                <div key={stat.label} style={{ minWidth: 0, padding: index === 0 ? '0 16px 0 0' : '0 16px', borderLeft: index === 0 ? 'none' : '0.5px solid var(--ol-line-soft)' }}>
+                  <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginBottom: 6, whiteSpace: 'nowrap' }}>{stat.label}</div>
+                  <div style={{ fontFamily: 'var(--ol-font-sans)', fontVariantNumeric: 'tabular-nums', color: 'var(--ol-ink)', whiteSpace: 'nowrap' }}>
+                    <span style={{ fontSize: 19, fontWeight: 400, letterSpacing: '-0.02em', lineHeight: 1.1 }}>{stat.value}</span>
+                    <span style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginLeft: 4 }}>{stat.unit}</span>
                   </div>
                 </div>
               ))}
@@ -601,30 +660,43 @@ function WeeklyRhythmLine({
 }) {
   const values = Array.from({ length: 7 }, (_, index) => data[index] ?? 0);
   const maxValue = Math.max(...values);
+  const baselineY = 124;
   const points = values.map((value, index) => ({
     x: 18 + index * (664 / 6),
-    y: maxValue === 0 ? 72 : 18 + (1 - value / maxValue) * 104,
+    y: maxValue === 0 ? baselineY : 20 + (1 - value / maxValue) * (baselineY - 20),
   }));
   const path = smoothRhythmPath(points);
+  const areaPath = points.length > 0
+    ? `${path} L ${points[points.length - 1].x} ${baselineY} L ${points[0].x} ${baselineY} Z`
+    : '';
 
   return (
-    <div style={{ flex: 1, minHeight: 170, maxHeight: 250, display: 'flex', flexDirection: 'column', paddingTop: 28, marginTop: 'auto' }}>
-      <div style={{ position: 'relative', flex: 1, minHeight: 138 }}>
+    <div style={{ flex: 1, minHeight: 164, maxHeight: 240, display: 'flex', flexDirection: 'column', paddingTop: 18, marginTop: 'auto' }}>
+      <div style={{ position: 'relative', flex: 1, minHeight: 132 }}>
         <svg
           aria-hidden="true"
           viewBox="0 0 700 140"
           preserveAspectRatio="none"
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }}
         >
+          <defs>
+            <linearGradient id="stypeWarmTrendFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--ol-blue)" stopOpacity="0.09" />
+              <stop offset="100%" stopColor="var(--ol-blue)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <line x1="0" y1="30" x2="700" y2="30" stroke="rgba(0,0,0,0.035)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          <line x1="0" y1="77" x2="700" y2="77" stroke="rgba(0,0,0,0.035)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          <line x1="0" y1={baselineY} x2="700" y2={baselineY} stroke="rgba(0,0,0,0.055)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          {areaPath && <path d={areaPath} fill="url(#stypeWarmTrendFill)" />}
           <path
             d={path}
             fill="none"
-            stroke="var(--ol-accent-text)"
+            stroke="var(--ol-blue)"
             strokeWidth="1.6"
             strokeLinecap="round"
             strokeLinejoin="round"
             vectorEffect="non-scaling-stroke"
-            opacity="0.52"
           />
         </svg>
         {points.map((point, index) => {
@@ -640,11 +712,12 @@ function WeeklyRhythmLine({
                 width: 7,
                 height: 7,
                 borderRadius: '50%',
-                background: 'var(--ol-blue)',
-                boxShadow: '0 0 0 5px color-mix(in srgb, var(--ol-blue) 9%, transparent)',
+                background: '#FFFFFF',
+                border: '1.8px solid var(--ol-blue)',
+                boxShadow: '0 0 0 4px rgba(200, 107, 75, 0.10)',
                 opacity: active ? 1 : 0,
-                transform: `translate(-50%, -50%) scale(${active ? 1 : 0.55})`,
-                transition: 'opacity .22s cubic-bezier(.32,.72,0,1), transform .38s cubic-bezier(.32,.72,0,1)',
+                transform: `translate(-50%, -50%) scale(${active ? 1 : 0.6})`,
+                transition: 'opacity .2s cubic-bezier(.32,.72,0,1), transform .3s cubic-bezier(.32,.72,0,1)',
                 pointerEvents: 'none',
               }}
             />
@@ -670,11 +743,10 @@ function WeeklyRhythmLine({
             key={`${label}-${index}`}
             style={{
               textAlign: 'center',
-              fontSize: 10.5,
-              color: index === activeDay ? 'var(--ol-accent-text)' : 'var(--ol-ink-4)',
-              fontWeight: index === activeDay ? 600 : 400,
-              opacity: index === activeDay ? 1 : 0.72,
-              transition: 'opacity .22s cubic-bezier(.32,.72,0,1), color .22s cubic-bezier(.32,.72,0,1)',
+              fontSize: 11,
+              color: index === activeDay ? 'var(--ol-ink)' : 'var(--ol-ink-4)',
+              fontWeight: index === activeDay ? 500 : 400,
+              transition: 'color .2s cubic-bezier(.32,.72,0,1)',
             }}
           >
             {label}
@@ -702,14 +774,17 @@ function formatKeystrokes(n: number, lang: string, t: ReturnType<typeof useTrans
   return Math.round(n).toLocaleString();
 }
 
-/** 首页 hero:时段问候(签名 serif italic)+ slogan 行 + 装饰声纹。
-    极简版额外传 todaySegments/lastSession:slogan 后接今日一句,声纹下加 LAST SESSION 标注(L 稿)。 */
+/** 首页 Hero：纤细原生时段问候 + 原汁原味保留「—— 语 言 即 世 界 ——」签名 Slogan + 右上可交互四合一触发键状态舱 */
 function OverviewHero({
   todaySegments,
   lastSession,
+  trigger,
+  onOpenOmniHub,
 }: {
   todaySegments?: number | null;
   lastSession?: DictationSession | null;
+  trigger?: string;
+  onOpenOmniHub?: () => void;
 }) {
   const { t } = useTranslation();
   const hour = new Date().getHours();
@@ -718,38 +793,59 @@ function OverviewHero({
   const sloganEn = 'Language is the world.';
   const daily = typeof todaySegments === 'number' && todaySegments > 0;
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: 20 }}>
+    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: 16 }}>
       <div style={{ minWidth: 0 }}>
-        <div
+        <h1
           style={{
-            fontFamily: 'var(--ol-font-display)',
-            fontStyle: 'italic',
-            fontWeight: 400,
-            fontSize: 30,
-            lineHeight: 1.1,
-            letterSpacing: '-0.01em',
+            margin: 0,
+            fontFamily: 'var(--ol-font-sans)',
+            fontWeight: 500,
+            fontSize: 19,
+            lineHeight: 1.3,
+            letterSpacing: '-0.02em',
             color: 'var(--ol-ink)',
           }}
         >
           {t(`overview.greeting.${slot}`)}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, fontSize: 12, color: 'var(--ol-ink-3)', flexWrap: 'wrap' }}>
-          <span aria-hidden style={{ width: 18, height: 1.5, borderRadius: 1, background: 'var(--ol-blue)', flexShrink: 0 }} />
-          <span style={{ fontWeight: 600, color: 'var(--ol-ink)', letterSpacing: slogan === sloganEn ? undefined : '0.28em' }}>
+        </h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginTop: 7, fontSize: 12, color: 'var(--ol-ink-3)', flexWrap: 'wrap' }}>
+          <span aria-hidden style={{ width: 16, height: 1.5, borderRadius: 1, background: 'var(--ol-blue)', flexShrink: 0 }} />
+          <span style={{ fontWeight: 500, color: 'var(--ol-ink)', letterSpacing: slogan === sloganEn ? undefined : '0.24em' }}>
             {slogan}
           </span>
           {daily ? (
-            <span style={{ color: 'var(--ol-ink-4)' }}>{t('overview.heroDaily', { count: todaySegments })}</span>
+            <span style={{ color: 'var(--ol-ink-3)', fontWeight: 400 }}>{t('overview.heroDaily', { count: todaySegments })}</span>
           ) : (
-            slogan !== sloganEn && <span style={{ color: 'var(--ol-ink-4)' }}>{sloganEn}</span>
+            slogan !== sloganEn && <span style={{ color: 'var(--ol-ink-4)', fontWeight: 400 }}>{sloganEn}</span>
           )}
         </div>
       </div>
-      <div style={{ flexShrink: 0, paddingTop: 4, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
-        <Waveform bars={26} height={40} heat={0.15} />
+
+      <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 5 }}>
+        <button
+          type="button"
+          onClick={onOpenOmniHub}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 9,
+            height: 31,
+            padding: '0 11px 0 7px',
+            borderRadius: 8,
+            background: 'var(--ol-surface-2)',
+            border: '0.5px solid var(--ol-line)',
+            fontSize: 11.5,
+            fontWeight: 400,
+            color: 'var(--ol-ink-3)',
+            cursor: onOpenOmniHub ? 'pointer' : 'default',
+          }}
+        >
+          <KbdCap keys={[trigger || 'RightOption']} accent size="sm" />
+          <span>{t('v2.omniHub.overviewEntryDesc')}</span>
+        </button>
         {lastSession && (
-          <span style={{ fontSize: 9.5, fontFamily: 'var(--ol-font-mono)', letterSpacing: '.14em', color: 'var(--ol-ink-4)', textTransform: 'uppercase' }}>
-            {`LAST SESSION · ${formatTime(lastSession.createdAt)}${lastSession.appName ? ` · ${lastSession.appName}` : ''}`}
+          <span style={{ fontSize: 10.5, fontVariantNumeric: 'tabular-nums', color: 'var(--ol-ink-4)' }}>
+            {`${formatTime(lastSession.createdAt)}${lastSession.appName ? ` · ${lastSession.appName}` : ''}`}
           </span>
         )}
       </div>
@@ -757,64 +853,87 @@ function OverviewHero({
   );
 }
 
-/** 底部快捷键速查条(KbdCap):主听写键 accent,其余纸帽。
-    所有键帽映射用户真实配置渲染(可自定义,禁止写死键位)。 */
+/** 底部一体式极简快捷键底座：统一白瓷浮雕键帽 + 右侧进入快捷键与冲突管理 */
 function CheatBar({
   trigger,
   qaLabel,
   adoptLabel,
   rawLabel,
   lengthLabel,
+  onManageShortcuts,
 }: {
   trigger: string;
   qaLabel?: string;
   adoptLabel?: string;
   rawLabel?: string;
   lengthLabel?: string;
+  onManageShortcuts?: () => void;
 }) {
   const { t } = useTranslation();
-  const item: CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 11, color: 'var(--ol-ink-3)' };
+  const item: CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 400, color: 'var(--ol-ink-3)' };
   return (
     <div
       style={{
         flexShrink: 0,
         display: 'flex',
         alignItems: 'center',
-        gap: 22,
+        justifyContent: 'space-between',
+        gap: 14,
         flexWrap: 'wrap',
-        marginTop: 14,
-        padding: '10px 16px',
-        borderRadius: 'var(--ol-r-md)',
+        marginTop: 12,
+        padding: '8px 14px',
+        borderRadius: 9,
         background: 'var(--ol-surface-2)',
+        border: '0.5px solid var(--ol-line)',
       }}
     >
-      <span style={item}>
-        <KbdCap keys={[trigger || 'RightOption']} accent size="sm" />
-        {t('overview.cheatsheet.dictation')}
-      </span>
-      {adoptLabel && (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
         <span style={item}>
-          <KbdCap keys={[adoptLabel]} size="sm" />
-          {t('overview.cheatsheet.adopt')}
+          <KbdCap keys={[trigger || 'RightOption']} accent size="sm" />
+          {t('overview.cheatsheet.dictation')}
         </span>
-      )}
-      {rawLabel && (
-        <span style={item}>
-          <KbdCap keys={[rawLabel]} size="sm" />
-          {t('overview.cheatsheet.raw')}
-        </span>
-      )}
-      {lengthLabel && (
-        <span style={item}>
-          <KbdCap keys={[lengthLabel]} size="sm" />
-          {t('overview.cheatsheet.length')}
-        </span>
-      )}
-      {qaLabel && (
-        <span style={item}>
-          <KbdCap keys={[qaLabel]} size="sm" />
-          {t('overview.cheatsheet.selectionAsk')}
-        </span>
+        {adoptLabel && (
+          <span style={item}>
+            <KbdCap keys={[adoptLabel]} size="sm" />
+            {t('overview.cheatsheet.adopt')}
+          </span>
+        )}
+        {rawLabel && (
+          <span style={item}>
+            <KbdCap keys={[rawLabel]} size="sm" />
+            {t('overview.cheatsheet.raw')}
+          </span>
+        )}
+        {lengthLabel && (
+          <span style={item}>
+            <KbdCap keys={[lengthLabel]} size="sm" />
+            {t('overview.cheatsheet.length')}
+          </span>
+        )}
+        {qaLabel && (
+          <span style={item}>
+            <KbdCap keys={[qaLabel]} size="sm" />
+            {t('overview.cheatsheet.selectionAsk')}
+          </span>
+        )}
+      </div>
+      {onManageShortcuts && (
+        <button
+          type="button"
+          onClick={onManageShortcuts}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            fontSize: 11.5,
+            fontWeight: 400,
+            color: 'var(--ol-ink-3)',
+            cursor: 'pointer',
+          }}
+        >
+          <span>{t('v2.omniHub.bannerManageBtn')}</span>
+          <span aria-hidden>›</span>
+        </button>
       )}
     </div>
   );
@@ -1218,34 +1337,31 @@ interface ProviderCardProps {
 
 // L 稿状态行:软纸 pill(surface-2 底、无线),信息与原 ProviderCard 等价——
 // 供应商类别 / 名称 / provider id(mono)/ 配置状态。
-function ProviderCard({ kind, name, subname, status, configuredText }: ProviderCardProps) {
+function ProviderCard({ kind, name, status, configuredText }: ProviderCardProps) {
   const { t } = useTranslation();
   const dotColor = status === 'configured' ? 'var(--ol-ok)' : status === 'error' ? 'var(--ol-err)' : 'var(--ol-ink-5)';
   return (
     <div
       style={{
-        display: 'flex',
+        display: 'inline-flex',
         alignItems: 'center',
-        gap: 8,
+        gap: 6,
         minWidth: 0,
-        padding: '8px 14px',
-        borderRadius: 'var(--ol-r-md)',
-        background: 'var(--ol-surface-2)',
         fontSize: 11.5,
-        color: 'var(--ol-ink-2)',
+        color: 'var(--ol-ink-3)',
       }}
     >
-      <span aria-hidden style={{ width: 6, height: 6, borderRadius: 999, background: dotColor, flexShrink: 0 }} />
-      {kind && <span style={{ color: 'var(--ol-ink-4)', letterSpacing: '.04em' }}>{kind}</span>}
-      <span style={{ color: 'var(--ol-ink)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
-      {subname && <span style={{ fontFamily: 'var(--ol-font-mono)', fontSize: 10.5, color: 'var(--ol-ink-4)' }}>{subname}</span>}
-      <span style={{ fontSize: 11, color: status === 'configured' ? 'var(--ol-ok)' : status === 'error' ? 'var(--ol-err)' : 'var(--ol-ink-4)' }}>
-        {status === 'configured'
-          ? configuredText ?? t('overview.statusConfigured')
-          : status === 'error'
-            ? t('overview.statusUnknown')
-            : t('overview.statusNotConfigured')}
-      </span>
+      <span aria-hidden style={{ width: 5, height: 5, borderRadius: 999, background: dotColor, flexShrink: 0 }} />
+      {kind && <span>{kind}</span>}
+      <span style={{ color: 'var(--ol-ink)', fontWeight: 450, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+      {status !== 'configured' && (
+        <span style={{ fontSize: 11, color: status === 'error' ? 'var(--ol-err)' : 'var(--ol-ink-4)' }}>
+          {status === 'error' ? t('overview.statusUnknown') : t('overview.statusNotConfigured')}
+        </span>
+      )}
+      {status === 'configured' && configuredText && (
+        <span style={{ fontSize: 11, color: 'var(--ol-ink-3)' }}>{configuredText}</span>
+      )}
     </div>
   );
 }

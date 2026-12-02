@@ -39,12 +39,14 @@ assertEqual(winHostWithTranslation.horizontalInset, 12, 'windows translation cap
 assertEqual(winHostWithTranslation.boxSizing, 'border-box', 'windows translation host keeps the same inset-reserving box model');
 
 const macMetrics = getCapsulePillMetrics('mac');
-assertEqual(macMetrics.width, 176, 'mac capsule keeps existing pill width');
-assertEqual(macMetrics.height, 42, 'mac capsule keeps existing pill height');
-assertEqual(macMetrics.textWidth, 84, 'mac capsule keeps existing text slot');
+assertEqual(macMetrics.width, 236, 'mac capsule single-layer inline mode pill width');
+assertEqual(macMetrics.height, 40, 'mac capsule slim optical pill height');
+assertEqual(macMetrics.textWidth, 136, 'mac capsule inline text slot');
 assertEqual(macMetrics.boxSizing, 'border-box', 'mac capsule keeps the existing border-box pill model');
 
 const macHost = getCapsuleHostMetrics('mac', false);
+assertEqual(macHost.height, 168, 'mac capsule host provides 168px unclipped subtitle headroom');
+assertEqual(macHost.bottomInset, 26, 'mac capsule host anchors pill cleanly near bottom');
 assertEqual(macHost.boxSizing, 'border-box', 'mac capsule host keeps the existing border-box box model');
 
 const winErrorLayout = getCapsuleMessageLayout('win', 'error');

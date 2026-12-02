@@ -33,16 +33,11 @@ export function WindowChrome({
   // Windows 下交还原生外壳（decorations:true）：外层不画圆角 / 边框 / 阴影 / 标题栏，
   // 避免与原生窗口的角和关闭按钮重叠。内层卡片保留 10px 圆角，跟整体设计对齐。
   const shellRadius = os === 'mac' ? 0 : os === 'win' ? 0 : 14;
-  const consoleRadius = os === 'mac' ? 20 : os === 'win' ? WIN_CONSOLE_RADIUS : 14;
+  const consoleRadius = os === 'mac' ? 13 : os === 'win' ? WIN_CONSOLE_RADIUS : 13;
   const titlebarHeight = os === 'mac' ? MAC_TITLEBAR_HEIGHT : 0;
 
-  // 主窗口用实体底色承载玻璃感，不依赖系统级透明/磨砂层。mini49 上 WebKit 已确认
-  // 前端跑到 render-tick 但屏幕仍白，稳定性优先于系统 vibrancy。
-  const background = `
-    radial-gradient(120% 80% at 0% 0%, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0) 60%),
-    radial-gradient(100% 70% at 100% 100%, rgba(37,99,235,0.07) 0%, rgba(37,99,235,0) 55%),
-    linear-gradient(180deg, rgba(245,245,247,0.92) 0%, rgba(232,232,236,0.92) 100%)
-  `;
+  // 纯净 macOS Sequoia 银白实体底板，零杂色光晕、零偏黄，确保所有机型稳定无白屏。
+  const background = 'var(--ol-canvas)';
 
   return (
     <div

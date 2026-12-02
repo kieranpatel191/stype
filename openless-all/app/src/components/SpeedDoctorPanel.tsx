@@ -64,14 +64,14 @@ export function SpeedDoctorBadge({ open, onToggle, refreshToken = 0 }: SpeedDoct
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: 8,
-        padding: '8px 14px',
-        borderRadius: 'var(--ol-r-md)',
+        gap: 6,
+        padding: open ? '2px 8px' : '2px 4px',
+        borderRadius: 6,
         border: open ? '0.5px solid var(--ol-blue)' : '0.5px solid transparent',
-        background: open ? 'var(--ol-blue-soft)' : 'var(--ol-surface-2)',
+        background: open ? 'var(--ol-blue-soft)' : 'transparent',
         fontFamily: 'inherit',
         fontSize: 11.5,
-        color: open ? 'var(--ol-accent-text)' : 'var(--ol-ink-2)',
+        color: open ? 'var(--ol-accent-text)' : 'var(--ol-ink-3)',
         cursor: 'pointer',
         transition:
           'background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
@@ -80,22 +80,22 @@ export function SpeedDoctorBadge({ open, onToggle, refreshToken = 0 }: SpeedDoct
       <span
         aria-hidden
         style={{
-          width: 6,
-          height: 6,
+          width: 5,
+          height: 5,
           borderRadius: 999,
           background: dotColor,
           flexShrink: 0,
         }}
       />
-      <span style={{ fontWeight: 600, color: open ? 'var(--ol-accent-text)' : 'var(--ol-ink)' }}>
+      <span style={{ fontWeight: 400, color: open ? 'var(--ol-accent-text)' : 'var(--ol-ink-3)' }}>
         {t('speedDoctor.badgeTitle')}
       </span>
       <span
         style={{
-          fontFamily: 'var(--ol-font-mono)',
           fontVariantNumeric: 'tabular-nums',
-          fontSize: 11,
-          color: hasAlert ? 'var(--ol-warn)' : open ? 'var(--ol-accent-text)' : 'var(--ol-ok)',
+          fontSize: 11.5,
+          fontWeight: 450,
+          color: hasAlert ? 'var(--ol-warn)' : open ? 'var(--ol-accent-text)' : 'var(--ol-ink)',
         }}
       >
         {metricLabel}
@@ -370,7 +370,7 @@ export function SpeedDoctorPanel({
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 11, color: 'var(--ol-ink-3)' }}>
             {wf.fastBypassCount > 0 && (
               <span style={{ fontFamily: 'var(--ol-font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ol-ok)' }}>
-                ⚡ {t('speedDoctor.fastBypassStat', { count: wf.fastBypassCount })}
+                {t('speedDoctor.fastBypassStat', { count: wf.fastBypassCount })}
               </span>
             )}
             {report.llmProbe.cachedPromptTokens != null && report.llmProbe.cachedPromptTokens > 0 && (

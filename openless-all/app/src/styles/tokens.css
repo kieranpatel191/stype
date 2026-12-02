@@ -78,65 +78,65 @@
 }
 
 /* ───────────────────────────────────────────────────────────────
-   Soft Current(新版软纸主题)— 视觉契约见
-   docs/zh-CN/2026-07-05-stype-ui-redesign-implementation-plan.md §1
-   规则:纸阶三层分区,无线(组件不加 border),凡可交互=琥珀,凡静态=墨。 */
+   Apple Pure Daylight（Stype 2.0 默认极简主题，保留 data-ol-theme='soft-current' 兼容键名）
+   规则：99% 冰透银白与纯净白画布 + 0.5px 光学细线 + 纤细原生字重 + 1% 博朗赤陶微暖点缀。 */
 :root[data-ol-theme='soft-current'] {
-  /* 纸阶 */
-  --ol-white: #fffffc;
-  --ol-canvas: #f4f1e9;      /* 桌面纸 */
-  --ol-surface: #fffffc;     /* 面板纸(最亮) */
-  --ol-surface-2: #faf8f1;   /* 中层纸 */
-  --ol-line: rgba(42, 39, 33, 0.07);
-  --ol-line-strong: rgba(42, 39, 33, 0.12);
-  --ol-line-soft: rgba(42, 39, 33, 0.045);
+  /* 纯净银白与白瓷层级（零泛黄、零沉闷） */
+  --ol-white: #ffffff;
+  --ol-canvas: #f5f5f7;      /* macOS 原生银白外框 */
+  --ol-surface: #ffffff;     /* 主画布与浮起白卡 */
+  --ol-surface-2: #fafafb;   /* 微凹浅灰条与内舱 */
+  --ol-line: rgba(0, 0, 0, 0.065);
+  --ol-line-strong: rgba(0, 0, 0, 0.11);
+  --ol-line-soft: rgba(0, 0, 0, 0.045);
 
-  /* 墨阶(暖黑) */
-  --ol-ink: #2a2721;
-  --ol-ink-2: #46413a;
-  --ol-ink-3: rgba(42, 39, 33, 0.62);
-  --ol-ink-4: rgba(42, 39, 33, 0.42);
-  --ol-ink-5: rgba(42, 39, 33, 0.24);
+  /* 苹果原生光学墨阶 */
+  --ol-ink: #1d1d1f;
+  --ol-ink-2: #424245;
+  --ol-ink-3: #6e6e73;
+  --ol-ink-4: #8e8e93;
+  --ol-ink-5: #c7c7cc;
 
-  /* accent:token 名沿用 blue(避免全仓改名),值为琥珀。
-     图形/交互用 --ol-blue,文字一律用 --ol-accent-text 保 AA。 */
-  --ol-blue: #d97428;
-  --ol-blue-hover: #c4661f;
-  --ol-blue-soft: #f7ebdd;
-  --ol-blue-ring: rgba(217, 116, 40, 0.22);
-  --ol-accent-text: #b45a10;
+  /* 1% 微温度点缀：低饱和博朗赤陶暖砂（拒绝高饱和亮橙与AI味彩虹色） */
+  --ol-blue: #c86b4b;
+  --ol-blue-hover: #b35c3e;
+  --ol-blue-soft: rgba(200, 107, 75, 0.085);
+  --ol-blue-ring: rgba(200, 107, 75, 0.20);
+  --ol-accent-text: #b35c3e;
 
-  /* 玻璃收敛为纸(几乎不透,轻 blur 只作过渡兼容) */
-  --ol-glass-bg: rgba(255, 255, 252, 0.88);
-  --ol-glass-bg-strong: rgba(255, 255, 252, 0.95);
-  --ol-glass-border: rgba(255, 255, 252, 0.9);
-  --ol-glass-blur: 10px;
-  --ol-glass-blur-strong: 16px;
+  /* 纯净白昼毛玻璃 */
+  --ol-glass-bg: rgba(255, 255, 255, 0.96);
+  --ol-glass-bg-strong: rgba(255, 255, 255, 0.98);
+  --ol-glass-border: rgba(255, 255, 255, 0.92);
+  --ol-glass-blur: 20px;
+  --ol-glass-blur-strong: 32px;
 
-  /* 柔影(无线原则的层次来源:大半径、暖墨、低透明) */
-  --ol-shadow-sm: 0 1px 3px rgba(42, 39, 33, 0.04);
-  --ol-shadow-md: 0 2px 10px rgba(42, 39, 33, 0.05), 0 1px 3px rgba(42, 39, 33, 0.03);
-  --ol-shadow-lg: 0 18px 50px -18px rgba(42, 39, 33, 0.10), 0 6px 22px -10px rgba(42, 39, 33, 0.06);
-  --ol-shadow-xl: 0 36px 90px -32px rgba(42, 39, 33, 0.14), 0 18px 48px -20px rgba(42, 39, 33, 0.08);
-  --ol-shadow-soft: 0 10px 34px -14px rgba(42, 39, 33, 0.08), 0 2px 10px rgba(42, 39, 33, 0.04);
+  /* 克制光学细边与轻柔景深 */
+  --ol-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.035), 0 0 0 0.5px rgba(0, 0, 0, 0.055);
+  --ol-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --ol-shadow-lg: 0 16px 40px -16px rgba(0, 0, 0, 0.10), 0 4px 14px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.07);
+  --ol-shadow-xl: 0 28px 72px -24px rgba(0, 0, 0, 0.14), 0 8px 24px -12px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --ol-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.022), 0 0 0 0.5px rgba(0, 0, 0, 0.055);
 
-  /* 圆角:面板 14 / 控件 8(L 稿两档) */
+  /* 圆角：克制精密的 macOS 原生尺度 */
   --ol-r-sm: 6px;
   --ol-r-md: 8px;
-  --ol-r-lg: 14px;
-  --ol-r-xl: 16px;
-  --ol-r-2xl: 20px;
+  --ol-r-lg: 12px;
+  --ol-r-xl: 14px;
+  --ol-r-2xl: 16px;
 
-  /* 字体:Archivo 正文,Newsreader italic 只做签名时刻,mono 管快捷键与数字 */
-  --ol-font-sans: 'Archivo', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  --ol-font-display: 'Newsreader', 'Songti SC', Georgia, serif;
+  /* 字体：原生 SF Pro / PingFang SC 纤细光学无衬线（彻底取消做作斜体衬线） */
+  --ol-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  --ol-font-display: var(--ol-font-sans);
+  --ol-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, 'Cascadia Code', Consolas, monospace;
 
-  /* 状态色(纸底重调;warn 与 accent 拉开距离) */
-  --ol-ok: #4f7a3d;
-  --ol-ok-soft: #eff3e7;
-  --ol-warn: #a16207;
-  --ol-warn-soft: #faf3e0;
-  --ol-err: #c03a2b;
+  /* 低饱和冷静状态色 */
+  --ol-ok: #529e72;
+  --ol-ok-soft: rgba(82, 158, 114, 0.09);
+  --ol-rec: #529e72;
+  --ol-warn: #c4843d;
+  --ol-warn-soft: rgba(196, 132, 61, 0.09);
+  --ol-err: #c94a4a;
 }
 
 * { box-sizing: border-box; }

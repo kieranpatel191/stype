@@ -314,7 +314,7 @@ function statusTone(tone: ReturnType<typeof getResultCardStatusInfo>['tone']): {
   // 红色浅底无对应 token(无 err-soft),保留原 rgba;pending 的靛蓝为独立状态色,同样保留。
   if (tone === 'failed') return { background: 'rgba(220,38,38,0.10)', color: 'var(--ol-err)' };
   if (tone === 'fallback') return { background: 'var(--ol-warn-soft)', color: 'var(--ol-warn)' };
-  if (tone === 'pending') return { background: 'rgba(79,70,229,0.10)', color: '#3730a3' };
+  if (tone === 'pending') return { background: 'var(--ol-surface-2)', color: 'var(--ol-ink-2)' };
   return { background: 'var(--ol-blue-soft)', color: 'var(--ol-blue)' };
 }
 

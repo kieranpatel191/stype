@@ -1965,9 +1965,12 @@ pub(crate) fn position_capsule_on_monitor<R: tauri::Runtime>(
     let mon_pos = monitor.position();
     let mon_size = monitor.size();
     let phys_w = (bounds.width * scale).round() as i32;
-    let bottom_offset_phys =
-        ((capsule_visual_height(translation_active) + 80.0 + bounds.bottom_inset) * scale).round()
-            as i32;
+    #[cfg(target_os = "windows")]
+    let bottom_offset_logical =
+        capsule_visual_height(translation_active) + 80.0 + bounds.bottom_inset;
+    #[cfg(not(target_os = "windows"))]
+    let bottom_offset_logical = bounds.height + 66.0;
+    let bottom_offset_phys = (bottom_offset_logical * scale).round() as i32;
 
     let phys_x = mon_pos.x + ((mon_size.width as i32 - phys_w) / 2);
     let phys_y = mon_pos.y + (mon_size.height as i32 - bottom_offset_phys).max(0);
@@ -2010,12 +2013,11 @@ fn capsule_window_bounds(translation_active: bool) -> CapsuleWindowBounds {
 
     #[cfg(not(target_os = "windows"))]
     {
-        // macOS / Linux：高度固定，宽度给胶囊右侧的片段命中提示留空间。
-        // 中央 pill 仍由前端居中渲染；这里只扩大透明宿主窗口，避免右侧提示被裁掉。
+        // macOS / Linux：168pt 安全视口高度（底部锚定单层声学胶囊，上方预留充足双行实时字幕净空，杜绝顶边削切）。
         let _ = translation_active;
         CapsuleWindowBounds {
             width: 560.0,
-            height: 110.0,
+            height: 168.0,
             bottom_inset: 0.0,
         }
     }
@@ -2140,7 +2142,7 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         assert_eq!(
             (bounds.width, bounds.height, bounds.bottom_inset),
-            (560.0, 110.0, 0.0)
+            (560.0, 168.0, 0.0)
         );
     }
 
@@ -2156,7 +2158,7 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         assert_eq!(
             (bounds.width, bounds.height, bounds.bottom_inset),
-            (560.0, 110.0, 0.0)
+            (560.0, 168.0, 0.0)
         );
     }
 

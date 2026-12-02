@@ -19,34 +19,38 @@ export function KbdCap({ keys, accent = false, size = 'md' }: KbdCapProps) {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: isSm ? 18 : 22,
-    height: isSm ? 18 : 22,
-    padding: '0 6px',
+    gap: 5,
+    minWidth: isSm ? 20 : 23,
+    height: isSm ? 20 : 22,
+    padding: isSm ? '0 7px' : '0 8px',
     borderRadius: 5,
-    fontFamily: 'var(--ol-font-mono)',
-    fontSize: isSm ? 10.5 : 11.5,
-    fontWeight: 500,
+    fontFamily: 'var(--ol-font-sans)',
+    fontSize: isSm ? 11 : 11.5,
+    fontWeight: 450,
     lineHeight: 1,
     whiteSpace: 'nowrap',
-  };
-  const paperCap: CSSProperties = {
-    ...capBase,
     background: 'var(--ol-surface)',
-    color: 'var(--ol-ink-2)',
-    // 纸浮雕:无描边,靠下缘一线加深 + 微影浮起
-    boxShadow: '0 1.5px 0 var(--ol-line-strong), 0 1px 2px var(--ol-line-soft)',
-  };
-  const accentCap: CSSProperties = {
-    ...capBase,
-    background: 'var(--ol-blue)',
-    color: 'var(--ol-white)',
-    fontWeight: 600,
-    boxShadow: '0 1.5px 0 var(--ol-blue-hover), 0 1px 3px var(--ol-blue-ring)',
+    color: 'var(--ol-ink)',
+    boxShadow: '0 0.5px 1px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.11)',
   };
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
       {keys.map((k, i) => (
-        <kbd key={i} style={accent ? accentCap : paperCap}>{k}</kbd>
+        <kbd key={i} style={capBase}>
+          {accent && i === 0 && (
+            <span
+              aria-hidden="true"
+              style={{
+                width: 4.5,
+                height: 4.5,
+                borderRadius: '50%',
+                background: 'var(--ol-blue)',
+                flexShrink: 0,
+              }}
+            />
+          )}
+          {k}
+        </kbd>
       ))}
     </span>
   );
