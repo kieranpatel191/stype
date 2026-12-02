@@ -695,16 +695,16 @@ function BetaChannelControl() {
 
 const ABOUT_PANEL_COPY = {
   badges: {
-    trial: 'v0.6 验证门禁版',
+    trial: 'v1.5 正式版',
     localFirst: '本地优先',
-    openlessBase: '基于 OpenLess',
+    openlessBase: '基于 OpenLess (MIT)',
   },
   whatTitle: 'Stype 是什么',
-  whatBody: '一款本地优先的语音输入工具，把口述转成可直接写入应用的高质量文本。',
+  whatBody: '一款本地优先的桌面智能语音输入与 AI 原位创作套件，把口述与指令瞬间转化为落入光标的高质量文本。',
   versionTitle: '当前版本定位',
-  versionBody: '当前重点是把安装包、速度、专家包和真实输入 smoke 做成可验证闭环；正式公开发布前仍需更多真实场景验证。',
+  versionBody: 'v1.5.0 已全面打通单键四合一 AI 手势、228MB SenseVoice + 千问 AcLLM 双档离线语音引擎与自建极速应用内一键自动更新。',
   privacyTitle: '隐私原则',
-  privacyBody: '历史、常用词和偏好优先保存在本机；云端服务只在你配置后调用。',
+  privacyBody: '历史、词库、24h 音频黑匣子与偏好默认仅存本机；支持应用级隐私气隙保护，API 密钥仅存系统钥匙串。',
   thanksTitle: '致谢',
   thanksBody: '感谢 OpenLess 提供开源基座。Stype 继承了它的本地桌面能力、快捷键链路和基础设置框架，并在此基础上继续打磨中文语音输入体验。感谢 xyz 恒总提供的《学习app》对「划词问答」的基座支持。',
   advantagesTitle: '相较 Typeless / OpenLess 的优势',
@@ -780,42 +780,42 @@ const HELP_CENTER_COPY = {
 };
 
 const RELEASE_NOTES_COPY = {
-  eyebrow: 'VERSION',
-  title: 'Stype v0.6',
-  desc: '本版本把重点放在真实安装验证、分路径速度门禁、专家包格式门禁和用户可理解的升级证据上。',
-  updatesTitle: '主要更新',
+  eyebrow: 'RELEASE v1.5.0',
+  title: 'Stype v1.5.0 · 语言即世界',
+  desc: '全面升级 Apple Pure Daylight 极简视觉、单键四合一 AI 指令、双档端侧离线语音中心与自建 VPS 极速一键自动更新。',
+  updatesTitle: 'v1.5.0 核心升级',
   updates: {
     setup: {
-      title: '安装包一致性 Gate',
-      body: '新增本地 bundle 与 /Applications/Stype.app 的 hash、CDHash、签名和 bundle id 对比，避免测到旧包。',
+      title: '单键四合一 & ✦ AI 原位指令',
+      body: 'Right ⌥ 单按免提、长按松手即发、双按触发 AI 创作或划词原位改写、+Shift 实时直译，支持冲突热键独占接管。',
     },
     doctor: {
-      title: '分路径速度基线',
-      body: 'Latency 报告按 FastRaw、Light、Expert 分 lane 统计，不再用总体均值掩盖专家路径耗时。',
+      title: '双档端侧离线语音中心',
+      body: '新增 228MB SenseVoice Small INT8 极速版（自动标点与数字规范化）与千问 AcLLM 上下文专业版，云端断网零感自动接管。',
     },
     models: {
-      title: '专家包格式门禁',
-      body: '新增编程、网页设计、视效 Prompt 的输出合同检查，普通润色句不能冒充专家 Brief。',
+      title: '自建极速应用内自动更新',
+      body: '基于 stype.sopc.club/updater/latest.json 静态源，内置 Ed25519 + SHA-256 双重密码学校验、只读目录降级与重启前音频保护。',
     },
     trial: {
-      title: '真实 Smoke 标准',
-      body: '覆盖安装后必须重新完成 Raw、Light、编程 Agent Brief 和带历史上下文的真实输入测试。',
+      title: '全字库拼音纠偏与代码符号雷达',
+      body: '内置 20,892 字同音/平翘舌混淆检索引擎，并实时提取当前 IDE 窗口活跃函数/变量符号注入识别热词。',
     },
     vocab: {
-      title: '专家路径显性化',
-      body: 'Raw/default 路径单独验收速度；Expert 作为显式智能生成路径，不包装成默认输入速度提升。',
+      title: '上屏前语义真值锁防篡改',
+      body: '自动对比口述原文与润色稿中的数字、金额、URL 及代码标识符，拦截大模型幻觉篡改，确保关键事实零失真。',
     },
     privacy: {
-      title: '权限身份边界',
-      body: '继续保留 com.openless.app 身份，降低 Keychain 和 macOS TCC 授权反复失效的风险。',
+      title: '24h 音频黑匣子与隐私气隙',
+      body: '本地加密保存最近 24 小时原声支持一键试听与重跑，并可针对银行/密码管理器开启应用级隐私气隙锁定纯端侧运行。',
     },
   },
-  limitsTitle: '已知限制',
+  limitsTitle: '使用说明与注意事项',
   limits: {
-    trial: '当前安装版如果 hash 与本轮 bundle 不一致，v0.6 smoke 不能算通过。',
-    smoke: '最新 20 条 History 若缺少 micReadyMs、asrFirstPartialMs 或 firstInsertMs，速度门禁会失败。',
-    localAsr: 'Expert 路径仍可能等待 LLM，必须作为显式智能生成路径单独解释。',
-    permissions: 'ad-hoc 重签名后 macOS 可能按新 CDHash 重新要求辅助功能授权。',
+    trial: '若直接从只读 .dmg 磁盘镜像双击运行，应用会智能提示先拖入 /Applications 文件夹后再执行原位自动更新。',
+    smoke: '端侧离线模型首次切换需在「离线语音引擎」页面一键下载（国内网络自动启用镜像加速）。',
+    localAsr: '开启「双擎实时字幕协同」需同时下载通用极速版与千问专业版，松手后自动用上下文引擎高精度重评定稿。',
+    permissions: '升级版本继续保持 com.openless.app 签名身份，覆盖升级无需重新配置 macOS 辅助功能与麦克风授权。',
   },
 };
 

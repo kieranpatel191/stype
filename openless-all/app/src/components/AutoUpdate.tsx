@@ -11,6 +11,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invokeOrMock, isTauri, openExternal } from '../lib/ipc';
+import { APP_VERSION } from '../lib/appVersion';
 import { Btn } from '../pages/_atoms';
 
 export type UpdateStatus =
@@ -195,7 +196,7 @@ export async function runCheckForUpdates(options?: { silent?: boolean }): Promis
     }
     const res = await invokeOrMock<UpdaterCheckResult>('updater_check', undefined, () => ({
       available: false,
-      currentVersion: '1.4.0',
+      currentVersion: APP_VERSION,
       version: null,
       notes: null,
       pubDate: null,

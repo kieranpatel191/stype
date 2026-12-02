@@ -280,23 +280,50 @@ cmd_dry_run() {
   "$appops_bin" release "$SLUG" --dry-run
 }
 
-fallback_vps_publish_when_nas_offline() {
-  local appops_bin="$1"
-  local version="$2"
-  echo "⚠ 检测到家庭 NAS 离线导致双端同步中断，启动 VPS 主站高可用降级发布..."
-  "$appops_bin" release "$SLUG" --local-only --skip-build
-
+sync_local_release_to_vps_and_website() {
+  local version="$1"
   local local_release_dir="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}"
+  if [ ! -d "$local_release_dir" ]; then
+    echo "✗ 未找到本地公证发布制品目录：$local_release_dir" >&2
+    exit 11
+  fi
   local vps_host="${APPOPS_VPS_HOST:-my-vps}"
-  local remote_dir="/var/www/software-releases/${SLUG}/stable/${version}"
-  local remote_stage="/tmp/appops-stype-fallback-${version}-$$"
+  local remote_channel_dir="/var/www/software-releases/${SLUG}/stable"
+  local remote_dir="${remote_channel_dir}/${version}"
+  local remote_stage="/tmp/appops-stype-release-${version}-$$"
 
-  ssh "$vps_host" "rm -rf $(printf '%q' "$remote_stage") && mkdir -p $(printf '%q' "$remote_stage")"
+  echo "▶ 正在将已公证签名制品同步至自建 VPS (${vps_host}:${remote_dir})..."
+  ssh "$vps_host" "set -e; rm -rf $(printf '%q' "$remote_stage") && mkdir -p $(printf '%q' "$remote_stage"); prev=\$(ls -1dt ${remote_channel_dir}/*/ 2>/dev/null | head -n 1 || true); if [ -n \"\$prev\" ] && [ -f \"\${prev}/Stype.app.tar.gz\" ]; then cp -p \"\${prev}/Stype.app.tar.gz\" $(printf '%q' "$remote_stage")/ 2>/dev/null || true; fi"
   rsync -azc "${local_release_dir}/" "${vps_host}:${remote_stage}/"
-  ssh "$vps_host" "set -euo pipefail; (cd $(printf '%q' "$remote_stage") && sha256sum -c SHA256SUMS.txt); mkdir -p /var/www/software-releases/${SLUG}/stable; rm -rf $(printf '%q' "$remote_dir"); mv $(printf '%q' "$remote_stage") $(printf '%q' "$remote_dir")"
+  ssh "$vps_host" "set -euo pipefail; (cd $(printf '%q' "$remote_stage") && sha256sum -c SHA256SUMS.txt); mkdir -p $(printf '%q' "$remote_channel_dir"); rm -rf $(printf '%q' "$remote_dir"); mv $(printf '%q' "$remote_stage") $(printf '%q' "$remote_dir")"
 
+  echo "▶ 正在发布官网并原子切换静态更新源 (${PRIMARY_UPDATER_URL})..."
   APPOPS_PROJECT_DIR="$APP_DIR" APPOPS_REQUIRE_NAS=0 \
     bash "$APP_DIR/scripts/publish-stype-website.sh" "$version" "$DOMAIN" "${REPO_ROOT}/website"
+}
+
+wait_for_appops_job() {
+  local appops_bin="$1"
+  local job_id="$2"
+  while :; do
+    local status_json state err_msg
+    status_json="$("$appops_bin" status "$job_id")"
+    state="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.state || "");' "$status_json")"
+    if [ "$state" = "success" ]; then
+      echo "✓ AppOps 任务 ${job_id} 执行成功！"
+      return 0
+    fi
+    if [ "$state" = "failed" ]; then
+      err_msg="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.error || "");' "$status_json")"
+      if grep -Eiq 'lc3-via-vps|lzcsys|NAS|port 65535' <<< "$err_msg"; then
+        echo "⚠ AppOps 任务在 NAS 同步阶段中断：${err_msg}" >&2
+        return 75
+      fi
+      echo "✗ AppOps 任务 ${job_id} 失败：${err_msg}" >&2
+      return 10
+    fi
+    sleep 5
+  done
 }
 
 cmd_publish() {
@@ -308,35 +335,39 @@ cmd_publish() {
   appops_bin="$(resolve_appops_bin)"
   sync_appops_manifest "$appops_bin"
 
-  echo "▶ 提交 AppOps 后台正式发版任务 (Stype v${version} -> https://${DOMAIN})..."
-  local submit_json job_id
-  submit_json="$("$appops_bin" submit "$SLUG")"
-  job_id="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.id || j.jobId || "");' "$submit_json")"
-  if [ -z "$job_id" ]; then
-    echo "✗ 无法解析 AppOps 任务 ID：$submit_json" >&2
-    exit 9
+  local nas_host="${APPOPS_NAS_HOST:-lc3-via-vps}"
+  local nas_online=0
+  if ssh -o BatchMode=yes -o ConnectTimeout=4 "$nas_host" "true" >/dev/null 2>&1; then
+    nas_online=1
   fi
-  echo "  已入队 GUI Worker 任务：$job_id（正在构建、公证、签名并同步至 VPS...）"
 
-  while :; do
-    local status_json state err_msg
-    status_json="$("$appops_bin" status "$job_id")"
-    state="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.state || "");' "$status_json")"
-    if [ "$state" = "success" ]; then
-      echo "✓ AppOps 任务 ${job_id} 发布成功！"
-      break
+  if [ "$nas_online" = "1" ]; then
+    echo "▶ 检测到 VPS 与 NAS 均在线，提交 AppOps 全量发布任务 (Stype v${version} -> https://${DOMAIN})..."
+    local submit_json job_id rc=0
+    submit_json="$("$appops_bin" submit "$SLUG")"
+    job_id="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.id || j.jobId || "");' "$submit_json")"
+    [ -n "$job_id" ] || { echo "✗ 无法解析 AppOps 任务 ID：$submit_json" >&2; exit 9; }
+    echo "  已入队 GUI Worker 任务：$job_id"
+    wait_for_appops_job "$appops_bin" "$job_id" || rc=$?
+    if [ "$rc" = "75" ]; then
+      local retry_json retry_id
+      retry_json="$("$appops_bin" submit "$SLUG" --local-only --skip-build)"
+      retry_id="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.id || j.jobId || "");' "$retry_json")"
+      wait_for_appops_job "$appops_bin" "$retry_id"
+      sync_local_release_to_vps_and_website "$version"
+    elif [ "$rc" != "0" ]; then
+      exit "$rc"
     fi
-    if [ "$state" = "failed" ]; then
-      err_msg="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.error || "");' "$status_json")"
-      if grep -Eiq 'lc3-via-vps|lzcsys|NAS' <<< "$err_msg"; then
-        fallback_vps_publish_when_nas_offline "$appops_bin" "$version"
-        break
-      fi
-      echo "✗ AppOps 任务 ${job_id} 失败：${err_msg}" >&2
-      exit 10
-    fi
-    sleep 5
-  done
+  else
+    echo "▶ 检测到家庭 NAS (${nas_host}) 当前离线，启用高可用发布通道：GUI Worker 本地签名公证 -> VPS 主站发布..."
+    local submit_json job_id
+    submit_json="$("$appops_bin" submit "$SLUG" --local-only)"
+    job_id="$(node -e 'const j=JSON.parse(process.argv[1]); console.log(j.id || j.jobId || "");' "$submit_json")"
+    [ -n "$job_id" ] || { echo "✗ 无法解析 AppOps 任务 ID：$submit_json" >&2; exit 9; }
+    echo "  已入队 GUI Worker 本地公证任务：$job_id（正在执行构建、Apple Notary 公证、Ed25519 签名与清单生成...）"
+    wait_for_appops_job "$appops_bin" "$job_id"
+    sync_local_release_to_vps_and_website "$version"
+  fi
 
   cmd_verify_online "$version"
   echo "🎉 Stype v${version} 自建自动更新与官网全链路发布验收完成：${PRIMARY_UPDATER_URL}"

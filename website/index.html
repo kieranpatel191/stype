@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Stype — 语言即世界。</title>
-<meta name="app-version" content="1.4.0" />
+<meta name="app-version" content="1.5.0" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23F4F1E9'/%3E%3Cpath d='M10 11.5c0-2.2 1.9-3.8 5.8-3.8 2.3 0 4.2.5 5.7 1.4l-1.8 3.2c-1.2-.7-2.6-1-4-1-1.4 0-2.1.3-2.1.9 0 1.8 8.7.5 8.7 6.5 0 3.3-2.7 5.6-7.2 5.6-2.7 0-5.2-.7-6.8-1.9l1.9-3.3c1.4 1 3.2 1.6 5 1.6 1.5 0 2.4-.4 2.4-1.1 0-1.9-7.6-.8-7.6-6.2z' fill='%23D97428'/%3E%3C/svg%3E" />
 <script>history.scrollRestoration = "manual";</script>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1552,7 +1552,7 @@
       <!-- 下载指向 AppOps 当前稳定发布包；缺包时 JS 兜底退化，见「下载兜底」块 -->
       <!-- 主下载钮 + hover/focus 安装包信息卡（CSS :hover/:focus-within 驱动，键盘可达、无 JS 也成立） -->
       <div class="dl-wrap">
-        <a class="pill primary" href="/downloads/stable/1.4.0/Stype_1.4.0_aarch64.dmg" download="Stype_1.4.0_aarch64.dmg" aria-describedby="heroDlInfo">下载 Stype<span class="orb"><svg viewBox="0 0 24 24" class="ar" aria-hidden="true"><path d="M12 4v10M7 9.5l5 5 5-5M5 19h14"/></svg></span></a>
+        <a class="pill primary" href="/downloads/stable/1.5.0/Stype_1.5.0_aarch64.dmg" download="Stype_1.5.0_aarch64.dmg" aria-describedby="heroDlInfo">下载 Stype<span class="orb"><svg viewBox="0 0 24 24" class="ar" aria-hidden="true"><path d="M12 4v10M7 9.5l5 5 5-5M5 19h14"/></svg></span></a>
         <div class="infocard" id="heroDlInfo" role="tooltip">
           <div class="ic-head">
             <span class="name">Stype for macOS</span>
@@ -1568,14 +1568,14 @@
           </div>
           <div class="ic-row" data-dlr>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-            <span class="k">体积</span><span class="v">≈ 174.2 MB · .dmg</span>
+            <span class="k">体积</span><span class="v">≈ 177 MB · .dmg</span>
           </div>
         </div>
       </div>
       <a class="pill ghost" href="#stage-film">看它如何工作<span class="orb"><svg viewBox="0 0 24 24" class="ar go" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></a>
     </div>
     <!-- 窄屏/触屏常驻规格：hover 信息卡不可达时兜底，仅复用信息卡内已有事实文案 -->
-    <p class="dl-note">macOS 13+ · Apple Silicon · v1.4.0</p>
+    <p class="dl-note">macOS 13+ · Apple Silicon · v1.5.0 · 支持应用内一键更新</p>
   </div>
   <div class="hint">SCROLL</div>
 </header>
@@ -1603,7 +1603,7 @@
                 <div class="tp-brand">
                   <img src="assets/stype-logo.png?v=2" alt="" />
                   <span class="tb-name">Stype</span>
-                  <span class="tb-ver">v1.0 · MACOS</span>
+                  <span class="tb-ver">v1.5 · MACOS</span>
                 </div>
                 <div class="tp-status">
                   <div class="tp-status-row">
@@ -2164,7 +2164,7 @@
           <div class="win-tl" aria-hidden="true"><i></i><i></i><i></i></div>
           <div class="win-brand">
             <img class="bmark" src="assets/stype-logo.png?v=2" alt="" />
-            <span class="bn">Stype</span><span class="bv">v1.0</span>
+            <span class="bn">Stype</span><span class="bv">v1.5</span>
           </div>
           <nav class="win-navs" aria-label="侧边导航">
             <button type="button" class="win-nav on" data-page="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg><span class="lbl">首页</span></button>
@@ -2599,7 +2599,7 @@
             </div>
           </section>
         </div>
-        <span class="win-beta" aria-hidden="true"><i></i>BETA · v1.0</span>
+        <span class="win-beta" aria-hidden="true"><i></i>STABLE · v1.5</span>
         <span class="win-cursor" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-6 1 3.5 6-2.5 1.4L11 14l-4 4z"/></svg></span>
       </div>
     </div></div>
@@ -2700,10 +2700,11 @@
       </div>
     </div>
     <div class="trust-rows reveal">
-      <div class="row"><span class="k">词库 · 纠错 · 历史 · 偏好</span><span class="v ok">全部只存本机</span></div>
-      <div class="row"><span class="k">语音识别</span><span class="v">本地引擎，断网照说</span></div>
+      <div class="row"><span class="k">词库 · 纠错 · 历史 · 24h 原声黑匣子</span><span class="v ok">全部只存本机</span></div>
+      <div class="row"><span class="k">端侧双档语音引擎</span><span class="v">SenseVoice 228MB 极速版 + 千问 AcLLM，断网零感接管</span></div>
       <div class="row"><span class="k">朗读合成</span><span class="v">随 App 内置</span></div>
       <div class="row"><span class="k">密钥凭据</span><span class="v">只进 macOS 钥匙串</span></div>
+      <div class="row"><span class="k">应用内一键更新</span><span class="v">Ed25519 + SHA-256 双重验签，静默守护</span></div>
       <div class="row"><span class="k">自动化哲学</span><span class="v ok">只建议，不强改，随时回退</span></div>
     </div>
   </div>
@@ -2747,12 +2748,12 @@
     <img class="reveal" src="assets/stype-logo.png?v=2" alt="Stype logo" />
     <h2 class="reveal">语言即世界</h2>
     <p class="flourish reveal" style="margin-top:14px; font-size:clamp(18px,2vw,26px); color:#B4551D">Say it. It's typed.</p>
-    <p class="sub reveal">Stype for macOS · Apple Silicon · v1.4.0</p>
-    <p class="sub reveal" style="font-size:14px">2026-09-29 更新：新增 morewater 语音识别，支持自定义中转地址与 API Key。</p>
+    <p class="sub reveal">Stype for macOS · Apple Silicon · v1.5.0</p>
+    <p class="sub reveal" style="font-size:14px; max-width:680px; margin-inline:auto; line-height:1.7">2026-12-02 · v1.5.0 正式发布：单键四合一手势与 ✦ AI 原位改写 · 228MB SenseVoice + 千问 AcLLM 双档离线语音与断网兜底 · 全字库拼音热词雷达与 24h 音频黑匣子 · 自建极速应用内一键自动更新。</p>
     <div class="cta-row reveal"><div class="fv-finale-cta">
       <!-- 终章主下载钮：evil-dragon-24 适配三态（就绪→进行→已开始下载）。
            href/download 保留：既供真实下载，也被「下载兜底」HEAD 探测复用；缺包时随通用 a[download] 退化跳终章 -->
-      <a class="uiv-download" id="dlFinale" href="/downloads/stable/1.4.0/Stype_1.4.0_aarch64.dmg" download="Stype_1.4.0_aarch64.dmg" aria-label="下载 Stype for macOS（点击开始下载，进度为演示）">
+      <a class="uiv-download" id="dlFinale" href="/downloads/stable/1.5.0/Stype_1.5.0_aarch64.dmg" download="Stype_1.5.0_aarch64.dmg" aria-label="下载 Stype for macOS（点击开始下载，进度为演示）">
         <span class="uiv-circle" aria-hidden="true">
           <svg class="uiv-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 19V5m0 14-4-4m4 4 4-4"/></svg>
           <svg class="uiv-ring" viewBox="0 0 40 40" aria-hidden="true"><circle class="uiv-track" cx="20" cy="20" r="15.4"/><circle class="uiv-bar" cx="20" cy="20" r="15.4"/></svg>
@@ -2776,7 +2777,7 @@
       <div>
         <div class="fv-guide-corners">
         <div class="dlf-guide">
-          <h3><span class="k">安装指引</span>拿到 <code>Stype_1.4.0_aarch64.dmg</code> 后，三步装好</h3>
+          <h3><span class="k">安装指引</span>拿到 <code>Stype_1.5.0_aarch64.dmg</code> 后，三步装好</h3>
           <div class="dlf-steps">
             <div class="dlf-step">
               <div class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 6v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6M9 11l3 3 3-3"/></svg></div>
@@ -2795,7 +2796,7 @@
           </div>
           <div class="dlf-barhint">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-            没弹出安装包？到浏览器右上角 <b>下载栏</b> 查看 Stype_1.4.0_aarch64.dmg。
+            没弹出安装包？到浏览器右上角 <b>下载栏</b> 查看 Stype_1.5.0_aarch64.dmg。
           </div>
         </div></div>
       </div>
@@ -4011,7 +4012,7 @@ if (!reduced) {
     }
   };
   try {
-    fetch(finale ? finale.getAttribute("href") : "/downloads/stable/1.4.0/Stype_1.4.0_aarch64.dmg", { method: "HEAD" })
+    fetch(finale ? finale.getAttribute("href") : "/downloads/stable/1.5.0/Stype_1.5.0_aarch64.dmg", { method: "HEAD" })
       .then(r => { if (!r.ok) dlDegrade(); })
       .catch(dlDegrade);
   } catch (e) { dlDegrade(); }

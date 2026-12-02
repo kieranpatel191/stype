@@ -11,6 +11,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+if [ -z "${SHERPA_ONNX_ARCHIVE_DIR:-}" ] && [ -d "$(cd ../.. && pwd)/build-deps/sherpa-onnx-archives" ]; then
+  export SHERPA_ONNX_ARCHIVE_DIR="$(cd ../.. && pwd)/build-deps/sherpa-onnx-archives"
+fi
 
 APP="src-tauri/target/release/bundle/macos/Stype.app"
 INFO="$APP/Contents/Info.plist"
