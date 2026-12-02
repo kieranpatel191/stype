@@ -282,9 +282,12 @@ cmd_dry_run() {
 
 sync_local_release_to_vps_and_website() {
   local version="$1"
-  local local_release_dir="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}"
-  if [ ! -d "$local_release_dir" ]; then
-    echo "✗ 未找到本地公证发布制品目录：$local_release_dir" >&2
+  local local_release_dir="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}/release"
+  if [ ! -f "${local_release_dir}/SHA256SUMS.txt" ] && [ -f "${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}/SHA256SUMS.txt" ]; then
+    local_release_dir="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}"
+  fi
+  if [ ! -f "${local_release_dir}/SHA256SUMS.txt" ]; then
+    echo "✗ 未找到本地公证发布制品目录或 SHA256SUMS.txt：$local_release_dir" >&2
     exit 11
   fi
   local vps_host="${APPOPS_VPS_HOST:-my-vps}"
@@ -293,8 +296,8 @@ sync_local_release_to_vps_and_website() {
   local remote_stage="/tmp/appops-stype-release-${version}-$$"
 
   echo "▶ 正在将已公证签名制品同步至自建 VPS (${vps_host}:${remote_dir})..."
-  ssh "$vps_host" "set -e; rm -rf $(printf '%q' "$remote_stage") && mkdir -p $(printf '%q' "$remote_stage"); prev=\$(ls -1dt ${remote_channel_dir}/*/ 2>/dev/null | head -n 1 || true); if [ -n \"\$prev\" ] && [ -f \"\${prev}/Stype.app.tar.gz\" ]; then cp -p \"\${prev}/Stype.app.tar.gz\" $(printf '%q' "$remote_stage")/ 2>/dev/null || true; fi"
-  rsync -azc "${local_release_dir}/" "${vps_host}:${remote_stage}/"
+  ssh "$vps_host" "set -e; rm -rf $(printf '%q' "$remote_stage") && mkdir -p $(printf '%q' "$remote_stage"); prev=\$(ls -1dt ${remote_channel_dir}/*/ 2>/dev/null | head -n 1 || true); if [ -n \"\$prev\" ]; then for seed in Stype.app.tar.gz Stype_*.dmg Stype-*.zip; do for f in \${prev}\$seed; do [ -f \"\$f\" ] && cp -p \"\$f\" $(printf '%q' "$remote_stage")/ 2>/dev/null || true; done; done; fi"
+  rsync -azc --delete "${local_release_dir}/" "${vps_host}:${remote_stage}/"
   ssh "$vps_host" "set -euo pipefail; (cd $(printf '%q' "$remote_stage") && sha256sum -c SHA256SUMS.txt); mkdir -p $(printf '%q' "$remote_channel_dir"); rm -rf $(printf '%q' "$remote_dir"); mv $(printf '%q' "$remote_stage") $(printf '%q' "$remote_dir")"
 
   echo "▶ 正在发布官网并原子切换静态更新源 (${PRIMARY_UPDATER_URL})..."
@@ -338,7 +341,8 @@ const files = fs.readdirSync(jobsDir).filter(f => f.endsWith('.json')).sort().re
 for (const file of files.slice(0, 10)) {
   try {
     const job = JSON.parse(fs.readFileSync(path.join(jobsDir, file), 'utf8'));
-    if ((job.state === 'running' || job.state === 'pending') && job.request?.slug === slug) {
+    const targetSlug = job.request?.project || job.request?.slug || job.project;
+    if ((job.state === 'running' || job.state === 'pending') && targetSlug === slug) {
       console.log(job.id);
       process.exit(0);
     }
@@ -362,10 +366,14 @@ cmd_publish() {
     nas_online=1
   fi
 
+  local existing_local_sums="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}/release/SHA256SUMS.txt"
   local existing_job
   existing_job="$(find_active_appops_job_for_slug)"
 
-  if [ -n "$existing_job" ]; then
+  if [ -f "$existing_local_sums" ]; then
+    echo "▶ 检测到本机已完成公证签名的 v${version} 正式制品，执行幂等断点续推至 VPS 与官网..."
+    sync_local_release_to_vps_and_website "$version"
+  elif [ -n "$existing_job" ]; then
     echo "▶ 检测到正在执行的 AppOps GUI Worker 任务 (${existing_job})，直接挂载等待其完成（避免重复提交）..."
     wait_for_appops_job "$appops_bin" "$existing_job"
     if [ "$nas_online" != "1" ]; then
