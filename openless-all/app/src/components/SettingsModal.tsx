@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
+import { useAutoUpdate } from './AutoUpdate';
 import { AboutUpdateControl, Settings as SettingsContent, Toggle, type SettingsSectionId } from '../pages/Settings';
 import { Row } from './ui/Row';
 import { SavedToast } from './SavedToast';
@@ -429,8 +430,19 @@ function AboutMini() {
       <Row label={t('modal.about.privacy')} desc={t('modal.about.privacyDesc')}>
         <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: 'var(--ol-blue-soft)', color: 'var(--ol-blue)', fontWeight: 500 }}>{t('modal.about.localFirst')}</span>
       </Row>
+      <AutoCheckUpdatesRow />
       <BetaChannelControl />
     </div>
+  );
+}
+
+function AutoCheckUpdatesRow() {
+  const { t } = useTranslation();
+  const u = useAutoUpdate();
+  return (
+    <Row label={t('settings.about.autoCheckUpdatesLabel')} desc={t('settings.about.autoCheckUpdatesDesc')}>
+      <Toggle on={u.autoCheckUpdates} onToggle={next => void u.setAutoCheck(next)} />
+    </Row>
   );
 }
 

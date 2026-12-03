@@ -370,6 +370,7 @@ let mockSettings: UserPreferences = {
   polishContextWindowMinutes: 5,
   startMinimized: false,
   updateChannel: 'stable',
+  autoCheckUpdates: true,
   streamingInsert: true,
   streamingInsertSaveClipboard: true,
   trayLeftClickOpensPanel: true,
@@ -1171,6 +1172,15 @@ export function getUpdateChannel(): Promise<UpdateChannel> {
 
 export function setUpdateChannel(channel: UpdateChannel): Promise<void> {
   return invokeOrMock('set_update_channel', { channel }, () => undefined);
+}
+
+export function getAutoCheckUpdates(): Promise<boolean> {
+  return invokeOrMock('get_auto_check_updates', undefined, () => mockSettings.autoCheckUpdates);
+}
+
+export function setAutoCheckUpdates(enabled: boolean): Promise<void> {
+  mockSettings = { ...mockSettings, autoCheckUpdates: enabled };
+  return invokeOrMock('set_auto_check_updates', { enabled }, () => undefined);
 }
 
 export function fetchLatestBetaRelease(): Promise<LatestBetaRelease | null> {

@@ -10,7 +10,14 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { invokeOrMock, isTauri, openExternal } from '../lib/ipc';
+import {
+  getAutoCheckUpdates,
+  invokeOrMock,
+  isTauri,
+  openExternal,
+  setAutoCheckUpdates,
+} from '../lib/ipc';
+import type { UserPreferences } from '../lib/types';
 import { APP_VERSION } from '../lib/appVersion';
 import { Btn } from '../pages/_atoms';
 
@@ -82,6 +89,7 @@ interface UpdaterStoreSnapshot {
   activeForegroundTask: string | null;
   errorMessage: string | null;
   dialogMinimized: boolean;
+  autoCheckUpdates: boolean;
   postUpdateNotes: PostUpdateReleaseNotes | null;
 }
 
@@ -98,12 +106,14 @@ const INITIAL_SNAPSHOT: UpdaterStoreSnapshot = {
   activeForegroundTask: null,
   errorMessage: null,
   dialogMinimized: false,
+  autoCheckUpdates: true,
   postUpdateNotes: null,
 };
 
 let snapshot: UpdaterStoreSnapshot = INITIAL_SNAPSHOT;
 const listeners = new Set<() => void>();
 let progressListenerBound = false;
+let prefsListenerBound = false;
 let startupBootstrapped = false;
 
 function setSnapshot(patch: Partial<UpdaterStoreSnapshot>) {
@@ -168,8 +178,52 @@ async function ensureProgressListenerBound() {
   }
 }
 
+export async function setAutoCheckUpdatesPreference(enabled: boolean): Promise<void> {
+  const prev = snapshot.autoCheckUpdates;
+  const shouldClearSilentBadge =
+    !enabled && (snapshot.status === 'available' || snapshot.status === 'readonlyFallback');
+  setSnapshot({
+    autoCheckUpdates: enabled,
+    ...(shouldClearSilentBadge ? { status: 'idle', dialogMinimized: false, errorMessage: null } : {}),
+  });
+  try {
+    await setAutoCheckUpdates(enabled);
+    if (enabled && snapshot.status === 'idle') {
+      void runCheckForUpdates({ silent: true });
+    }
+  } catch (err) {
+    console.warn('[updater] setAutoCheckUpdates failed', err);
+    setSnapshot({ autoCheckUpdates: prev });
+  }
+}
+
+async function ensurePrefsListenerBound() {
+  if (!isTauri || prefsListenerBound) return;
+  prefsListenerBound = true;
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    await listen<UserPreferences>('prefs:changed', event => {
+      const nextAuto = event.payload?.autoCheckUpdates;
+      if (typeof nextAuto === 'boolean' && nextAuto !== snapshot.autoCheckUpdates) {
+        const shouldClearSilentBadge =
+          !nextAuto && (snapshot.status === 'available' || snapshot.status === 'readonlyFallback');
+        setSnapshot({
+          autoCheckUpdates: nextAuto,
+          ...(shouldClearSilentBadge ? { status: 'idle', dialogMinimized: false } : {}),
+        });
+      }
+    });
+  } catch (err) {
+    prefsListenerBound = false;
+    console.warn('[updater] failed to subscribe prefs:changed', err);
+  }
+}
+
 export async function runCheckForUpdates(options?: { silent?: boolean }): Promise<void> {
   const silent = options?.silent === true;
+  if (silent && !snapshot.autoCheckUpdates) {
+    return;
+  }
   if (
     snapshot.status === 'checking' ||
     snapshot.status === 'downloading' ||
@@ -194,7 +248,7 @@ export async function runCheckForUpdates(options?: { silent?: boolean }): Promis
       if (!silent) setSnapshot({ status: 'none' });
       return;
     }
-    const res = await invokeOrMock<UpdaterCheckResult>('updater_check', undefined, () => ({
+    const res = await invokeOrMock<UpdaterCheckResult>('updater_check', { silent }, () => ({
       available: false,
       currentVersion: APP_VERSION,
       version: null,
@@ -351,6 +405,14 @@ export function bootstrapUpdaterLifecycleOnce() {
   if (startupBootstrapped || !isTauri) return;
   startupBootstrapped = true;
 
+  void ensurePrefsListenerBound();
+  const prefReady = getAutoCheckUpdates()
+    .then(enabled => {
+      setSnapshot({ autoCheckUpdates: enabled });
+      return enabled;
+    })
+    .catch(() => true);
+
   // 1. 启动 1.2 秒后检查是否刚刚完成版本更新，若是则展示首次启动 Release Notes
   window.setTimeout(() => {
     void invokeOrMock<PostUpdateReleaseNotes | null>(
@@ -366,9 +428,13 @@ export function bootstrapUpdaterLifecycleOnce() {
       .catch(err => console.warn('[updater] consume post-update notes failed', err));
   }, 1_200);
 
-  // 2. 启动 4.5 秒后执行一次后台静默更新检查（零打扰，有新版仅点亮底栏胶囊）
+  // 2. 启动 4.5 秒后若用户开启了「自动检查更新」，执行一次后台静默检查（关闭时零网络请求、零打扰）
   window.setTimeout(() => {
-    void runCheckForUpdates({ silent: true });
+    void prefReady.then(enabled => {
+      if (enabled && snapshot.autoCheckUpdates) {
+        void runCheckForUpdates({ silent: true });
+      }
+    });
   }, 4_500);
 }
 
@@ -385,10 +451,12 @@ export interface UseAutoUpdate {
   activeForegroundTask: string | null;
   errorMessage: string | null;
   dialogMinimized: boolean;
+  autoCheckUpdates: boolean;
   postUpdateNotes: PostUpdateReleaseNotes | null;
   checking: boolean;
   busy: boolean;
   checkForUpdates: () => Promise<void>;
+  setAutoCheck: (enabled: boolean) => Promise<void>;
   installUpdate: () => Promise<void>;
   confirmRestart: () => Promise<void>;
   minimizeDialog: () => void;
@@ -414,6 +482,7 @@ export function useAutoUpdate(): UseAutoUpdate {
     checking,
     busy,
     checkForUpdates: () => runCheckForUpdates({ silent: false }),
+    setAutoCheck: setAutoCheckUpdatesPreference,
     installUpdate: runInstallUpdate,
     confirmRestart: runConfirmRestart,
     minimizeDialog: minimizeUpdateDialog,
@@ -451,6 +520,8 @@ export function GlobalUpdaterModals() {
           contentLength={u.contentLength}
           installability={u.installability}
           activeForegroundTask={u.activeForegroundTask}
+          autoCheckUpdates={u.autoCheckUpdates}
+          onDisableAutoCheck={() => void u.setAutoCheck(false)}
           onInstall={() => void u.installUpdate()}
           onRestart={() => void u.confirmRestart()}
           onBackground={u.minimizeDialog}
@@ -477,6 +548,8 @@ export function UpdateDialog({
   contentLength,
   installability,
   activeForegroundTask,
+  autoCheckUpdates,
+  onDisableAutoCheck,
   onInstall,
   onRestart,
   onBackground,
@@ -491,6 +564,8 @@ export function UpdateDialog({
   contentLength: number | null;
   installability?: InstallabilityReport | null;
   activeForegroundTask?: string | null;
+  autoCheckUpdates?: boolean;
+  onDisableAutoCheck?: () => void;
   onInstall: () => void;
   onRestart?: () => void;
   onBackground?: () => void;
@@ -661,7 +736,29 @@ export function UpdateDialog({
           </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div>
+            {(status === 'available' || isReadonly) && autoCheckUpdates !== false && onDisableAutoCheck && (
+              <button
+                type="button"
+                onClick={onDisableAutoCheck}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  fontSize: 11,
+                  color: 'var(--ol-ink-4)',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  textDecoration: 'underline',
+                  textUnderlineOffset: 3,
+                }}
+              >
+                {t('settings.about.updateDialog.disableAutoCheckBtn')}
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap', marginLeft: 'auto' }}>
           {status === 'available' && (
             <>
               <Btn size="sm" variant="ghost" onClick={onClose}>
@@ -708,6 +805,7 @@ export function UpdateDialog({
               </Btn>
             </>
           )}
+          </div>
         </div>
       </div>
     </div>

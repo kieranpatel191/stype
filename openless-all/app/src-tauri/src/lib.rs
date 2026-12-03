@@ -393,6 +393,8 @@ pub fn run() {
             commands::upsert_scene_recognition_rule,
             commands::get_update_channel,
             commands::set_update_channel,
+            commands::get_auto_check_updates,
+            commands::set_auto_check_updates,
             commands::fetch_latest_beta_release,
             commands::get_hotkey_status,
             commands::get_hotkey_capability,

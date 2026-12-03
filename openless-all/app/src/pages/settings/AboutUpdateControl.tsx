@@ -28,11 +28,13 @@ export function AboutUpdateControl({ tagline }: { tagline: string }) {
           </Btn>
         )}
       </div>
-      {(u.status === 'none' || u.status === 'error') && (
+      {(u.status === 'none' || u.status === 'error' || (!u.autoCheckUpdates && u.status === 'idle')) && (
         <div style={{ fontSize: 11, color: u.status === 'error' ? 'var(--ol-err)' : 'var(--ol-ink-4)', marginTop: 4 }}>
           {u.status === 'none'
             ? t('settings.about.upToDate')
-            : u.errorMessage || t('settings.about.updateError')}
+            : u.status === 'error'
+              ? u.errorMessage || t('settings.about.updateError')
+              : t('settings.about.autoCheckDisabledHint')}
         </div>
       )}
     </div>

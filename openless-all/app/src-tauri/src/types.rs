@@ -2155,6 +2155,9 @@ pub struct UserPreferences {
     /// 一个手动下载 Beta 的入口。不影响 plugin-updater 的自动检查路径。
     #[serde(default)]
     pub update_channel: UpdateChannel,
+    /// 启动时是否静默自动检查新版本并在底栏提示（默认开启；关闭后彻底静默不打扰，仍保留手动检查更新）。
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     /// 历史记录保留天数。0 = 不按时间清理（仅受 200 条上限）。默认 7 天。
     /// 写入新条目时执行清理，避免后台轮询。
     #[serde(default = "default_history_retention_days")]
@@ -2475,6 +2478,8 @@ struct UserPreferencesWire {
     foundry_local_asr_keep_loaded_secs: u32,
     #[serde(default)]
     update_channel: UpdateChannel,
+    #[serde(default = "default_true")]
+    auto_check_updates: bool,
     #[serde(default = "default_history_retention_days")]
     history_retention_days: u32,
     #[serde(default = "default_polish_context_window_minutes")]
@@ -2603,6 +2608,7 @@ impl Default for UserPreferencesWire {
             foundry_local_asr_language_hint: prefs.foundry_local_asr_language_hint,
             foundry_local_asr_keep_loaded_secs: prefs.foundry_local_asr_keep_loaded_secs,
             update_channel: prefs.update_channel,
+            auto_check_updates: prefs.auto_check_updates,
             history_retention_days: prefs.history_retention_days,
             polish_context_window_minutes: prefs.polish_context_window_minutes,
             start_minimized: prefs.start_minimized,
@@ -2746,6 +2752,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             foundry_local_asr_language_hint: wire.foundry_local_asr_language_hint,
             foundry_local_asr_keep_loaded_secs: wire.foundry_local_asr_keep_loaded_secs,
             update_channel: wire.update_channel,
+            auto_check_updates: wire.auto_check_updates,
             history_retention_days: wire.history_retention_days,
             polish_context_window_minutes: wire.polish_context_window_minutes,
             start_minimized: wire.start_minimized,
@@ -3304,6 +3311,7 @@ impl Default for UserPreferences {
             foundry_local_asr_language_hint: String::new(),
             foundry_local_asr_keep_loaded_secs: default_local_asr_keep_loaded_secs(),
             update_channel: UpdateChannel::default(),
+            auto_check_updates: true,
             history_retention_days: default_history_retention_days(),
             polish_context_window_minutes: default_polish_context_window_minutes(),
             start_minimized: false,
@@ -5037,5 +5045,18 @@ mod tests {
                 .unwrap();
 
         assert!(binding.effective_codes().is_empty());
+    }
+
+    #[test]
+    fn auto_check_updates_defaults_to_true_and_round_trips_false() {
+        let legacy: UserPreferences = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(legacy.auto_check_updates);
+
+        let mut prefs = UserPreferences::default();
+        assert!(prefs.auto_check_updates);
+        prefs.auto_check_updates = false;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let decoded: UserPreferences = serde_json::from_str(&json).unwrap();
+        assert!(!decoded.auto_check_updates);
     }
 }

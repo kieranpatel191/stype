@@ -355,6 +355,8 @@ function RecordingSection() {
   };
   const onStartMinimizedChange = (startMinimized: boolean) =>
     savePrefs({ ...prefs, startMinimized });
+  const onAutoCheckUpdatesChange = (autoCheckUpdates: boolean) =>
+    savePrefs({ ...prefs, autoCheckUpdates });
 
   const choices: Array<[HotkeyMode, string]> = [
     ['tapOrHold', t('v2.hotkey.modeTapOrHold')],
@@ -590,6 +592,12 @@ function RecordingSection() {
         desc={t('settings.recording.startMinimizedDesc')}
       >
         <Toggle on={prefs.startMinimized} onToggle={onStartMinimizedChange} />
+      </SettingRow>
+      <SettingRow
+        label={t('settings.recording.autoCheckUpdatesLabel')}
+        desc={t('settings.recording.autoCheckUpdatesDesc')}
+      >
+        <Toggle on={prefs.autoCheckUpdates} onToggle={onAutoCheckUpdatesChange} />
       </SettingRow>
       {capability.statusHint && (
         <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.5 }}>

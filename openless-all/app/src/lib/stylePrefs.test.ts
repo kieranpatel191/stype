@@ -72,6 +72,7 @@ const previousPrefs: UserPreferences = {
   polishContextWindowMinutes: 5,
   startMinimized: false,
   updateChannel: 'stable',
+  autoCheckUpdates: true,
   streamingInsert: false,
   streamingInsertSaveClipboard: true,
   trayLeftClickOpensPanel: true,

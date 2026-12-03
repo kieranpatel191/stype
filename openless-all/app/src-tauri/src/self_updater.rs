@@ -422,9 +422,25 @@ pub async fn updater_check(
     app: AppHandle,
     coord: State<'_, Arc<Coordinator>>,
     runtime: State<'_, Arc<UpdaterRuntimeState>>,
+    silent: Option<bool>,
 ) -> Result<UpdaterCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let active_task = coord.active_foreground_task_summary();
+
+    // 用户关闭「自动检查更新」时，后台静默检查直接短路返回，零网络请求、零打扰；手动点击检查不受限制
+    if silent == Some(true) && !coord.prefs().get().auto_check_updates {
+        return Ok(UpdaterCheckResult {
+            available: false,
+            current_version,
+            version: None,
+            notes: None,
+            pub_date: None,
+            download_url: None,
+            expected_sha256: None,
+            installability: inspect_current_installability(None),
+            active_foreground_task: active_task,
+        });
+    }
 
     let builder = app
         .updater_builder()

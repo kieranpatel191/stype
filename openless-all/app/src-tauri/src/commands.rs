@@ -535,7 +535,28 @@ pub fn set_update_channel(
     }
     prefs.update_channel = channel;
     persist_settings(&*coord, prefs.clone())?;
-    let _ = app.emit("prefs:changed", &prefs);
+    emit_prefs_changed(&app, &prefs);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_auto_check_updates(coord: CoordinatorState<'_>) -> bool {
+    coord.prefs().get().auto_check_updates
+}
+
+#[tauri::command]
+pub fn set_auto_check_updates(
+    coord: CoordinatorState<'_>,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut prefs = coord.prefs().get();
+    if prefs.auto_check_updates == enabled {
+        return Ok(());
+    }
+    prefs.auto_check_updates = enabled;
+    persist_settings(&*coord, prefs.clone())?;
+    emit_prefs_changed(&app, &prefs);
     Ok(())
 }
 
