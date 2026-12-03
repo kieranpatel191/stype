@@ -23,8 +23,8 @@ use crate::unicode_keystroke::{
 
 /// 说话过程中单次允许的最大尾部退格修订字数（防止长句偶发重切分造成大范围退格）。
 const MAX_LIVE_PARTIAL_BACKSPACES: usize = 16;
-/// 停录定稿瞬间允许的最大原位差量收敛字数（补齐句末标点、热词纠偏或轻度润色微调）。
-const MAX_FINALIZE_RECONCILE_BACKSPACES: usize = 72;
+/// 停录定稿瞬间允许的最大原位差量收敛字数（覆盖整句首字同音纠偏、句中近音修正与句末标点补齐）。
+const MAX_FINALIZE_RECONCILE_BACKSPACES: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LiveCursorFinalizeOutcome {
@@ -457,7 +457,24 @@ fn handle_terminal_cmd(
             }
 
             let screen_chars = on_screen.chars().count();
-            let max_del = MAX_FINALIZE_RECONCILE_BACKSPACES.max(screen_chars.min(96));
+            // 若终稿含多行换行（如结构化清单或专家包），擦除草稿后交由原子粘贴一次性写入，避免聊天框把 '\n' 当成发送键！
+            if trimmed.contains('\n') {
+                if screen_chars > 0 && screen_chars <= 240 {
+                    let _ = type_backspace_count(screen_chars);
+                    on_screen.clear();
+                }
+                if on_screen.is_empty() {
+                    let _ = reply.send(LiveCursorFinalizeOutcome::FallbackToAtomicInsert);
+                } else {
+                    let _ = reply.send(LiveCursorFinalizeOutcome::CommittedOnScreen {
+                        final_text: on_screen.clone(),
+                        typed_any_live,
+                    });
+                }
+                return;
+            }
+
+            let max_del = MAX_FINALIZE_RECONCILE_BACKSPACES.max(screen_chars.min(200));
             if let Some((del, add)) = compute_lcp_edit(on_screen, trimmed, max_del) {
                 if del > 0 {
                     match type_backspace_count(del) {
@@ -593,5 +610,27 @@ mod tests {
             Some("WeChat"),
             Some("com.tencent.xinWeChat")
         ));
+    }
+
+    #[test]
+    fn finalize_lcp_edit_snap_corrects_mid_and_initial_mandarin_homophones() {
+        // Mid-sentence homophone snap-correction: preserves prefix "但是整体的" untouched!
+        assert_eq!(
+            compute_lcp_edit(
+                "但是整体的视觉得准确率好低啊",
+                "但是整体的识别的准确率好低啊。",
+                120
+            ),
+            Some((9, "识别的准确率好低啊。".to_string()))
+        );
+        // Character-0 homophone snap-correction: cleanly replaces "初字速度..." -> "出字速度..."
+        assert_eq!(
+            compute_lcp_edit(
+                "初字速度好像真的比之前要快了",
+                "出字速度好像真的比之前要快了。",
+                120
+            ),
+            Some((14, "出字速度好像真的比之前要快了。".to_string()))
+        );
     }
 }

@@ -28,8 +28,8 @@ use super::frame::{self, Flags, MessageType, Serialization};
 use super::{AudioConsumer, DictionaryHotword, RawTranscript};
 
 const ENDPOINT: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-/// 80 ms of 16 kHz / 16-bit / mono PCM (low-latency real-time streaming cadence).
-const TARGET_AUDIO_CHUNK_BYTES: usize = 2_560;
+/// 100 ms of 16 kHz / 16-bit / mono PCM (ByteDance SAUC V3 golden streaming packet stride).
+const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
 /// 16 kHz · 16-bit · mono = 32 000 bytes/sec → 32 bytes/ms.
 const BYTES_PER_MS: f64 = 32.0;
 const HOTWORD_CAP: usize = 80;
@@ -570,10 +570,15 @@ impl VolcengineStreamingASR {
     // ---- internals ----
 
     fn build_first_frame_payload(&self, connect_id: &str) -> Value {
+        // 启用火山豆包 Seed-ASR V3 官方「流式一阶段显字 + 非流式二阶段全句重评 (`enable_nonstream`)」
+        // 与「口语顺滑去磕绊 (`enable_ddc`)」+ 全量历史分句防丢帧 (`result_type: "full"`).
         let mut request = json!({
             "model_name": "bigmodel",
+            "result_type": "full",
             "enable_itn": true,
             "enable_punc": true,
+            "enable_ddc": true,
+            "enable_nonstream": true,
             "show_utterances": true,
         });
         if let Some(context) = hotword_context(&self.hotwords) {

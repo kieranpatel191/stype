@@ -15,7 +15,11 @@ use thiserror::Error;
 use crate::types::{ChineseScriptPreference, OutputLanguagePreference, PolishMode, QaChatMessage};
 
 const DEFAULT_TEMPERATURE: f32 = 0.3;
+const FAST_RECTIFY_TEMPERATURE: f32 = 0.1;
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
+/// 动态尾部上下文分隔锚点：保证静态角色指令与热词块始终固定在 Byte 0 命中前缀 KV-Cache，
+/// 而动态变化的输入框紧邻前文参考统一追加在 `system_prompt` 最末尾。
+pub const DYNAMIC_PROMPT_TAIL_MARKER: &str = "\n\n<!--DYNAMIC_TAIL-->\n";
 pub const CODEX_OAUTH_PROVIDER_ID: &str = "codex_oauth";
 pub const CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 pub const CODEX_DEFAULT_MODEL: &str = "gpt-5.3-codex-spark";
@@ -671,12 +675,32 @@ impl OpenAICompatibleLLMProvider {
     }
 
     fn chat_body(&self, stream: bool, messages: Vec<Value>) -> Value {
+        let is_fast_rectify = messages
+            .first()
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            .is_some_and(prompts::is_fast_light_rectify_prompt);
+        let temperature = if is_fast_rectify {
+            FAST_RECTIFY_TEMPERATURE
+        } else {
+            self.config.temperature
+        };
         let mut body = json!({
             "model": self.config.model,
             "stream": stream,
-            "temperature": self.config.temperature,
+            "temperature": temperature,
             "messages": messages,
         });
+        if is_fast_rectify {
+            let user_chars = messages
+                .last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .map(|s| s.chars().count())
+                .unwrap_or(64);
+            let max_toks = (user_chars * 2 + 32).clamp(48, 320);
+            body["max_tokens"] = json!(max_toks);
+        }
         if stream && supports_stream_include_usage(&self.config) {
             body["stream_options"] = json!({ "include_usage": true });
         }
@@ -2159,8 +2183,12 @@ pub(crate) fn compose_polish_prompts(
     // 1) Byte 0 起始终固定放置高复用的静态角色/规则/示例指令（以及静态专家长短规则）；
     // 2) 动态变化的热词块、当前前台应用语境（front_app）与多轮提示统一追加在尾部，
     //    保证切换 Cursor / 微信 / 浏览器时前 80%+ token 完全一致，自动命中火山/DeepSeek/OpenAI 前缀缓存。
-    let mut base_style = style_system_prompt.trim_end().to_string();
-    if style_system_prompt_contains_expert_output_length(style_system_prompt) {
+    let (static_style, dynamic_tail) = match style_system_prompt.split_once(DYNAMIC_PROMPT_TAIL_MARKER) {
+        Some((head, tail)) => (head.trim_end(), Some(tail.trim())),
+        None => (style_system_prompt.trim_end(), None),
+    };
+    let mut base_style = static_style.to_string();
+    if style_system_prompt_contains_expert_output_length(static_style) {
         base_style = format!(
             "{}\n\n{}",
             base_style,
@@ -2183,8 +2211,11 @@ pub(crate) fn compose_polish_prompts(
     ) {
         system_prompt = format!("{}\n\n# 当前会话语境\n{}", system_prompt, premise);
     }
+    if let Some(tail) = dynamic_tail.filter(|t| !t.is_empty()) {
+        system_prompt = format!("{}\n\n{}", system_prompt, tail);
+    }
     let mut user_prompt = prompts::user_prompt(raw_text);
-    if style_system_prompt_contains_expert_output_length(style_system_prompt) {
+    if style_system_prompt_contains_expert_output_length(static_style) {
         user_prompt = format!(
             "{}\n\n{}",
             user_prompt,
@@ -2684,6 +2715,31 @@ pub mod prompts {
     #[cfg(test)]
     pub fn system_prompt(mode: PolishMode) -> String {
         crate::types::default_style_system_prompt_for_mode(mode)
+    }
+
+    pub const FAST_LIGHT_RECTIFY_MARKER: &str =
+        "# 角色\n你是桌面语音输入法的极速语境同音纠偏与轻度顺滑器";
+
+    pub fn is_fast_light_rectify_prompt(prompt: &str) -> bool {
+        prompt.trim_start().starts_with(FAST_LIGHT_RECTIFY_MARKER)
+    }
+
+    /// 对标微信输入法二/三阶段语境重打分的极速同音纠偏微指令（~350 字，Byte 0 固定静态前缀）。
+    pub fn fast_light_rectify_system_prompt() -> &'static str {
+        "# 角色\n\
+         你是桌面语音输入法的极速语境同音纠偏与轻度顺滑器（对标微信输入法高精度语音输入）。\n\
+         \n\
+         # 当前任务\n\
+         对 `<raw_transcript>` 中的语音识别草稿做语境同音字纠偏与轻度口语顺滑，直接输出最终文本正文。\n\
+         \n\
+         # 核心规则\n\
+         1. 语境同音与近音纠偏（最高优先级）：结合整句语法语义、输入框紧邻前文、当前应用与专名热词，精准修正 ASR 同音错字、平翘舌（z/c/s↔zh/ch/sh）、前后鼻音（in/en↔ing/eng）、送气/不送气及分词粘连误听（例如「初字速度/兔子速度/数字速度」→「出字速度」，「视觉得准确率」→「识别的准确率」，「村的比肩」→「真的比之前」）。\n\
+         2. 轻度顺滑：剔除无意义口癖（呃、嗯、那个啥）与口误重说（中途改口以最终意思为准），补齐自然标点。\n\
+         3. 忠实克制：原句已通顺准确处保持原词原意，严格保留数字、否定词与英文术语；严禁扩写、严禁回答提问、严禁加引号或解释前缀。\n\
+         \n\
+         # 示例\n\
+         输入：<raw_transcript>\n初字速度好像村的比肩要快了，但是整体的视觉得准确率好低啊\n</raw_transcript>\n\
+         输出：出字速度好像真的比之前要快了，但是整体的识别准确率好低啊。"
     }
 
     /// 把原始转写包在 `<raw_transcript>` 信封里，和 system prompt 的\u{201C}文本对象\u{201D}框架呼应。
@@ -4037,5 +4093,51 @@ mod tests {
             builtin_app_profile_for("Mimestream"),
             Some(BuiltinAppProfile::Mail)
         ));
+    }
+
+    #[test]
+    fn fast_light_rectify_preserves_byte0_kv_cache_and_tightens_sampling() {
+        let base_with_tail = format!(
+            "{}{}# 输入框紧邻前文\n「出字速度比之前要快，」",
+            prompts::fast_light_rectify_system_prompt(),
+            DYNAMIC_PROMPT_TAIL_MARKER
+        );
+        let hotwords = vec!["Stype".to_string(), "Volcengine".to_string()];
+        let (sys, _usr) = compose_polish_prompts(
+            "但是整体的视觉得准确率好低啊",
+            PolishMode::Light,
+            &hotwords,
+            &base_with_tail,
+            &["简体中文".to_string()],
+            ChineseScriptPreference::Simplified,
+            OutputLanguagePreference::Auto,
+            Some("WeChat"),
+            false,
+        );
+        // Byte-0 MUST start with the static FAST_LIGHT_RECTIFY_MARKER
+        assert!(prompts::is_fast_light_rectify_prompt(&sys));
+        assert!(!sys.contains("<!--DYNAMIC_TAIL-->"));
+        // Static hotwords block must precede dynamic app premise & preceding field tail
+        let hw_pos = sys.find("Stype").expect("hotword present");
+        let tail_pos = sys.find("# 输入框紧邻前文").expect("dynamic tail present");
+        assert!(hw_pos < tail_pos);
+
+        let provider = OpenAICompatibleLLMProvider::new(OpenAICompatibleConfig::new(
+            "ark",
+            "Ark",
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "k",
+            "doubao-seed-2-0-mini-260428",
+        ));
+        let body = provider.chat_body(
+            true,
+            vec![
+                json!({ "role": "system", "content": sys }),
+                json!({ "role": "user", "content": prompts::user_prompt("但是整体的视觉得准确率好低啊") }),
+            ],
+        );
+        assert_eq!(body["temperature"], json!(0.1_f32));
+        assert!(body["max_tokens"].as_u64().expect("bounded max_tokens") <= 320);
+        assert_eq!(body["thinking"]["type"], json!("disabled"));
     }
 }

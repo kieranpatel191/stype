@@ -444,6 +444,8 @@ struct StreamState {
     peak_output_rms_milli: AtomicUsize,
     /// 最后一次成功调用 consumer 的时间戳（用于 liveness 检测）
     last_callback_time: Mutex<Option<std::time::Instant>>,
+    /// 48kHz/44.1kHz -> 16kHz 降采样前的四阶抗混叠低通滤波器（消除 zh/ch/sh/z/c/s 齿高频折叠失真）。
+    anti_alias_lpf: Mutex<stype_audio::AntiAliasLowPass>,
     /// 30dB 耳语动态增益与 80Hz 高通抗噪前端（真机流开启；单测合成短脉冲保持直通）。
     whisper_front_end: Option<Mutex<stype_audio::WhisperAudioFrontEnd>>,
 }
@@ -459,6 +461,7 @@ impl StreamState {
             peak_output_rms_milli: AtomicUsize::new(0),
             // 初始化为 None，只有在第一次回调后才开始计时，避免误报慢启动设备
             last_callback_time: Mutex::new(None),
+            anti_alias_lpf: Mutex::new(stype_audio::AntiAliasLowPass::new()),
             whisper_front_end: None,
         }
     }
@@ -484,8 +487,14 @@ fn process_callback(
         return;
     }
 
-    let mono = downmix_to_mono(interleaved, channels);
+    let mut mono = downmix_to_mono(interleaved, channels);
     let input_rms = rms(&mono);
+    if input_sr > TARGET_SAMPLE_RATE {
+        state
+            .anti_alias_lpf
+            .lock()
+            .process(&mut mono, input_sr, TARGET_SAMPLE_RATE);
+    }
 
     let mut resampled = resample_to_target(&mono, input_sr, TARGET_SAMPLE_RATE, state);
     if resampled.is_empty() {

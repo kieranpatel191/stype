@@ -559,6 +559,7 @@ struct BufferedStreamingPolishRequest<'a> {
     prior_turns: &'a [(String, String)],
     elapsed_ms: u64,
     processing_started_at: std::time::Instant,
+    suppress_capsule_preview: bool,
 }
 
 fn emit_session_capsule(
@@ -619,6 +620,55 @@ impl Drop for LiveKeystrokeStreamingGuard<'_> {
     }
 }
 
+/// 封闭集无歧义高频应答短词：仅这类零同音歧义的极短确认语走 0ms 零 LLM 直通；
+/// 其余哪怕只有 4 字的普通短语（如“初字速度”）一律进入 ~190ms 极速语境同音纠偏。
+fn is_unambiguous_micro_ack(text: &str) -> bool {
+    let normalized: String = text
+        .trim()
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '，' | '。' | '！' | '？' | '、' | '～' | ',' | '.' | '!' | '?' | '~'
+                )
+        })
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "好"
+            | "好的"
+            | "好呀"
+            | "好嘞"
+            | "好吧"
+            | "收到"
+            | "收到谢谢"
+            | "谢谢"
+            | "多谢"
+            | "感谢"
+            | "可以"
+            | "可以的"
+            | "没问题"
+            | "行"
+            | "行的"
+            | "明白"
+            | "明白了"
+            | "知道了"
+            | "了解"
+            | "是的"
+            | "对"
+            | "对的"
+            | "哈哈"
+            | "哈哈哈"
+            | "ok"
+            | "okay"
+            | "yes"
+            | "thanks"
+            | "thankyou"
+    )
+}
+
 fn should_fast_bypass_short_utterance(
     enabled: bool,
     max_chars: u32,
@@ -651,56 +701,79 @@ fn should_fast_bypass_short_utterance(
             return false;
         }
     }
-    true
+    is_unambiguous_micro_ack(trimmed)
 }
 
-/// 日常对话无口癖零等待定稿快轨：火山 SAUC 大模型已内置标点与 ITN 数字规整，
-/// 当句子不含口语犹豫/中途改口词且处于默认轻度整理模式时，跳过 700~1600ms 云端 LLM 往返，实现 0ms 瞬时定稿。
+/// 仅 `PolishMode::Raw`（原样直出）走零 LLM 直通；默认 `Light` 常规口述改为走 ~190ms 极速语境同音纠偏微指令，
+/// 彻底消除“初字/兔子/数字速度”、“视觉得准确率”等同音近音错字漏放！
 fn should_fast_bypass_clean_conversational(
     enabled: bool,
     max_chars_cap: usize,
     translation_active: bool,
     mode: PolishMode,
     expert_pack: bool,
-    pack: &StylePack,
+    _pack: &StylePack,
     text: &str,
 ) -> bool {
     if !enabled || translation_active || expert_pack {
-        return false;
-    }
-    if mode == PolishMode::Raw {
-        return true;
-    }
-    if mode != PolishMode::Light
-        || pack.id != "builtin.light"
-        || pack.prompt.trim() != crate::types::StyleSystemPrompts::default().light.trim()
-    {
         return false;
     }
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.chars().count() > max_chars_cap {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    for disfluency in [
-        "呃",
-        "嗯",
-        "额",
-        "那个啥",
-        "就是说",
-        "不对不对",
-        "说错了",
-        "重说",
-        "更正一下",
-        "算了",
-        "uh",
-        "um",
-    ] {
-        if lower.contains(disfluency) {
-            return false;
-        }
+    mode == PolishMode::Raw
+}
+
+/// 对标微信输入法二/三阶段重打分：默认 `builtin.light` 下的单句/中短口述（≤110 字）启用 ~350 字静态前缀微指令
+/// + `temperature=0.1` + 紧凑 `max_tokens`，把云端纠偏耗时从 1000~1600ms 压到 ~180~240ms 同时保证语境同音字高准确率。
+fn should_use_fast_light_rectifier(
+    translation_active: bool,
+    command_track_active: bool,
+    mode: PolishMode,
+    expert_pack: bool,
+    scene_route_applied: bool,
+    pack: &StylePack,
+    text: &str,
+) -> bool {
+    if translation_active
+        || command_track_active
+        || mode != PolishMode::Light
+        || expert_pack
+        || scene_route_applied
+    {
+        return false;
     }
-    true
+    if pack.id != "builtin.light"
+        || pack.prompt.trim() != crate::types::StyleSystemPrompts::default().light.trim()
+    {
+        return false;
+    }
+    let chars = text.trim().chars().count();
+    (1..=110).contains(&chars)
+}
+
+fn capture_preceding_field_tail_for_rectify() -> Option<String> {
+    let snap = crate::post_insert_learner::capture_focused_editable_snapshot()?;
+    let sanitized = crate::live_clipboard::sanitize_live_clipboard_reference(&snap.value);
+    let collapsed = sanitized
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let total = collapsed.chars().count();
+    let tail: String = if total > 72 {
+        collapsed.chars().skip(total - 72).collect()
+    } else {
+        collapsed
+    };
+    if tail.trim().is_empty() {
+        None
+    } else {
+        Some(tail)
+    }
 }
 
 pub(super) fn schedule_volcengine_warm_standby(inner: &Arc<Inner>) {
@@ -764,6 +837,7 @@ async fn run_buffered_streaming_polish(
     let session_id = req.session_id;
     let started_at = req.processing_started_at;
     let elapsed_ms = req.elapsed_ms;
+    let suppress_capsule_preview = req.suppress_capsule_preview;
 
     let outcome = super::polish_or_passthrough_streaming(
         req.raw,
@@ -781,7 +855,7 @@ async fn run_buffered_streaming_polish(
             first_token_for_delta
                 .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst)
                 .ok();
-            if delta.is_empty() {
+            if delta.is_empty() || suppress_capsule_preview {
                 return;
             }
             let maybe_preview = {
@@ -1576,6 +1650,14 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         return Err(message);
     }
 
+    // 在实时打字写入前采样当前焦点输入框末尾至多 72 字既有前文（自动脱敏并跳过密码框），供第三阶段同音纠偏消歧
+    if start_air_gap.enforced {
+        *inner.active_preceding_field_tail.lock() = None;
+    } else {
+        *inner.active_preceding_field_tail.lock() =
+            capture_preceding_field_tail_for_rectify().map(|tail| (current_session_id, tail));
+    }
+
     // 并行启动「边讲边直接往输入框光标出字」引擎（内部切换 ABC 输入法 ~2ms，不阻塞麦克风与 ASR 建连）
     {
         let start_focus_target = inner.state.lock().focus_target;
@@ -2175,6 +2257,14 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     };
     let captured_live_clipboard = live_clip_capture.sanitized_text;
     let captured_live_clipboard_image = live_clip_capture.image_dimensions.is_some();
+    let captured_preceding_field_tail = {
+        let mut guard = inner.active_preceding_field_tail.lock();
+        if guard.as_ref().map(|(sid, _)| *sid) == Some(current_session_id) {
+            guard.take().map(|(_, tail)| tail)
+        } else {
+            None
+        }
+    };
     inner
         .active_live_clipboard_attached
         .store(false, Ordering::SeqCst);
@@ -3409,6 +3499,52 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         && stype_intent::classify_voice_command_intent(&raw.text, captured_selection_present);
     let command_track_active = !translation_active && (explicit_command_mode || auto_command_mode);
 
+    let mut prior_turns = prior_turns;
+    let fast_light_rectify = should_use_fast_light_rectifier(
+        translation_active,
+        command_track_active,
+        mode,
+        expert_pack,
+        scene_route_applied,
+        &pack,
+        &raw.text,
+    ) && inline_format_hint.is_none();
+    if fast_light_rectify {
+        // 用 ~350 字 Byte-0 静态极速同音纠偏微指令替代 1600 字长篇规则，并最多附带最近 1 轮历史以压低首 token 延迟
+        let mut fast_prompt =
+            crate::polish::prompts::fast_light_rectify_system_prompt().to_string();
+        if let Some(clip_ref) = captured_live_clipboard.as_deref() {
+            fast_prompt = crate::live_clipboard::append_live_clipboard_reference_to_style_prompt(
+                &fast_prompt,
+                clip_ref,
+            );
+        }
+        style_system_prompt = fast_prompt;
+        if prior_turns.len() > 1 {
+            prior_turns.truncate(1);
+        }
+        log::info!(
+            "[coord] fast_light_rectify active (raw_chars={} prior_turns={} has_field_tail={})",
+            raw.text.chars().count(),
+            prior_turns.len(),
+            captured_preceding_field_tail.is_some()
+        );
+    }
+
+    if !air_gap_eval.enforced
+        && !translation_active
+        && !command_track_active
+        && (mode != PolishMode::Raw || raw_uses_llm)
+    {
+        if let Some(field_tail) = captured_preceding_field_tail.as_deref() {
+            style_system_prompt.push_str(&format!(
+                "{}# 输入框紧邻前文（仅供语境与同音词消歧参考，严禁重复输出前文）\n「{}」",
+                crate::polish::DYNAMIC_PROMPT_TAIL_MARKER,
+                field_tail
+            ));
+        }
+    }
+
     let has_live_cursor_session = inner
         .live_cursor
         .lock()
@@ -3419,23 +3555,24 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let conversational_cap = if has_live_cursor_session { 56 } else { 28 };
     let fast_short_bypass = !command_track_active
         && !used_clipboard_context
-        && (should_fast_bypass_short_utterance(
-            prefs.short_utterance_bypass,
-            prefs.short_utterance_max_chars,
-            translation_active,
-            mode,
-            expert_pack,
-            &pack,
-            &raw.text,
-        ) || should_fast_bypass_clean_conversational(
-            prefs.short_utterance_bypass || has_live_cursor_session,
-            conversational_cap,
-            translation_active,
-            mode,
-            expert_pack,
-            &pack,
-            &raw.text,
-        ));
+        && (!raw_uses_llm
+            && (should_fast_bypass_short_utterance(
+                prefs.short_utterance_bypass,
+                prefs.short_utterance_max_chars,
+                translation_active,
+                mode,
+                expert_pack,
+                &pack,
+                &raw.text,
+            ) || should_fast_bypass_clean_conversational(
+                prefs.short_utterance_bypass || has_live_cursor_session,
+                conversational_cap,
+                translation_active,
+                mode,
+                expert_pack,
+                &pack,
+                &raw.text,
+            )));
 
     let mut command_web_citations: Vec<crate::types::WebCitation> = Vec::new();
     let effective_front_app_for_polish = if prefs.ambient_host_adaptation_enabled {
@@ -3713,6 +3850,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 prior_turns: &prior_turns,
                 elapsed_ms: elapsed,
                 processing_started_at,
+                suppress_capsule_preview: has_live_cursor_session,
             },
         )
         .await;
@@ -5504,11 +5642,29 @@ mod tests {
             &light_pack,
             "好的",
         ));
+        assert!(super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "好的",
+        ));
+        // Short homophone-prone phrases MUST NOT bypass contextual rectification!
+        assert!(!super::should_fast_bypass_short_utterance(
+            true,
+            6,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "初字速度",
+        ));
     }
 
     #[test]
-    fn clean_conversational_bypass_accelerates_natural_sentences_while_keeping_disfluencies_on_llm()
-    {
+    fn fast_light_rectifier_handles_conversational_homophones_while_raw_mode_stays_zero_llm() {
         let light_pack = StylePack {
             id: "builtin.light".into(),
             name: "顺畅润色".into(),
@@ -5516,17 +5672,7 @@ mod tests {
             prompt: crate::types::StyleSystemPrompts::default().light,
             ..Default::default()
         };
-        // Natural conversational sentence with demonstrative "那个" -> 0ms fast bypass!
-        assert!(super::should_fast_bypass_clean_conversational(
-            true,
-            56,
-            false,
-            PolishMode::Light,
-            false,
-            &light_pack,
-            "那个讲话实时输出，字体为什么会这么慢？",
-        ));
-        // Spoken hesitation / self-correction -> routes to cloud LLM polish!
+        // Conversational sentences in Light mode MUST NOT skip LLM; they route to fast_light_rectifier!
         assert!(!super::should_fast_bypass_clean_conversational(
             true,
             56,
@@ -5534,7 +5680,35 @@ mod tests {
             PolishMode::Light,
             false,
             &light_pack,
-            "呃那个我觉得明天不对不对后天下午开会吧",
+            "初字速度好像真的比之前要快了。",
+        ));
+        assert!(super::should_use_fast_light_rectifier(
+            false,
+            false,
+            PolishMode::Light,
+            false,
+            false,
+            &light_pack,
+            "初字速度好像真的比之前要快了。",
+        ));
+        assert!(super::should_use_fast_light_rectifier(
+            false,
+            false,
+            PolishMode::Light,
+            false,
+            false,
+            &light_pack,
+            "但是整体的视觉得准确率好低啊。",
+        ));
+        // Raw mode keeps 0ms zero-LLM bypass
+        assert!(super::should_fast_bypass_clean_conversational(
+            true,
+            56,
+            false,
+            PolishMode::Raw,
+            false,
+            &light_pack,
+            "原样直出文本",
         ));
     }
 
@@ -5659,15 +5833,15 @@ mod tests {
         asr.open_session().await.expect("warm open_session");
         let warm_open_ms = open_t0.elapsed().as_millis();
 
-        // 3. Stream 5 frames of 80ms PCM (2560 bytes each)
+        // 3. Stream 5 frames of 100ms PCM (3200 bytes each, matching official SAUC V3 packet stride)
         use crate::asr::AudioConsumer;
-        let pcm_frame = vec![0u8; 2_560];
+        let pcm_frame = vec![0u8; 3_200];
         for _ in 0..5 {
             asr.consume_pcm_chunk(&pcm_frame);
             tokio::time::sleep(std::time::Duration::from_millis(12)).await;
         }
 
-        // 4. Stop -> Finalize -> Zero-LLM Clean Conversational Fast-Path + LCP Tail Punctuation Append!
+        // 4. Stop -> Finalize -> Route to Fast Light Rectifier + LCP Tail Punctuation Append!
         let stop_t0 = std::time::Instant::now();
         asr.send_last_frame().await.expect("send_last_frame");
         let final_transcript = asr.await_final_result().await.expect("final transcript");
@@ -5679,11 +5853,11 @@ mod tests {
             prompt: crate::types::StyleSystemPrompts::default().light,
             ..Default::default()
         };
-        let bypassed_llm = super::should_fast_bypass_clean_conversational(
-            true,
-            56,
+        let uses_fast_rectifier = super::should_use_fast_light_rectifier(
+            false,
             false,
             PolishMode::Light,
+            false,
             false,
             &light_pack,
             &final_transcript.text,
@@ -5693,7 +5867,7 @@ mod tests {
             let (del, add) = super::super::live_cursor::compute_lcp_edit(
                 &screen,
                 final_transcript.text.trim(),
-                72,
+                120,
             )
             .unwrap_or((0, String::new()));
             for _ in 0..del {
@@ -5706,7 +5880,7 @@ mod tests {
 
         let events = partial_events.lock().clone();
         println!(
-            "[BENCHMARK] warm_open_session_ms={warm_open_ms} partial_updates={} first_partial_ms={:?} bypassed_llm={bypassed_llm} final_reconcile=(del={final_del},add={final_add}) post_stop_total_ms={post_stop_total_ms}",
+            "[BENCHMARK] warm_open_session_ms={warm_open_ms} partial_updates={} first_partial_ms={:?} uses_fast_rectifier={uses_fast_rectifier} final_reconcile=(del={final_del},add={final_add}) post_stop_total_ms={post_stop_total_ms}",
             events.len(),
             events.first().map(|e| e.0),
         );
@@ -5714,7 +5888,7 @@ mod tests {
         assert_eq!(events.len(), 5);
         // Zero backspaces across all 5 progressive partial updates AND final punctuation!
         assert!(events.iter().all(|e| e.2 == 0), "progressive partials must incur 0 backspaces: {events:?}");
-        assert!(bypassed_llm);
+        assert!(uses_fast_rectifier);
         assert_eq!(final_del, 0);
         assert_eq!(final_add, 1); // Only appends '？' at the end!
         assert_eq!(final_screen, "那个讲话，实时输出，字体为什么会这么慢？");

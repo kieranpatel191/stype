@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use parking_lot::Mutex;
 
 pub mod whisper_agc;
-pub use whisper_agc::WhisperAudioFrontEnd;
+pub use whisper_agc::{AntiAliasLowPass, WhisperAudioFrontEnd};
 
 pub const SAMPLE_RATE_16K: u32 = 16_000;
 pub const BYTES_PER_SAMPLE_I16: usize = 2;
