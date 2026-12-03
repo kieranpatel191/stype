@@ -3654,11 +3654,6 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
 
         let first_token_ms = Arc::new(AtomicU64::new(0));
         let first_token_for_delta = Arc::clone(&first_token_ms);
-        let last_preview_ms = Arc::new(AtomicU64::new(0));
-        let preview_buffer = Arc::new(Mutex::new(String::new()));
-        let preview_buffer_for_delta = Arc::clone(&preview_buffer);
-        let inner_for_preview = Arc::clone(inner);
-        let cancel_for_preview = &session_cancel_token;
         let cancel_for_stream = &session_cancel_token;
         let started_for_delta = processing_started_at;
 
@@ -3669,50 +3664,11 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             &hotword_strs,
             chinese_script_preference,
             llm_thinking_enabled,
-            move |delta: &str| {
+            move |_delta: &str| {
                 let now_ms = elapsed_since(started_for_delta).max(1);
                 first_token_for_delta
                     .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst)
                     .ok();
-                if delta.is_empty() {
-                    return;
-                }
-                let maybe_preview = {
-                    let mut acc = preview_buffer_for_delta.lock();
-                    acc.push_str(delta);
-                    let prev_ms = last_preview_ms.load(Ordering::Relaxed);
-                    if prev_ms == 0
-                        || now_ms.saturating_sub(prev_ms) >= BUFFERED_STREAM_PREVIEW_INTERVAL_MS
-                    {
-                        last_preview_ms.store(now_ms, Ordering::Relaxed);
-                        let compact: String = acc
-                            .trim()
-                            .chars()
-                            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-                            .take(44)
-                            .collect();
-                        if compact.is_empty() {
-                            None
-                        } else {
-                            Some(format!("✦ 生成中：{compact}…"))
-                        }
-                    } else {
-                        None
-                    }
-                };
-                if let Some(msg) = maybe_preview {
-                    if !cancel_for_preview.load(Ordering::SeqCst) {
-                        emit_session_capsule(
-                            &inner_for_preview,
-                            current_session_id,
-                            CapsuleState::Polishing,
-                            0.0,
-                            elapsed,
-                            Some(msg),
-                            None,
-                        );
-                    }
-                }
             },
             move || cancel_for_stream.load(Ordering::SeqCst),
         )
@@ -5151,6 +5107,10 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
         }
         decision
     }) else {
+        // 当处于 Idle 且 AI 生成浮窗 / 选区对比预览处于悬停展示态时，按 Esc 立即关闭浮窗
+        if super::capsule_morph::dismiss_active_morph_if_holding(inner) {
+            log::info!("[coord] Esc dismissed active capsule morph sheet");
+        }
         return;
     };
 

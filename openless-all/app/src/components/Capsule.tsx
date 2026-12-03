@@ -785,6 +785,14 @@ export function Capsule() {
 
   const bottomAnchor = os === 'win' ? hostMetrics.bottomInset : hostMetrics.bottomInset;
   const captionBottomOffset = bottomAnchor + metrics.height + 12;
+  const isFullSheetMorph =
+    morph.kind === 'commandCard' || morph.kind === 'surgicalDiff' || morph.kind === 'offlineRescue';
+  const showBottomPill =
+    !isFullSheetMorph
+    || renderedState === 'recording'
+    || renderedState === 'transcribing'
+    || renderedState === 'polishing';
+  const morphBottomOffset = showBottomPill ? captionBottomOffset : bottomAnchor;
 
   return (
     <div
@@ -807,11 +815,11 @@ export function Capsule() {
         willChange: 'transform, opacity',
       }}
     >
-      {/* Morphing Liquid Capsule deck (Surgical Red/Green Diff, Offline Rescue, X-Ray Revert Pill) */}
+      {/* Morphing Liquid Capsule deck (Unified AI Sheet, Surgical Diff, Offline Rescue, Learned Edit Pill) */}
       <MorphDeck
         os={os}
         morph={morph}
-        bottomOffset={captionBottomOffset}
+        bottomOffset={morphBottomOffset}
         onDismissLocal={() => setMorph({ kind: 'none' })}
       />
 
@@ -916,23 +924,25 @@ export function Capsule() {
         </div>
       )}
 
-      <Pill
-        os={os}
-        state={renderedState}
-        level={leaving ? 0 : level}
-        insertedChars={insertedChars}
-        message={message}
-        liveTranscript={liveTranscriptVisible ? liveTranscript : undefined}
-        captionBottom={captionBottomOffset}
-        commandMode={commandMode}
-        airGapActive={airGapActive}
-        modeLabel={inlineModeLabel}
-        onToggleMode={() => {
-          void toggleDictationCommandMode().then(next => setCommandMode(next));
-        }}
-        onCancel={onCancel}
-        onConfirm={onConfirm}
-      />
+      {showBottomPill && (
+        <Pill
+          os={os}
+          state={renderedState}
+          level={leaving ? 0 : level}
+          insertedChars={insertedChars}
+          message={message}
+          liveTranscript={liveTranscriptVisible ? liveTranscript : undefined}
+          captionBottom={captionBottomOffset}
+          commandMode={commandMode}
+          airGapActive={airGapActive}
+          modeLabel={inlineModeLabel}
+          onToggleMode={() => {
+            void toggleDictationCommandMode().then(next => setCommandMode(next));
+          }}
+          onCancel={onCancel}
+          onConfirm={onConfirm}
+        />
+      )}
 
       <style>{`
         @keyframes capsule-in {

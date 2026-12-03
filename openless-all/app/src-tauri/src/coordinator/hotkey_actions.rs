@@ -185,6 +185,14 @@ pub(super) fn paste_last_result_from_hotkey(inner: &Arc<Inner>) -> Result<(), St
 }
 
 pub(super) async fn accept_latest_scene_suggestion_from_hotkey(inner: &Arc<Inner>) -> Result<(), String> {
+    if inner.capsule_morph.lock().pending_surgical.is_some() {
+        let coord = crate::coordinator::Coordinator {
+            inner: Arc::clone(inner),
+        };
+        let _ = coord.capsule_apply_surgical_edit().await?;
+        log::info!("[coord] Opt+Enter confirmed pending AI morph sheet");
+        return Ok(());
+    }
     let source = latest_scene_suggestion_session(inner)?;
     let route = source
         .scene_recognition_route

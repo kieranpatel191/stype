@@ -142,17 +142,32 @@ pub(super) fn sync_capsule_morph_window_bounds(inner: &Arc<Inner>, expanded: boo
         let Some(monitor) = crate::resolve_capsule_monitor(&window, policy).ok().flatten() else {
             return;
         };
-        let (width, height, bottom_inset) = morph_bounds_for_platform(expanded);
+        if !expanded {
+            // 恢复默认胶囊窗口几何（与 lib.rs 保持单一事实源，严守 66pt 底部避让高度）
+            let translation = inner_for_main.translation_modifier_seen.load(Ordering::SeqCst);
+            let _ = crate::position_capsule_on_monitor(&window, &monitor, translation);
+            *inner_for_main.capsule_layout.lock() = None;
+            return;
+        }
+
+        let (width, height, bottom_clearance) = morph_bounds_for_platform(true);
         let _ = window.set_size(LogicalSize::new(width, height));
 
-        let scale = monitor.scale_factor();
+        let scale = monitor.scale_factor().max(0.5);
         let mon_pos = monitor.position();
         let mon_size = monitor.size();
         let phys_w = (width * scale).round() as i32;
         let phys_h = (height * scale).round() as i32;
-        let bottom_phys = (bottom_inset * scale).round() as i32;
-        let phys_x = mon_pos.x + ((mon_size.width as i32 - phys_w) / 2);
-        let phys_y = mon_pos.y + (mon_size.height as i32 - phys_h - bottom_phys).max(0);
+        let side_margin = (12.0 * scale).round() as i32;
+        let top_margin = (28.0 * scale).round() as i32;
+        let bottom_phys = (bottom_clearance * scale).round() as i32;
+
+        let min_x = mon_pos.x + side_margin;
+        let max_x = (mon_pos.x + mon_size.width as i32 - phys_w - side_margin).max(min_x);
+        let phys_x = (mon_pos.x + ((mon_size.width as i32 - phys_w) / 2)).clamp(min_x, max_x);
+
+        let min_y = mon_pos.y + top_margin;
+        let phys_y = (mon_pos.y + mon_size.height as i32 - phys_h - bottom_phys).max(min_y);
         let _ = window.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
         // Invalidate cached layout so normal positioning refreshes cleanly afterwards
         *inner_for_main.capsule_layout.lock() = None;
@@ -163,7 +178,7 @@ fn morph_bounds_for_platform(expanded: bool) -> (f64, f64, f64) {
     #[cfg(target_os = "windows")]
     {
         if expanded {
-            (468.0, 292.0, 12.0)
+            (500.0, 376.0, 68.0)
         } else {
             (220.0, 84.0, 12.0)
         }
@@ -171,11 +186,33 @@ fn morph_bounds_for_platform(expanded: bool) -> (f64, f64, f64) {
     #[cfg(not(target_os = "windows"))]
     {
         if expanded {
-            (560.0, 326.0, 0.0)
+            // 充足阴影安全边距（548×412）+ 与常规胶囊一致的 66pt 底部 Dock/输入框避让高度，杜绝压挡输入框与四边裁切
+            (548.0, 412.0, 66.0)
         } else {
-            (560.0, 168.0, 0.0)
+            (560.0, 168.0, 66.0)
         }
     }
+}
+
+pub(super) fn dismiss_active_morph_if_holding(inner: &Arc<Inner>) -> bool {
+    let (had_open, was_expanded) = {
+        let mut store = inner.capsule_morph.lock();
+        let holding = store.is_holding_capsule_open() || store.is_expanded();
+        if !holding {
+            (false, false)
+        } else {
+            (true, store.clear_all())
+        }
+    };
+    if !had_open {
+        return false;
+    }
+    if was_expanded {
+        sync_capsule_morph_window_bounds(inner, false);
+    }
+    emit_morph_payload(inner, &CapsuleMorphPayload::None);
+    emit_capsule(inner, CapsuleState::Idle, 0.0, 0, None, None);
+    true
 }
 
 pub(super) fn emit_morph_payload(inner: &Arc<Inner>, payload: &CapsuleMorphPayload) {
@@ -245,23 +282,23 @@ pub(super) fn present_surgical_diff_preview(
     };
 
     sync_capsule_morph_window_bounds(inner, true);
-    emit_capsule(
-        inner,
-        CapsuleState::Done,
-        0.0,
-        0,
-        Some("✦ 预览改写对比 · 确认后替换".to_string()),
-        Some(proposed_text.chars().count() as u32),
-    );
     emit_morph_payload(
         inner,
         &CapsuleMorphPayload::SurgicalDiff {
             session_id,
             instruction,
             original_text,
-            proposed_text,
+            proposed_text: proposed_text.clone(),
             diff,
         },
+    );
+    emit_capsule(
+        inner,
+        CapsuleState::Done,
+        0.0,
+        0,
+        None,
+        Some(proposed_text.chars().count() as u32),
     );
     schedule_morph_expiry(inner, epoch, SURGICAL_PREVIEW_HOLD_MS);
 }
@@ -294,19 +331,7 @@ pub(super) fn present_command_card_preview(
     };
 
     sync_capsule_morph_window_bounds(inner, true);
-    let msg = if citations.is_empty() {
-        "✦ AI 生成就绪 · 确认后填入光标".to_string()
-    } else {
-        format!("✦ 已联网参考 {} 处来源 · 可净文填入", citations.len())
-    };
-    emit_capsule(
-        inner,
-        CapsuleState::Done,
-        0.0,
-        0,
-        Some(msg),
-        Some(output_text.chars().count() as u32),
-    );
+    let char_count = output_text.chars().count() as u32;
     emit_morph_payload(
         inner,
         &CapsuleMorphPayload::CommandCard {
@@ -315,6 +340,14 @@ pub(super) fn present_command_card_preview(
             output_text,
             citations,
         },
+    );
+    emit_capsule(
+        inner,
+        CapsuleState::Done,
+        0.0,
+        0,
+        None,
+        Some(char_count),
     );
     schedule_morph_expiry(inner, epoch, COMMAND_CARD_HOLD_MS);
 }
