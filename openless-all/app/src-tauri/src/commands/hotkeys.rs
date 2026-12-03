@@ -1674,6 +1674,9 @@ pub fn resolve_hotkey_conflict(
                 crate::types::HotkeyTrigger::LeftOption => "LeftOption",
                 crate::types::HotkeyTrigger::LeftControl => "LeftControl",
                 crate::types::HotkeyTrigger::Fn => "Fn",
+                crate::types::HotkeyTrigger::MouseMiddle => "MouseMiddle",
+                crate::types::HotkeyTrigger::MouseBack => "Mouse4",
+                crate::types::HotkeyTrigger::MouseForward => "Mouse5",
                 crate::types::HotkeyTrigger::Custom => return Err("不支持直接换绑为空自定义键".into()),
             };
             prefs.hotkey.trigger = trigger;

@@ -2161,6 +2161,15 @@ pub struct UserPreferences {
     /// 选中文本使用 ✦ AI 改写时，先在悬浮胶囊展示红绿对比（Surgical Diff）确认后再替换原文（默认开启）。
     #[serde(default = "default_true")]
     pub surgical_diff_preview_enabled: bool,
+    /// 30dB 小声耳语动态增益与 80Hz 高通抗噪（默认开启）。
+    #[serde(default = "default_true")]
+    pub whisper_mode_agc_enabled: bool,
+    /// L1 零配置宿主软件语气排版自适应（微信口语 / 邮件得体 / IDE技术条理 / 文档分段，默认开启）。
+    #[serde(default = "default_true")]
+    pub ambient_host_adaptation_enabled: bool,
+    /// 悬浮胶囊实时字幕模式：smart（闲聊隐藏防分心，指令/翻译/长句自动展开）| always | off。
+    #[serde(default)]
+    pub live_transcript_mode: LiveTranscriptMode,
     /// 历史记录保留天数。0 = 不按时间清理（仅受 200 条上限）。默认 7 天。
     /// 写入新条目时执行清理，避免后台轮询。
     #[serde(default = "default_history_retention_days")]
@@ -2485,6 +2494,11 @@ struct UserPreferencesWire {
     auto_check_updates: bool,
     #[serde(default = "default_true")]
     surgical_diff_preview_enabled: bool,
+    #[serde(default = "default_true")]
+    whisper_mode_agc_enabled: bool,
+    #[serde(default = "default_true")]
+    ambient_host_adaptation_enabled: bool,
+    live_transcript_mode: Option<LiveTranscriptMode>,
     #[serde(default = "default_history_retention_days")]
     history_retention_days: u32,
     #[serde(default = "default_polish_context_window_minutes")]
@@ -2615,6 +2629,9 @@ impl Default for UserPreferencesWire {
             update_channel: prefs.update_channel,
             auto_check_updates: prefs.auto_check_updates,
             surgical_diff_preview_enabled: prefs.surgical_diff_preview_enabled,
+            whisper_mode_agc_enabled: prefs.whisper_mode_agc_enabled,
+            ambient_host_adaptation_enabled: prefs.ambient_host_adaptation_enabled,
+            live_transcript_mode: Some(prefs.live_transcript_mode),
             history_retention_days: prefs.history_retention_days,
             polish_context_window_minutes: prefs.polish_context_window_minutes,
             start_minimized: prefs.start_minimized,
@@ -2760,6 +2777,24 @@ impl<'de> Deserialize<'de> for UserPreferences {
             update_channel: wire.update_channel,
             auto_check_updates: wire.auto_check_updates,
             surgical_diff_preview_enabled: wire.surgical_diff_preview_enabled,
+            whisper_mode_agc_enabled: wire.whisper_mode_agc_enabled,
+            ambient_host_adaptation_enabled: wire.ambient_host_adaptation_enabled,
+            live_transcript_mode: match wire.live_transcript_mode {
+                Some(mode) => {
+                    if !wire.show_live_transcript && mode != LiveTranscriptMode::Off {
+                        LiveTranscriptMode::Off
+                    } else {
+                        mode
+                    }
+                }
+                None => {
+                    if wire.show_live_transcript {
+                        LiveTranscriptMode::Smart
+                    } else {
+                        LiveTranscriptMode::Off
+                    }
+                }
+            },
             history_retention_days: wire.history_retention_days,
             polish_context_window_minutes: wire.polish_context_window_minutes,
             start_minimized: wire.start_minimized,
@@ -3320,6 +3355,9 @@ impl Default for UserPreferences {
             update_channel: UpdateChannel::default(),
             auto_check_updates: true,
             surgical_diff_preview_enabled: true,
+            whisper_mode_agc_enabled: true,
+            ambient_host_adaptation_enabled: true,
+            live_transcript_mode: LiveTranscriptMode::Smart,
             history_retention_days: default_history_retention_days(),
             polish_context_window_minutes: default_polish_context_window_minutes(),
             start_minimized: false,
@@ -3505,6 +3543,24 @@ fn display_primary(primary: &str) -> String {
     trimmed.to_string()
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveTranscriptMode {
+    #[default]
+    Smart,
+    Always,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebCitation {
+    pub title: String,
+    pub domain: String,
+    pub url: String,
+    pub snippet: String,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum HotkeyTrigger {
@@ -3515,7 +3571,19 @@ pub enum HotkeyTrigger {
     RightCommand,
     Fn,
     RightAlt, // Windows synonym for RightOption
+    MouseMiddle,
+    MouseBack,
+    MouseForward,
     Custom,
+}
+
+impl HotkeyTrigger {
+    pub fn is_mouse_button(self) -> bool {
+        matches!(
+            self,
+            HotkeyTrigger::MouseMiddle | HotkeyTrigger::MouseBack | HotkeyTrigger::MouseForward
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -3626,6 +3694,9 @@ fn legacy_trigger_code(trigger: HotkeyTrigger) -> &'static str {
         HotkeyTrigger::Fn => "ControlRight",
         #[cfg(not(target_os = "windows"))]
         HotkeyTrigger::Fn => "Fn",
+        HotkeyTrigger::MouseMiddle => "MouseMiddle",
+        HotkeyTrigger::MouseBack => "Mouse4",
+        HotkeyTrigger::MouseForward => "Mouse5",
         HotkeyTrigger::Custom => "",
     }
 }
@@ -3728,6 +3799,9 @@ impl HotkeyCapability {
                     HotkeyTrigger::LeftControl,
                     HotkeyTrigger::RightCommand,
                     HotkeyTrigger::Fn,
+                    HotkeyTrigger::MouseBack,
+                    HotkeyTrigger::MouseForward,
+                    HotkeyTrigger::MouseMiddle,
                     HotkeyTrigger::Custom,
                 ],
                 requires_accessibility_permission: true,
@@ -3747,6 +3821,9 @@ impl HotkeyCapability {
                     HotkeyTrigger::RightAlt,
                     HotkeyTrigger::LeftControl,
                     HotkeyTrigger::RightCommand,
+                    HotkeyTrigger::MouseBack,
+                    HotkeyTrigger::MouseForward,
+                    HotkeyTrigger::MouseMiddle,
                     HotkeyTrigger::Custom,
                 ],
                 requires_accessibility_permission: false,

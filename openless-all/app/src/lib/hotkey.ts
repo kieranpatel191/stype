@@ -143,8 +143,9 @@ export function getHotkeyCodeLabel(code: string): string {
     NumpadDivide: 'Num/',
     NumpadDecimal: 'Num.',
     NumpadEnter: 'NumEnter',
-    Mouse4: 'Mouse4',
-    Mouse5: 'Mouse5',
+    MouseMiddle: i18n.t('hotkey.triggers.mouseMiddle'),
+    Mouse4: i18n.t('hotkey.triggers.mouseBack'),
+    Mouse5: i18n.t('hotkey.triggers.mouseForward'),
     Backquote: '`',
     Minus: '-',
     Equal: '=',
@@ -182,6 +183,12 @@ function legacyTriggerCode(trigger: HotkeyTrigger | null | undefined): string | 
       return 'MetaRight';
     case 'fn':
       return 'Fn';
+    case 'mouseMiddle':
+      return 'MouseMiddle';
+    case 'mouseBack':
+      return 'Mouse4';
+    case 'mouseForward':
+      return 'Mouse5';
     default:
       return null;
   }
@@ -288,6 +295,12 @@ function formatPrimary(primary: string): string {
     case 'leftcontrol': return isMac ? 'Left ⌃' : 'Left Ctrl';
     case 'rightcommand': return isMac ? 'Right ⌘' : (currentPlatform().isWindows ? 'Right Win' : 'Right Super');
     case 'fn': return 'Fn';
+    case 'mousemiddle':
+    case 'mouse3': return i18n.t('hotkey.triggers.mouseMiddle');
+    case 'mouse4':
+    case 'mouseback': return i18n.t('hotkey.triggers.mouseBack');
+    case 'mouse5':
+    case 'mouseforward': return i18n.t('hotkey.triggers.mouseForward');
     case 'shift': return isMac ? '⇧' : 'Shift';
   }
   return trimmed;

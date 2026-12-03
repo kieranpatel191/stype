@@ -244,6 +244,9 @@ fn trigger_primary_name(trigger: HotkeyTrigger) -> &'static str {
         HotkeyTrigger::LeftControl => "LeftControl",
         HotkeyTrigger::RightCommand => "RightCommand",
         HotkeyTrigger::Fn => "Fn",
+        HotkeyTrigger::MouseMiddle => "MouseMiddle",
+        HotkeyTrigger::MouseBack => "Mouse4",
+        HotkeyTrigger::MouseForward => "Mouse5",
         HotkeyTrigger::Custom => "",
     }
 }

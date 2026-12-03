@@ -328,8 +328,6 @@ function RecordingSection() {
     savePrefs({ ...prefs, hotkey: { ...prefs.hotkey, mode } });
   const onShowCapsuleChange = (showCapsule: boolean) =>
     savePrefs({ ...prefs, showCapsule });
-  const onShowLiveTranscriptChange = (showLiveTranscript: boolean) =>
-    savePrefs({ ...prefs, showLiveTranscript });
   const onMuteDuringRecordingChange = (muteDuringRecording: boolean) =>
     savePrefs({ ...prefs, muteDuringRecording });
   const onMicrophoneDeviceChange = (microphoneDeviceName: string) =>
@@ -406,6 +404,7 @@ function RecordingSection() {
       <SettingRow label={t('settings.recording.hotkeyLabel')} desc={hotkeyDesc}>
         <ShortcutRecorder
           value={prefs.dictationHotkey}
+          allowMouseQuickPick
           onSave={async binding => {
             await setDictationHotkey(binding);
             await savePrefs({ ...prefs, dictationHotkey: binding });
@@ -495,6 +494,15 @@ function RecordingSection() {
           }}
         />
       )}
+      <SettingRow
+        label={t('settings.recording.whisperAgcLabel')}
+        desc={t('settings.recording.whisperAgcDesc')}
+      >
+        <Toggle
+          on={prefs.whisperModeAgcEnabled ?? true}
+          onToggle={next => void savePrefs({ ...prefs, whisperModeAgcEnabled: next })}
+        />
+      </SettingRow>
       <SettingRow label={t('settings.recording.capsuleLabel')} desc={t('settings.recording.capsuleDesc')}>
         <Toggle on={prefs.showCapsule} onToggle={onShowCapsuleChange} />
       </SettingRow>
@@ -502,10 +510,45 @@ function RecordingSection() {
         label={t('settings.recording.liveTranscriptLabel')}
         desc={t('settings.recording.liveTranscriptDesc')}
       >
-        <Toggle
-          on={prefs.showLiveTranscript ?? true}
-          onToggle={onShowLiveTranscriptChange}
-        />
+        <div style={{ display: 'inline-flex', padding: 2, borderRadius: 'var(--ol-r-md)', background: 'var(--ol-line-soft)', gap: 2 }}>
+          {([
+            ['smart', t('settings.recording.liveTranscriptSmart')],
+            ['always', t('settings.recording.liveTranscriptAlways')],
+            ['off', t('settings.recording.liveTranscriptOff')],
+          ] as const).map(([modeId, modeLabel]) => {
+            const currentMode = !(prefs.showLiveTranscript ?? true)
+              ? 'off'
+              : (prefs.liveTranscriptMode ?? 'smart');
+            const active = currentMode === modeId;
+            return (
+              <button
+                key={modeId}
+                type="button"
+                onClick={() =>
+                  void savePrefs({
+                    ...prefs,
+                    showLiveTranscript: modeId !== 'off',
+                    liveTranscriptMode: modeId,
+                  })
+                }
+                style={{
+                  padding: '4px 10px',
+                  fontSize: 11.5,
+                  fontWeight: active ? 600 : 450,
+                  border: 0,
+                  borderRadius: 'var(--ol-r-sm)',
+                  fontFamily: 'inherit',
+                  background: active ? 'var(--ol-surface)' : 'transparent',
+                  color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                  boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {modeLabel}
+              </button>
+            );
+          })}
+        </div>
       </SettingRow>
       <SettingRow
         label={t('settings.recording.muteDuringRecordingLabel')}
@@ -1222,6 +1265,9 @@ function inferLegacyTrigger(codes: string[], fallback: HotkeyTrigger): HotkeyTri
   if (codes.includes('AltLeft')) return 'leftOption';
   if (codes.includes('MetaRight')) return 'rightCommand';
   if (codes.includes('Fn')) return 'fn';
+  if (codes.includes('MouseMiddle')) return 'mouseMiddle';
+  if (codes.includes('Mouse4')) return 'mouseBack';
+  if (codes.includes('Mouse5')) return 'mouseForward';
   return fallback;
 }
 
@@ -1238,6 +1284,7 @@ function normalizeKeyboardHotkeyCode(event: KeyboardEvent): string | null {
 }
 
 function mouseButtonToHotkeyCode(button: number): string | null {
+  if (button === 1) return 'MouseMiddle';
   if (button === 3) return 'Mouse4';
   if (button === 4) return 'Mouse5';
   return null;

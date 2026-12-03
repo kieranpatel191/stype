@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
 
+pub mod whisper_agc;
+pub use whisper_agc::WhisperAudioFrontEnd;
+
 pub const SAMPLE_RATE_16K: u32 = 16_000;
 pub const BYTES_PER_SAMPLE_I16: usize = 2;
 /// 320 ms pre-roll at 16 kHz mono i16 = 5,120 samples = 10,240 bytes.

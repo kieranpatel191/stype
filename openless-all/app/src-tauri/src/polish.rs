@@ -1916,16 +1916,16 @@ impl BuiltinAppProfile {
     fn instruction(self) -> &'static str {
         match self {
             Self::Developer => {
-                "应用语境：代码/IDE。优先保留英文 API、变量名、命令、文件名和技术缩写；输出要短、明确、可直接粘贴进代码注释、commit、issue 或 prompt；不要补寒暄。"
+                "应用语境：代码/IDE。优先保留英文 API、变量名、命令、文件名和技术缩写；中途改口以最终意图为准；单句短指令保持简明，包含多项需求或步骤的长口述自动整理为清晰编号要点（1. 2. 3.）；不要补寒暄。"
             }
             Self::Chat => {
-                "应用语境：即时聊天。语气自然、简短、像真人回复；保留用户原意和称呼；不要过度正式或把口语改成公文。"
+                "应用语境：即时聊天。语气自然、简短、像真人回复；保留用户原意和称呼，剔除口头禅并消解中途改口（以最后改口为准）；不要过度正式或把口语改成公文。"
             }
             Self::Mail => {
-                "应用语境：邮件。表达清楚、礼貌、克制；保留必要上下文和行动项；不要替用户添加不存在的承诺。"
+                "应用语境：邮件。表达清楚、礼貌、克制；保留必要上下文、时间节点和行动项；不要替用户添加不存在的承诺。"
             }
             Self::Document => {
-                "应用语境：文档/笔记。更重视结构、标题和列表；保留术语一致性；不要把短记录扩写成长文章，除非用户明确要求。"
+                "应用语境：文档/笔记。更重视结构、标题和列表；保留术语一致性并消解中途改口；不要把短记录扩写成长文章，除非用户明确要求。"
             }
         }
     }
@@ -1941,19 +1941,30 @@ fn builtin_app_profile_for(front_app: &str) -> Option<BuiltinAppProfile> {
         &app,
         &[
             "cursor",
+            "com.todesktop.230313mzl4w4u92",
             "codex",
             "com.openai.codex",
+            "antigravity",
+            "windsurf",
+            "zed",
+            "dev.zed.zed",
+            "claude",
             "visual studio code",
+            "com.microsoft.vscode",
             "vscode",
             "vs code",
             "xcode",
+            "com.apple.dt.xcode",
             "jetbrains",
             "intellij",
             "pycharm",
             "webstorm",
+            "goland",
             "terminal",
+            "com.apple.terminal",
             "iterm",
             "warp",
+            "ghostty",
         ],
     ) {
         return Some(BuiltinAppProfile::Developer);
@@ -1961,7 +1972,22 @@ fn builtin_app_profile_for(front_app: &str) -> Option<BuiltinAppProfile> {
     if app_contains_any(
         &app,
         &[
-            "wechat", "微信", "feishu", "飞书", "slack", "discord", "telegram", "messages",
+            "wechat",
+            "com.tencent.xinwechat",
+            "微信",
+            "feishu",
+            "lark",
+            "com.electron.lark",
+            "飞书",
+            "钉钉",
+            "dingtalk",
+            "qq",
+            "slack",
+            "com.tinyspeck.slackmacgap",
+            "discord",
+            "telegram",
+            "messages",
+            "com.apple.mobilesms",
             "whatsapp",
         ],
     ) {
@@ -1969,7 +1995,20 @@ fn builtin_app_profile_for(front_app: &str) -> Option<BuiltinAppProfile> {
     }
     if app_contains_any(
         &app,
-        &["mail", "邮件", "outlook", "gmail", "spark", "superhuman"],
+        &[
+            "mail",
+            "com.apple.mail",
+            "邮件",
+            "outlook",
+            "com.microsoft.outlook",
+            "gmail",
+            "spark",
+            "readdle.smartemail",
+            "thunderbird",
+            "foxmail",
+            "mimestream",
+            "superhuman",
+        ],
     ) {
         return Some(BuiltinAppProfile::Mail);
     }
@@ -1977,15 +2016,29 @@ fn builtin_app_profile_for(front_app: &str) -> Option<BuiltinAppProfile> {
         &app,
         &[
             "notion",
+            "notion.id",
             "obsidian",
+            "md.obsidian",
             "word",
+            "com.microsoft.word",
+            "wps",
+            "com.kingsoft.wpsoffice.mac",
             "pages",
+            "com.apple.iwork.pages",
             "google docs",
             "typora",
             "markdown",
+            "craft",
+            "logseq",
             "bear",
             "notes",
+            "com.apple.notes",
             "备忘录",
+            "语雀",
+            "yuque",
+            "linear",
+            "com.linear",
+            "figma",
         ],
     ) {
         return Some(BuiltinAppProfile::Document);
@@ -2194,6 +2247,66 @@ pub(crate) fn assemble_polish_system_prompt(
     }
 }
 
+/// 双向智能互译路由：当用户按住翻译热键时，若口述文本本身已经完全处于目标语言（例如目标设为 English，
+/// 但用户这次读了一整句纯英文），自动反向互译回用户的第一工作语言（如简体中文），实现单键双向互译！
+pub(crate) fn resolve_bidirectional_target_language(
+    raw_text: &str,
+    target_language: &str,
+    working_languages: &[String],
+) -> String {
+    let target_trim = target_language.trim();
+    if target_trim.is_empty() {
+        return String::new();
+    }
+    let target_lower = target_trim.to_lowercase();
+    let cjk_count = raw_text
+        .chars()
+        .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .count();
+    let latin_count = raw_text.chars().filter(|c| c.is_ascii_alphabetic()).count();
+
+    let target_is_english = matches!(
+        target_lower.as_str(),
+        "english" | "en" | "英语" | "英文" | "美式英语" | "英式英语"
+    );
+    let target_is_chinese = matches!(
+        target_lower.as_str(),
+        "简体中文" | "繁體中文" | "繁体中文" | "中文" | "汉语" | "zh" | "zh-cn" | "zh-tw" | "chinese"
+    );
+
+    if target_is_english && cjk_count == 0 && latin_count >= 6 {
+        return working_languages
+            .iter()
+            .map(|s| s.trim())
+            .find(|s| {
+                !s.is_empty()
+                    && !matches!(
+                        s.to_lowercase().as_str(),
+                        "english" | "en" | "英语" | "英文"
+                    )
+            })
+            .unwrap_or("简体中文")
+            .to_string();
+    }
+
+    if target_is_chinese && cjk_count >= 4 && latin_count * 2 <= cjk_count {
+        return working_languages
+            .iter()
+            .map(|s| s.trim())
+            .find(|s| {
+                !s.is_empty()
+                    && !matches!(
+                        s.to_lowercase().as_str(),
+                        "简体中文" | "繁體中文" | "繁体中文" | "中文" | "zh" | "chinese"
+                    )
+            })
+            .unwrap_or("English")
+            .to_string();
+    }
+
+    target_trim.to_string()
+}
+
 pub(crate) fn compose_translate_prompts(
     raw_text: &str,
     target_language: &str,
@@ -2201,7 +2314,9 @@ pub(crate) fn compose_translate_prompts(
     chinese_script_preference: ChineseScriptPreference,
     front_app: Option<&str>,
 ) -> (String, String) {
-    let mut system_prompt = prompts::translate_system_prompt(target_language);
+    let effective_target =
+        resolve_bidirectional_target_language(raw_text, target_language, working_languages);
+    let mut system_prompt = prompts::translate_system_prompt(&effective_target);
     if let Some(premise) = context_premise(
         working_languages,
         chinese_script_preference,
@@ -3877,5 +3992,50 @@ mod tests {
         assert!(usr_sel.contains("【用户指令】\n把这段话翻译成英文并改得更礼貌"));
         // Identical clipboard text must be deduplicated when matching selection.
         assert!(!usr_sel.contains("剪贴板参考上下文"));
+    }
+
+    #[test]
+    fn bidirectional_translation_flips_english_speech_back_to_primary_working_language() {
+        let working = vec!["简体中文".to_string(), "English".to_string()];
+        assert_eq!(
+            resolve_bidirectional_target_language(
+                "Molly我们明天四点在场馆门口见",
+                "English",
+                &working
+            ),
+            "English"
+        );
+        assert_eq!(
+            resolve_bidirectional_target_language(
+                "Please reschedule the deployment to Thursday afternoon",
+                "English",
+                &working
+            ),
+            "简体中文"
+        );
+        assert_eq!(
+            resolve_bidirectional_target_language("今天下午三点开评审会", "简体中文", &working),
+            "English"
+        );
+    }
+
+    #[test]
+    fn expanded_l1_app_catalog_matches_modern_ides_and_messengers() {
+        assert!(matches!(
+            builtin_app_profile_for("Antigravity"),
+            Some(BuiltinAppProfile::Developer)
+        ));
+        assert!(matches!(
+            builtin_app_profile_for("com.tencent.xinWeChat"),
+            Some(BuiltinAppProfile::Chat)
+        ));
+        assert!(matches!(
+            builtin_app_profile_for("DingTalk"),
+            Some(BuiltinAppProfile::Chat)
+        ));
+        assert!(matches!(
+            builtin_app_profile_for("Mimestream"),
+            Some(BuiltinAppProfile::Mail)
+        ));
     }
 }

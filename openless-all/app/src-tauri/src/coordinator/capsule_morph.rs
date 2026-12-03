@@ -20,8 +20,10 @@ use crate::types::{
 };
 
 const SURGICAL_PREVIEW_HOLD_MS: u64 = 60_000;
+const COMMAND_CARD_HOLD_MS: u64 = 75_000;
 const OFFLINE_RESCUE_HOLD_MS: u64 = 14_000;
 const XRAY_TOAST_HOLD_MS: u64 = 4_200;
+const LEARNED_EDIT_HOLD_MS: u64 = 7_500;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -34,6 +36,13 @@ pub enum CapsuleMorphPayload {
         original_text: String,
         proposed_text: String,
         diff: stype_intent::SurgicalDiffPreview,
+    },
+    #[serde(rename_all = "camelCase")]
+    CommandCard {
+        session_id: String,
+        instruction: String,
+        output_text: String,
+        citations: Vec<crate::types::WebCitation>,
     },
     #[serde(rename_all = "camelCase")]
     OfflineRescue {
@@ -49,6 +58,15 @@ pub enum CapsuleMorphPayload {
         auto_guarded: bool,
         style_label: String,
         can_revert_raw: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    LearnedEdit {
+        edit_id: String,
+        edit_kind: crate::types::StyleEditLearningKind,
+        summary: String,
+        wrong: Option<String>,
+        right: Option<String>,
+        app_name: Option<String>,
     },
 }
 
@@ -147,7 +165,7 @@ fn morph_bounds_for_platform(expanded: bool) -> (f64, f64, f64) {
     #[cfg(target_os = "windows")]
     {
         if expanded {
-            (468.0, 276.0, 12.0)
+            (468.0, 292.0, 12.0)
         } else {
             (220.0, 84.0, 12.0)
         }
@@ -155,7 +173,7 @@ fn morph_bounds_for_platform(expanded: bool) -> (f64, f64, f64) {
     #[cfg(not(target_os = "windows"))]
     {
         if expanded {
-            (560.0, 312.0, 0.0)
+            (560.0, 326.0, 0.0)
         } else {
             (560.0, 168.0, 0.0)
         }
@@ -248,6 +266,96 @@ pub(super) fn present_surgical_diff_preview(
         },
     );
     schedule_morph_expiry(inner, epoch, SURGICAL_PREVIEW_HOLD_MS);
+}
+
+pub(super) fn present_command_card_preview(
+    inner: &Arc<Inner>,
+    focus_target: Option<usize>,
+    front_app_bundle_id: Option<String>,
+    instruction: String,
+    output_text: String,
+    citations: Vec<crate::types::WebCitation>,
+    prepared_session: DictationSession,
+    prepared_card: DictationResultCardPayload,
+) {
+    let session_id = prepared_session.id.clone();
+    let epoch = {
+        let mut store = inner.capsule_morph.lock();
+        let ep = store.next_epoch();
+        store.active_hold_epoch = Some(ep);
+        store.expanded_bounds = true;
+        store.pending_rescue = None;
+        store.pending_surgical = Some(PendingSurgicalEdit {
+            focus_target,
+            front_app_bundle_id,
+            proposed_text: output_text.clone(),
+            prepared_session,
+            prepared_card,
+        });
+        ep
+    };
+
+    sync_capsule_morph_window_bounds(inner, true);
+    let msg = if citations.is_empty() {
+        "✦ AI 生成就绪 · 确认后填入光标".to_string()
+    } else {
+        format!("✦ 已联网参考 {} 处来源 · 可净文填入", citations.len())
+    };
+    emit_capsule(
+        inner,
+        CapsuleState::Done,
+        0.0,
+        0,
+        Some(msg),
+        Some(output_text.chars().count() as u32),
+    );
+    emit_morph_payload(
+        inner,
+        &CapsuleMorphPayload::CommandCard {
+            session_id,
+            instruction,
+            output_text,
+            citations,
+        },
+    );
+    schedule_morph_expiry(inner, epoch, COMMAND_CARD_HOLD_MS);
+}
+
+pub(super) fn present_learned_edit_toast(
+    inner: &Arc<Inner>,
+    edit: crate::types::ObservedPostInsertEdit,
+) {
+    let epoch = {
+        let mut store = inner.capsule_morph.lock();
+        if store.pending_surgical.is_some() || store.pending_rescue.is_some() {
+            return;
+        }
+        let ep = store.next_epoch();
+        store.active_hold_epoch = Some(ep);
+        store.expanded_bounds = false;
+        ep
+    };
+
+    emit_capsule(
+        inner,
+        CapsuleState::Done,
+        0.0,
+        0,
+        Some("💡 检测到改字 · 可一键记入词库".to_string()),
+        None,
+    );
+    emit_morph_payload(
+        inner,
+        &CapsuleMorphPayload::LearnedEdit {
+            edit_id: edit.id,
+            edit_kind: edit.candidate.kind,
+            summary: edit.candidate.summary,
+            wrong: edit.candidate.wrong,
+            right: edit.candidate.right,
+            app_name: edit.app_name,
+        },
+    );
+    schedule_morph_expiry(inner, epoch, LEARNED_EDIT_HOLD_MS);
 }
 
 pub(super) fn present_offline_rescue(
@@ -614,5 +722,102 @@ impl Coordinator {
         );
         schedule_capsule_idle(&self.inner, 1400);
         Ok(raw_clean)
+    }
+
+    /// 上屏后 8 秒改字观测胶囊直通入库：一键把手工纠正的词条同时写入个人词典（热词+同音索引）与纠错规则！
+    pub fn capsule_accept_learned_edit(&self, edit_id: String) -> Result<String, String> {
+        let found = {
+            let mut learner = self.inner.post_insert_learning.lock();
+            let item = learner
+                .list()
+                .into_iter()
+                .find(|e| e.id == edit_id)
+                .ok_or_else(|| "该改字学习建议已过期或已处理".to_string())?;
+            let _ = learner.dismiss(&edit_id);
+            item
+        };
+        crate::coordinator::emit_style_learning_updated(&self.inner);
+
+        let was_expanded = self.inner.capsule_morph.lock().clear_all();
+        if was_expanded {
+            sync_capsule_morph_window_bounds(&self.inner, false);
+        }
+        emit_morph_payload(&self.inner, &CapsuleMorphPayload::None);
+
+        let cand = found.candidate;
+        let toast = match cand.kind {
+            crate::types::StyleEditLearningKind::Replacement => {
+                let wrong = cand.wrong.unwrap_or_default().trim().to_string();
+                let right = cand.right.unwrap_or_default().trim().to_string();
+                if right.is_empty() {
+                    return Err("目标词条为空".into());
+                }
+                if !wrong.is_empty() && wrong != right {
+                    let _ = self.inner.correction_rules.add(wrong.clone(), right.clone());
+                }
+                let wrong_vec = if wrong.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![wrong]
+                };
+                let app_vec = cand
+                    .scope_app
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| vec![s.to_string()])
+                    .unwrap_or_default();
+                // Ignore duplicate error if already in dictionary; correction rule still applies
+                let _ = self.inner.vocab.add(
+                    right.clone(),
+                    Some("改字自动学习".into()),
+                    Vec::new(),
+                    wrong_vec,
+                    app_vec,
+                    crate::types::TermPriority::Normal,
+                );
+                format!("✓ 已记入词库：{right}")
+            }
+            crate::types::StyleEditLearningKind::BlockedExpression => {
+                if let Some(blocked) = cand.blocked.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    if let Ok(mut profile) = self.inner.style_memory.get() {
+                        profile.enabled = true;
+                        if !profile.blocked_expressions.contains(&blocked) {
+                            profile.blocked_expressions.push(blocked.clone());
+                        }
+                        let _ = self.inner.style_memory.save(profile);
+                    }
+                    format!("✓ 已记住禁用表达：{blocked}")
+                } else {
+                    "✓ 已记入表达习惯".to_string()
+                }
+            }
+            crate::types::StyleEditLearningKind::ScopedAppHabit => {
+                if let Ok(mut profile) = self.inner.style_memory.get() {
+                    profile.enabled = true;
+                    let summary = cand.summary.trim().to_string();
+                    if !summary.is_empty() && !profile.global_summary.contains(&summary) {
+                        if profile.global_summary.trim().is_empty() {
+                            profile.global_summary = summary;
+                        } else {
+                            profile.global_summary = format!("{}\n{}", profile.global_summary.trim(), summary);
+                        }
+                    }
+                    let _ = self.inner.style_memory.save(profile);
+                }
+                "✓ 已记入表达习惯".to_string()
+            }
+        };
+
+        emit_capsule(
+            &self.inner,
+            CapsuleState::Done,
+            0.0,
+            0,
+            Some(toast.clone()),
+            None,
+        );
+        schedule_capsule_idle(&self.inner, 1300);
+        Ok(toast)
     }
 }

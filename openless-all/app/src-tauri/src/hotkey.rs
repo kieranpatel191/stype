@@ -443,9 +443,12 @@ pub(crate) mod platform {
 
     const KEY_DOWN: CgEventType = 10;
     const FLAGS_CHANGED: CgEventType = 12;
+    const OTHER_MOUSE_DOWN: CgEventType = 25;
+    const OTHER_MOUSE_UP: CgEventType = 26;
     const TAP_DISABLED_BY_TIMEOUT: CgEventType = 0xFFFF_FFFE;
     const TAP_DISABLED_BY_USER_INPUT: CgEventType = 0xFFFF_FFFF;
 
+    const MOUSE_EVENT_BUTTON_NUMBER: CgEventField = 3;
     const KEYBOARD_EVENT_KEYCODE: CgEventField = 9;
 
     const FLAG_MASK_SHIFT: CgEventFlags = 0x0002_0000;
@@ -508,7 +511,10 @@ pub(crate) mod platform {
         tx: Sender<HotkeyEvent>,
         status_tx: StartupTx<Arc<MacShutdownHandles>>,
     ) {
-        let mask: CgEventMask = (1u64 << FLAGS_CHANGED) | (1u64 << KEY_DOWN);
+        let mask: CgEventMask = (1u64 << FLAGS_CHANGED)
+            | (1u64 << KEY_DOWN)
+            | (1u64 << OTHER_MOUSE_DOWN)
+            | (1u64 << OTHER_MOUSE_UP);
         let handles = Arc::new(MacShutdownHandles {
             tap: std::sync::Mutex::new(None),
             runloop: std::sync::Mutex::new(None),
@@ -592,6 +598,16 @@ pub(crate) mod platform {
                 }
             }
             KEY_DOWN => handle_key_down(ctx, event),
+            OTHER_MOUSE_DOWN => {
+                if handle_other_mouse_button(ctx, event, true) {
+                    return std::ptr::null_mut();
+                }
+            }
+            OTHER_MOUSE_UP => {
+                if handle_other_mouse_button(ctx, event, false) {
+                    return std::ptr::null_mut();
+                }
+            }
             _ => {}
         }
         event
@@ -633,7 +649,7 @@ pub(crate) mod platform {
         );
 
         let trigger = ctx.shared.binding.read().trigger;
-        if trigger == HotkeyTrigger::Custom {
+        if trigger == HotkeyTrigger::Custom || trigger.is_mouse_button() {
             return false;
         }
         let expected_keycode = trigger_to_keycode(trigger);
@@ -698,7 +714,10 @@ pub(crate) mod platform {
         let Some(trigger) = trigger else {
             return;
         };
-        if trigger == HotkeyTrigger::Custom || keycode != trigger_to_keycode(trigger) {
+        if trigger == HotkeyTrigger::Custom
+            || trigger.is_mouse_button()
+            || keycode != trigger_to_keycode(trigger)
+        {
             return;
         }
         let active = (flags & trigger_to_flag_mask(trigger)) != 0;
@@ -729,6 +748,7 @@ pub(crate) mod platform {
             HotkeyTrigger::RightOption | HotkeyTrigger::RightAlt => 61,
             HotkeyTrigger::RightCommand => 54,
             HotkeyTrigger::Fn => 63,
+            HotkeyTrigger::MouseMiddle | HotkeyTrigger::MouseBack | HotkeyTrigger::MouseForward => -1,
             HotkeyTrigger::Custom => unreachable!("custom combo hotkeys use ComboHotkeyMonitor"),
         }
     }
@@ -741,8 +761,42 @@ pub(crate) mod platform {
                 FLAG_MASK_ALTERNATE
             }
             HotkeyTrigger::Fn => FLAG_MASK_SECONDARY_FN,
+            HotkeyTrigger::MouseMiddle | HotkeyTrigger::MouseBack | HotkeyTrigger::MouseForward => 0,
             HotkeyTrigger::Custom => unreachable!("custom combo hotkeys use ComboHotkeyMonitor"),
         }
+    }
+
+    fn trigger_to_mouse_button(trigger: HotkeyTrigger) -> Option<i64> {
+        match trigger {
+            HotkeyTrigger::MouseMiddle => Some(2),
+            HotkeyTrigger::MouseBack => Some(3),
+            HotkeyTrigger::MouseForward => Some(4),
+            _ => None,
+        }
+    }
+
+    fn handle_other_mouse_button(
+        ctx: &CallbackContext,
+        event: CgEventRef,
+        is_down: bool,
+    ) -> bool {
+        let trigger = ctx.shared.binding.read().trigger;
+        let Some(expected_btn) = trigger_to_mouse_button(trigger) else {
+            return false;
+        };
+        let btn = unsafe { CGEventGetIntegerValueField(event, MOUSE_EVENT_BUTTON_NUMBER) };
+        if btn != expected_btn {
+            return false;
+        }
+        let was_held = ctx.shared.trigger_held.load(Ordering::SeqCst);
+        if is_down && !was_held {
+            ctx.shared.trigger_held.store(true, Ordering::SeqCst);
+            send_or_log(&ctx.tx, HotkeyEvent::Pressed);
+        } else if !is_down && was_held {
+            ctx.shared.trigger_held.store(false, Ordering::SeqCst);
+            send_or_log(&ctx.tx, HotkeyEvent::Released);
+        }
+        true
     }
 
     #[cfg(test)]
@@ -1076,7 +1130,7 @@ mod platform {
         );
 
         let trigger = ctx.shared.binding.read().trigger;
-        if trigger == HotkeyTrigger::Custom {
+        if trigger == HotkeyTrigger::Custom || trigger.is_mouse_button() {
             return false;
         }
         if vk_code != trigger_to_vk_code(trigger) {
@@ -1142,6 +1196,9 @@ mod platform {
             HotkeyTrigger::RightCommand => VK_RWIN,
             HotkeyTrigger::LeftOption => VK_LMENU,
             HotkeyTrigger::Fn => VK_RCONTROL,
+            HotkeyTrigger::MouseMiddle => 0x04,
+            HotkeyTrigger::MouseBack => 0x05,
+            HotkeyTrigger::MouseForward => 0x06,
             HotkeyTrigger::Custom => unreachable!("custom combo hotkeys use ComboHotkeyMonitor"),
         }
     }
@@ -1556,6 +1613,9 @@ mod platform {
             HotkeyTrigger::LeftControl => Key::ControlLeft,
             HotkeyTrigger::RightCommand => Key::MetaRight,
             HotkeyTrigger::Fn => Key::Function,
+            HotkeyTrigger::MouseMiddle | HotkeyTrigger::MouseBack | HotkeyTrigger::MouseForward => {
+                Key::Unknown(0)
+            }
             HotkeyTrigger::Custom => unreachable!("custom combo hotkeys use ComboHotkeyMonitor"),
         }
     }

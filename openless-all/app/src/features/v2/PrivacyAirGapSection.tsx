@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next';
 import {
   getV2StorageHealth,
   listRunningHostApps,
+  setSceneRecognitionMode,
 } from '../../lib/ipc';
 import { listLocalAsrModels } from '../../lib/localAsr';
 import type {
   PrivacyAirGapConfig,
   RunningHostApp,
+  SceneRecognitionMode,
   StorageHealthStats,
   TruthLockPolicy,
 } from '../../lib/types';
@@ -126,6 +128,56 @@ export function PrivacyAirGapSection() {
       <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', marginBottom: 10 }}>
         {t('v2.airGap.sectionDesc')}
       </div>
+
+      <SettingRow
+        label={t('v2.airGap.ambientHostLabel')}
+        desc={t('v2.airGap.ambientHostDesc')}
+      >
+        <Toggle
+          on={prefs.ambientHostAdaptationEnabled ?? true}
+          onToggle={next => void updatePrefs({ ...prefs, ambientHostAdaptationEnabled: next })}
+        />
+      </SettingRow>
+
+      <SettingRow
+        label={t('v2.airGap.expertRouterLabel')}
+        desc={t('v2.airGap.expertRouterDesc')}
+      >
+        <div style={{ display: 'inline-flex', padding: 2, borderRadius: 8, background: 'var(--ol-line-soft)', gap: 2 }}>
+          {([
+            ['auto', t('v2.airGap.expertModeAuto')],
+            ['suggest', t('v2.airGap.expertModeSuggest')],
+            ['off', t('v2.omniHub.policyOff')],
+          ] as Array<[SceneRecognitionMode, string]>).map(([modeVal, label]) => {
+            const active = (prefs.sceneRecognition?.globalMode ?? 'off') === modeVal;
+            return (
+              <button
+                key={modeVal}
+                type="button"
+                onClick={() => {
+                  void setSceneRecognitionMode(modeVal).then(updated => {
+                    void updatePrefs(updated);
+                  });
+                }}
+                style={{
+                  padding: '4px 9px',
+                  fontSize: 11,
+                  fontWeight: active ? 600 : 450,
+                  border: 0,
+                  borderRadius: 6,
+                  fontFamily: 'inherit',
+                  background: active ? 'var(--ol-surface)' : 'transparent',
+                  color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                  boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </SettingRow>
 
       <SettingRow
         label={t('v2.airGap.inlineMetaLabel')}

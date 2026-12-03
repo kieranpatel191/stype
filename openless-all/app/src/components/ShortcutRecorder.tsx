@@ -11,6 +11,7 @@ export function ShortcutRecorder({
   alignRecordButton = false,
   disabled = false,
   accent = false,
+  allowMouseQuickPick = false,
 }: {
   value: ShortcutBinding;
   onSave: (binding: ShortcutBinding) => Promise<void>;
@@ -18,6 +19,7 @@ export function ShortcutRecorder({
   disabled?: boolean;
   /** 特权款：透传给 KbdCap，全应用仅主听写键使用。 */
   accent?: boolean;
+  allowMouseQuickPick?: boolean;
 }) {
   const { t } = useTranslation();
   const [recording, setRecording] = useState(false);
@@ -159,11 +161,53 @@ export function ShortcutRecorder({
           tabIndex={-1}
           onKeyDown={onKeyDown}
           onKeyUp={onKeyUp}
+          onMouseDown={e => {
+            if (!recording || disabled) return;
+            const mousePrimary =
+              e.button === 1 ? 'MouseMiddle' : e.button === 3 ? 'Mouse4' : e.button === 4 ? 'Mouse5' : null;
+            if (mousePrimary) {
+              e.preventDefault();
+              e.stopPropagation();
+              void finish({ primary: mousePrimary, modifiers: [] });
+            }
+          }}
           style={{ padding: '8px 12px', borderRadius: 'var(--ol-r-md)', background: 'var(--ol-blue-soft)', border: '1px dashed var(--ol-blue-ring)', fontSize: 12, color: 'var(--ol-accent-text)', outline: 'none' }}
           ref={el => el?.focus()}
         >
           {t('settings.recording.comboRecordHint')}
-          <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginTop: 4 }}>Esc 取消</div>
+          {(accent || allowMouseQuickPick) && (
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }}>
+              {([
+                ['Fn', t('hotkey.triggers.fn')],
+                ['Mouse4', t('hotkey.triggers.mouseBack')],
+                ['Mouse5', t('hotkey.triggers.mouseForward')],
+                ['MouseMiddle', t('hotkey.triggers.mouseMiddle')],
+              ] as Array<[string, string]>).map(([primary, label]) => (
+                <button
+                  key={primary}
+                  type="button"
+                  onMouseDown={ev => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    void finish({ primary, modifiers: [] });
+                  }}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    border: '0.5px solid var(--ol-blue)',
+                    background: 'var(--ol-surface)',
+                    color: 'var(--ol-ink)',
+                    fontSize: 11,
+                    fontFamily: 'inherit',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginTop: 4 }}>{t('v2.hotkey.escCancelHint')}</div>
         </div>
       )}
       {error && <div style={{ fontSize: 11, color: 'var(--ol-err)' }}>{error}</div>}

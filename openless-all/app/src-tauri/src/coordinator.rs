@@ -2319,6 +2319,7 @@ fn window_key_matches_trigger(trigger: crate::types::HotkeyTrigger, key: &str, c
         HotkeyTrigger::LeftOption => (key == "Alt" || key == "AltGraph") && code == "AltLeft",
         HotkeyTrigger::RightCommand => key == "Meta" && code == "MetaRight",
         HotkeyTrigger::Fn => key == "Control" && code == "ControlRight",
+        HotkeyTrigger::MouseMiddle | HotkeyTrigger::MouseBack | HotkeyTrigger::MouseForward => false,
         // Custom 走 global-hotkey crate，不走 window hotkey fallback
         HotkeyTrigger::Custom => false,
     }
@@ -4444,6 +4445,13 @@ fn flush_active_post_insert_observation(
     if added > 0 {
         log::info!("[post-insert-learn] detected {added} in-app edit learning candidate(s)");
         emit_style_learning_updated(inner);
+        let is_idle = inner.state.lock().phase == SessionPhase::Idle;
+        if is_idle {
+            let newest = inner.post_insert_learning.lock().list().into_iter().next();
+            if let Some(edit) = newest {
+                capsule_morph::present_learned_edit_toast(inner, edit);
+            }
+        }
     }
 }
 

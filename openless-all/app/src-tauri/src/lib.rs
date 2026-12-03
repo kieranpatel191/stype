@@ -2,7 +2,7 @@
 //!
 //! 前端重嵌标记(build-marker): 纯前端(TS/CSS)改动时 bump 这个数字,强制 cargo 重编译
 //! lib.rs → 让 generate_context! 重读 dist 嵌入最新前端(否则增量编译跳过,装机看旧前端)。
-//! build-marker: 29
+//! build-marker: 30
 //!
 //! Modules mirror the original Swift libraries (one purpose per file):
 //! - hotkey: global hotkey monitor
@@ -51,6 +51,7 @@ mod speech;
 mod style_diff_learner;
 mod types;
 mod unicode_keystroke;
+mod web_grounding;
 #[cfg(any(target_os = "windows", test))]
 mod windows_ime_ipc;
 mod windows_ime_profile;
@@ -429,6 +430,7 @@ pub fn run() {
             commands::capsule_refine_surgical_edit,
             commands::capsule_offline_rescue_retry,
             commands::capsule_revert_xray_to_raw,
+            commands::capsule_accept_learned_edit,
             commands::delete_history_entry,
             commands::delete_history_entries,
             commands::export_history_entries,

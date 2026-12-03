@@ -294,10 +294,16 @@ fn is_coding_context(normalized_app: &str) -> bool {
         &[
             "codex",
             "cursor",
+            "antigravity",
+            "windsurf",
+            "zed",
+            "claude",
             "visualstudiocode",
             "vscode",
             "terminal",
             "iterm",
+            "warp",
+            "ghostty",
             "coding",
         ],
     )

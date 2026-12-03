@@ -20,6 +20,7 @@ import type {
   CapsuleMorphPayload,
   CapsulePayload,
   CapsuleState,
+  LiveTranscriptMode,
   SnippetConfirmationPayload,
   UserPreferences,
 } from '../lib/types';
@@ -521,6 +522,7 @@ export function Capsule() {
   const [message, setMessage] = useState<string | undefined>();
   const [translation, setTranslation] = useState<boolean>(false);
   const [showLiveTranscript, setShowLiveTranscript] = useState<boolean>(true);
+  const [liveTranscriptMode, setLiveTranscriptMode] = useState<LiveTranscriptMode>('smart');
   const [liveTranscript, setLiveTranscript] = useState<string>(
     isTauri ? '' : '双行中文实时流式字幕拥有充足的顶部净空，绝不再发生削顶或重叠。',
   );
@@ -559,7 +561,11 @@ export function Capsule() {
     let cancelled = false;
     void getSettings()
       .then(prefs => {
-        if (!cancelled) setShowLiveTranscript(prefs.showLiveTranscript ?? true);
+        if (!cancelled) {
+          const show = prefs.showLiveTranscript ?? true;
+          setShowLiveTranscript(show);
+          setLiveTranscriptMode(show ? (prefs.liveTranscriptMode ?? 'smart') : 'off');
+        }
       })
       .catch(error => console.warn('[capsule] load live transcript setting failed', error));
     return () => {
@@ -613,8 +619,10 @@ export function Capsule() {
       });
       const prefsHandle = await listen<UserPreferences>('prefs:changed', event => {
         const enabled = event.payload.showLiveTranscript ?? true;
+        const mode: LiveTranscriptMode = enabled ? (event.payload.liveTranscriptMode ?? 'smart') : 'off';
         setShowLiveTranscript(enabled);
-        if (!enabled) setLiveTranscript('');
+        setLiveTranscriptMode(mode);
+        if (!enabled || mode === 'off') setLiveTranscript('');
       });
       if (cancelled) {
         transcriptHandle();
@@ -775,12 +783,19 @@ export function Capsule() {
         : morphActive
           ? 'done'
           : lastVisibleState;
+  const trimmedLive = liveTranscript.trim();
+  const smartCaptionTriggered =
+    liveTranscriptMode === 'always'
+    || (liveTranscriptMode === 'smart'
+      && (commandMode || translation || trimmedLive.length >= 18));
   const liveTranscriptVisible =
     !leaving
     && !morphActive
     && showLiveTranscript
+    && liveTranscriptMode !== 'off'
+    && smartCaptionTriggered
     && renderedState === 'recording'
-    && liveTranscript.trim().length > 0;
+    && trimmedLive.length > 0;
 
   // Single concise inline mode label — zero stacked floating top pill, zero AI-slop emojis
   const inlineModeLabel = airGapActive

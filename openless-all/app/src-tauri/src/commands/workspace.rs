@@ -674,6 +674,14 @@ pub fn capsule_revert_xray_to_raw(coord: CoordinatorState<'_>) -> Result<String,
 }
 
 #[tauri::command]
+pub fn capsule_accept_learned_edit(
+    coord: CoordinatorState<'_>,
+    edit_id: String,
+) -> Result<String, String> {
+    coord.capsule_accept_learned_edit(edit_id)
+}
+
+#[tauri::command]
 pub fn compute_truth_lock_diff(
     raw_text: String,
     final_text: String,

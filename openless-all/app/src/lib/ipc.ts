@@ -392,6 +392,10 @@ let mockSettings: UserPreferences = {
   capsuleMonitorPolicy: 'activeCursor',
   inlineMetaCommandsEnabled: true,
   surgicalDiffPreviewEnabled: true,
+  whisperModeAgcEnabled: true,
+  ambientHostAdaptationEnabled: true,
+  liveTranscriptMode: 'smart',
+  showLiveTranscript: true,
   semanticTruthLockEnabled: true,
   audioVaultEnabled: true,
   warmStreamHoldSecs: 15,
@@ -2868,6 +2872,10 @@ export function capsuleOfflineRescueRetry(): Promise<string> {
 
 export function capsuleRevertXrayToRaw(): Promise<string> {
   return invokeOrMock('capsule_revert_xray_to_raw', undefined, () => '');
+}
+
+export function capsuleAcceptLearnedEdit(editId: string): Promise<string> {
+  return invokeOrMock('capsule_accept_learned_edit', { editId }, () => '');
 }
 
 export async function openMainWindowToLocalAsr(): Promise<void> {

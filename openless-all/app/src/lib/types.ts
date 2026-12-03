@@ -288,7 +288,19 @@ export type HotkeyTrigger =
   | 'rightCommand'
   | 'fn'
   | 'rightAlt'
+  | 'mouseMiddle'
+  | 'mouseBack'
+  | 'mouseForward'
   | 'custom';
+
+export type LiveTranscriptMode = 'smart' | 'always' | 'off';
+
+export interface WebCitation {
+  title: string;
+  domain: string;
+  url: string;
+  snippet: string;
+}
 
 export type HotkeyMode = 'toggle' | 'hold' | 'doubleClick' | 'tapOrHold';
 
@@ -603,6 +615,9 @@ export interface UserPreferences {
   localAsrContextAware?: boolean;
   localAsrFastVadSegment?: boolean;
   surgicalDiffPreviewEnabled?: boolean;
+  whisperModeAgcEnabled?: boolean;
+  ambientHostAdaptationEnabled?: boolean;
+  liveTranscriptMode?: LiveTranscriptMode;
 }
 
 export type SurgicalDiffKind = 'equal' | 'delete' | 'insert';
@@ -630,6 +645,13 @@ export type CapsuleMorphPayload =
       diff: SurgicalDiffPreview;
     }
   | {
+      kind: 'commandCard';
+      sessionId: string;
+      instruction: string;
+      outputText: string;
+      citations: WebCitation[];
+    }
+  | {
       kind: 'offlineRescue';
       sessionId: string;
       errorTitle: string;
@@ -643,6 +665,15 @@ export type CapsuleMorphPayload =
       autoGuarded: boolean;
       styleLabel: string;
       canRevertRaw: boolean;
+    }
+  | {
+      kind: 'learnedEdit';
+      editId: string;
+      editKind: StyleEditLearningKind;
+      summary: string;
+      wrong?: string | null;
+      right?: string | null;
+      appName?: string | null;
     };
 
 export interface DiscoveredLexiconSource {

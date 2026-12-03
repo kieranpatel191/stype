@@ -1101,6 +1101,7 @@ dependencies = [
  "rdev",
  "serde",
  "serde_json",
+ "stype-audio",
  "stype-domain",
  "thiserror 1.0.69",
  "uuid",
@@ -1388,6 +1389,14 @@ name = "smallvec"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+
+[[package]]
+name = "stype-audio"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+]
 
 [[package]]
 name = "stype-domain"

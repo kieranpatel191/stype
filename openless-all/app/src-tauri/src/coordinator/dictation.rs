@@ -1350,6 +1350,7 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
     }
     // 翻译模式与四合一模式标志重置；如果 Shift 在启动录音的瞬间先到达，带入本次会话。
     reset_translation_modifier_for_new_session(inner);
+    crate::recorder::set_whisper_agc_enabled(inner.prefs.get().whisper_mode_agc_enabled);
     let initial_command_mode = inner.command_modifier_pending.swap(false, Ordering::SeqCst);
     inner
         .command_modifier_seen
@@ -2958,7 +2959,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let scene_recognition_enabled = !translation_active
         && !skip_scene_once
         && prefs.scene_recognition.global_mode != crate::types::SceneRecognitionMode::Off;
-    let (enabled_style_packs, scene_recognition_route) = if scene_recognition_enabled {
+    let (enabled_style_packs, mut scene_recognition_route) = if scene_recognition_enabled {
         let available_style_packs = match inner.style_packs.list() {
             Ok(packs) => packs,
             Err(error) => {
@@ -2984,6 +2985,30 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     } else {
         (Vec::new(), None)
     };
+    // L1 × L2 正交协同保护：超短日常口述（< 12 字且非纯软件分类绑定规则）保留在 L1 宿主基线，
+    // 将重型专家包的自动套用降级为轻量胶囊建议（⌥↩ 可一键升级），彻底杜绝短句被强套四章节模板！
+    if let Some(route) = scene_recognition_route.as_mut() {
+        let is_pure_app_rule = route
+            .reasons
+            .iter()
+            .any(|r| r.starts_with("应用分类绑定："));
+        let target_is_expert = enabled_style_packs
+            .iter()
+            .find(|p| p.id == route.selected_style_pack_id)
+            .is_some_and(|p| p.expert_profile.is_some());
+        if route.applied
+            && target_is_expert
+            && !is_pure_app_rule
+            && raw.text.trim().chars().count() < 12
+        {
+            log::info!(
+                "[scene-recognition] L1×L2 short-utterance guard (<12 chars): keeping L1 host baseline and offering {} as suggestion",
+                route.selected_style_pack_id
+            );
+            route.applied = false;
+            route.suggested = true;
+        }
+    }
     latency.scene_route_ms = Some(elapsed_since(scene_route_started_at));
     let pack = scene_recognition_route
         .as_ref()
@@ -3279,6 +3304,13 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             &raw.text,
         );
 
+    let mut command_web_citations: Vec<crate::types::WebCitation> = Vec::new();
+    let effective_front_app_for_polish = if prefs.ambient_host_adaptation_enabled {
+        front_app.as_deref()
+    } else {
+        None
+    };
+
     let (polished, polish_error, already_streamed, llm_first_token_ms) = if air_gap_eval.enforced
         && air_gap_eval.block_cloud_llm
     {
@@ -3290,18 +3322,41 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         (raw.text.trim().to_string(), None, false, None)
     } else if command_track_active {
         inner.command_modifier_seen.store(true, Ordering::SeqCst);
+        let sel_clean = captured_selection
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if sel_clean.is_none() && !air_gap_eval.enforced {
+            if let Some(search_query) = crate::web_grounding::detect_web_search_query(raw.text.trim()) {
+                emit_capsule(
+                    inner,
+                    CapsuleState::Polishing,
+                    0.0,
+                    elapsed,
+                    Some("✦ 正在联网检索实时信息…".into()),
+                    None,
+                );
+                command_web_citations =
+                    crate::web_grounding::fetch_grounded_citations(&search_query).await;
+                log::info!(
+                    "[web-grounding] query={:?} -> {} citation(s)",
+                    search_query,
+                    command_web_citations.len()
+                );
+            }
+        }
         emit_capsule(
             inner,
             CapsuleState::Polishing,
             0.0,
             elapsed,
-            Some("✦ AI 思考生成中…".into()),
+            Some(if command_web_citations.is_empty() {
+                "✦ AI 思考生成中…".into()
+            } else {
+                format!("✦ 已检索 {} 处来源 · 正在整合成稿…", command_web_citations.len())
+            }),
             None,
         );
-        let sel_clean = captured_selection
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
         if let Some(sel) = sel_clean {
             log::info!(
                 "[coord] ✦ AI Command track (selectionRewrite): sel_chars={} inst_chars={}",
@@ -3310,10 +3365,21 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             );
         } else {
             log::info!(
-                "[coord] ✦ AI Command track (cursorGenerate): inst_chars={}",
-                raw.text.chars().count()
+                "[coord] ✦ AI Command track (cursorGenerate): inst_chars={} citations={}",
+                raw.text.chars().count(),
+                command_web_citations.len()
             );
         }
+
+        let grounded_ref_owned: Option<String> = if command_web_citations.is_empty() {
+            captured_live_clipboard.clone()
+        } else {
+            let cite_block = crate::web_grounding::format_citations_for_prompt(&command_web_citations);
+            match captured_live_clipboard.as_deref() {
+                Some(clip) if !clip.trim().is_empty() => Some(format!("{cite_block}\n\n{clip}")),
+                _ => Some(cite_block),
+            }
+        };
 
         let first_token_ms = Arc::new(AtomicU64::new(0));
         let first_token_for_delta = Arc::clone(&first_token_ms);
@@ -3328,7 +3394,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         let stream_res = super::providers::execute_ai_command_streaming(
             raw.text.trim(),
             sel_clean,
-            captured_live_clipboard.as_deref(),
+            grounded_ref_owned.as_deref(),
             &hotword_strs,
             chinese_script_preference,
             llm_thinking_enabled,
@@ -3395,7 +3461,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 match super::providers::execute_ai_command_text(
                     raw.text.trim(),
                     sel_clean,
-                    captured_live_clipboard.as_deref(),
+                    grounded_ref_owned.as_deref(),
                     &hotword_strs,
                     chinese_script_preference,
                     llm_thinking_enabled,
@@ -3489,7 +3555,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             chinese_script_preference,
             output_language_preference,
             llm_thinking_enabled,
-            front_app.as_deref(),
+            effective_front_app_for_polish,
             &prior_turns,
             processing_started_at,
             stream_corrector,
@@ -3509,7 +3575,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 chinese_script_preference,
                 output_language_preference,
                 llm_thinking_enabled,
-                front_app: front_app.as_deref(),
+                front_app: effective_front_app_for_polish,
                 prior_turns: &prior_turns,
                 elapsed_ms: elapsed,
                 processing_started_at,
@@ -3686,76 +3752,84 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(20), prev_rx).await;
     }
 
-    // Stype 2.0 选区手术刀红绿 Diff 预览（Morphing Capsule State 2）：
-    // 当用户在已选中文本上触发 ✦ AI 改写且开启了预览确认时，不直接盲目覆盖选区，
-    // 而是将红绿对比卡片弹在悬浮胶囊上方，由用户一键确认替换、继续追口令微调或放弃！
+    // Stype 2.0 ✦ AI 指令双模式胶囊工作台（Morphing Capsule State 2）：
+    // - 有选区：展示红绿对比（SurgicalDiff），支持确认替换 / 继续口述微调 / 复制 / 放弃；
+    // - 无选区：展示光标旁微卡片工作台（CommandCard，含可折叠实时联网信源），支持净文填入光标 / 继续口述追问 / 复制 / 关闭，绝不盲灌聊天框！
     if command_track_active
-        && captured_selection_present
         && !already_streamed
         && polish_error.is_none()
         && inner.prefs.get().surgical_diff_preview_enabled
         && !session_cancel_token.load(Ordering::SeqCst)
+        && !polished.trim().is_empty()
     {
-        if let Some(orig_sel) = captured_selection.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let preview_created_at = Utc::now().to_rfc3339();
+        latency.total_ms = Some(elapsed_since(processing_started_at));
+        let preview_pack = StylePackSessionSnapshot {
+            id: "builtin.ai_command".into(),
+            name: if captured_selection_present {
+                "✦ AI 选区改写".into()
+            } else {
+                "✦ AI 指令工作台".into()
+            },
+            kind: crate::types::StylePackKind::Builtin,
+            base_mode: PolishMode::Structured,
+            expert_profile_kind: None,
+            output_length_level: None,
+            tags: vec!["ai-command".into()],
+        };
+        let preview_usage = ContextUsageSnapshot {
+            used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
+            used_selection: captured_selection_present,
+            used_clipboard: used_clipboard_context || !command_web_citations.is_empty(),
+            ..ContextUsageSnapshot::default()
+        };
+        let preview_evidence = ContextEvidenceSnapshot::default();
+        let prepared_session = DictationSession {
+            id: history_session_id.clone(),
+            created_at: preview_created_at.clone(),
+            raw_transcript: asr_raw_transcript.clone(),
+            final_text: polished.clone(),
+            mode: PolishMode::Structured,
+            app_bundle_id: front_app_bundle_id.clone(),
+            app_name: front_app_name.clone(),
+            window_title: None,
+            app_profile_id: Some(app_profile_id.clone()),
+            app_profile_label: Some(app_profile_label.clone()),
+            insert_status: InsertStatus::Inserted,
+            error_code: None,
+            duration_ms: Some(raw.duration_ms),
+            dictionary_entry_count: Some(0),
+            latency: Some(latency.clone()),
+            style_pack: Some(preview_pack.clone()),
+            style_pack_format_validation: None,
+            context_usage: preview_usage.clone(),
+            context_evidence: preview_evidence.clone(),
+            scene_recognition_route: None,
+            personal_term_correction_count,
+            personal_term_corrections: personal_term_corrections.clone(),
+        };
+        let prepared_card = DictationResultCardPayload {
+            session_id: history_session_id.clone(),
+            created_at: preview_created_at,
+            final_text_preview: preview_text(&polished, 120),
+            style_pack: Some(preview_pack),
+            style_pack_format_validation: None,
+            app_name: front_app_name.clone(),
+            app_bundle_id: front_app_bundle_id.clone(),
+            insert_status: InsertStatus::Inserted,
+            error_code: None,
+            latency: Some(latency.clone()),
+            personal_term_correction_count,
+            context_usage: preview_usage,
+            context_evidence: preview_evidence,
+            scene_recognition_route: None,
+        };
+        if let Some(orig_sel) = captured_selection
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if orig_sel != polished.trim() {
-                let preview_created_at = Utc::now().to_rfc3339();
-                latency.total_ms = Some(elapsed_since(processing_started_at));
-                let preview_pack = StylePackSessionSnapshot {
-                    id: "builtin.ai_command".into(),
-                    name: "✦ AI 选区改写".into(),
-                    kind: crate::types::StylePackKind::Builtin,
-                    base_mode: PolishMode::Structured,
-                    expert_profile_kind: None,
-                    output_length_level: None,
-                    tags: vec!["ai-command".into()],
-                };
-                let preview_usage = ContextUsageSnapshot {
-                    used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
-                    used_selection: true,
-                    used_clipboard: used_clipboard_context,
-                    ..ContextUsageSnapshot::default()
-                };
-                let preview_evidence = ContextEvidenceSnapshot::default();
-                let prepared_session = DictationSession {
-                    id: history_session_id.clone(),
-                    created_at: preview_created_at.clone(),
-                    raw_transcript: asr_raw_transcript.clone(),
-                    final_text: polished.clone(),
-                    mode: PolishMode::Structured,
-                    app_bundle_id: front_app_bundle_id.clone(),
-                    app_name: front_app_name.clone(),
-                    window_title: None,
-                    app_profile_id: Some(app_profile_id.clone()),
-                    app_profile_label: Some(app_profile_label.clone()),
-                    insert_status: InsertStatus::Inserted,
-                    error_code: None,
-                    duration_ms: Some(raw.duration_ms),
-                    dictionary_entry_count: Some(0),
-                    latency: Some(latency.clone()),
-                    style_pack: Some(preview_pack.clone()),
-                    style_pack_format_validation: None,
-                    context_usage: preview_usage.clone(),
-                    context_evidence: preview_evidence.clone(),
-                    scene_recognition_route: None,
-                    personal_term_correction_count,
-                    personal_term_corrections: personal_term_corrections.clone(),
-                };
-                let prepared_card = DictationResultCardPayload {
-                    session_id: history_session_id.clone(),
-                    created_at: preview_created_at,
-                    final_text_preview: preview_text(&polished, 120),
-                    style_pack: Some(preview_pack),
-                    style_pack_format_validation: None,
-                    app_name: front_app_name.clone(),
-                    app_bundle_id: front_app_bundle_id.clone(),
-                    insert_status: InsertStatus::Inserted,
-                    error_code: None,
-                    latency: Some(latency),
-                    personal_term_correction_count,
-                    context_usage: preview_usage,
-                    context_evidence: preview_evidence,
-                    scene_recognition_route: None,
-                };
                 {
                     let mut state = inner.state.lock();
                     if state.session_id == current_session_id {
@@ -3777,6 +3851,27 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 );
                 return Ok(());
             }
+        } else {
+            {
+                let mut state = inner.state.lock();
+                if state.session_id == current_session_id {
+                    state.phase = SessionPhase::Idle;
+                    state.focus_target = None;
+                }
+            }
+            inner.active_air_gap_enforced.store(false, Ordering::SeqCst);
+            restore_prepared_windows_ime_session(inner, current_session_id);
+            super::capsule_morph::present_command_card_preview(
+                inner,
+                captured_focus_target,
+                front_app_bundle_id,
+                asr_raw_transcript,
+                polished,
+                command_web_citations,
+                prepared_session,
+                prepared_card,
+            );
+            return Ok(());
         }
     }
 

@@ -94,6 +94,9 @@ pub fn legacy_modifier_trigger(binding: &ShortcutBinding) -> Option<HotkeyTrigge
             Some(HotkeyTrigger::RightCommand)
         }
         "fn" | "function" => Some(HotkeyTrigger::Fn),
+        "mousemiddle" | "mouse3" => Some(HotkeyTrigger::MouseMiddle),
+        "mouseback" | "mouse4" => Some(HotkeyTrigger::MouseBack),
+        "mouseforward" | "mouse5" => Some(HotkeyTrigger::MouseForward),
         _ => None,
     }
 }
@@ -106,6 +109,9 @@ pub fn binding_from_legacy_trigger(trigger: HotkeyTrigger) -> ShortcutBinding {
         HotkeyTrigger::LeftControl => "LeftControl",
         HotkeyTrigger::RightCommand => "RightCommand",
         HotkeyTrigger::Fn => "Fn",
+        HotkeyTrigger::MouseMiddle => "MouseMiddle",
+        HotkeyTrigger::MouseBack => "Mouse4",
+        HotkeyTrigger::MouseForward => "Mouse5",
         HotkeyTrigger::Custom => "RightOption",
     };
     ShortcutBinding {

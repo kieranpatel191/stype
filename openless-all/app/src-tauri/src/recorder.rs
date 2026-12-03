@@ -297,7 +297,7 @@ fn build_input_stream(
         sample_format
     );
 
-    let state = Arc::new(StreamState::new());
+    let state = Arc::new(StreamState::new_live());
     let stream = build_stream_for_format(
         &device,
         &config,
@@ -427,6 +427,12 @@ fn build_stream_for_format(
     }
 }
 
+static WHISPER_AGC_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_whisper_agc_enabled(enabled: bool) {
+    WHISPER_AGC_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 /// 跨回调维持的状态：上一帧残留（重采样），诊断计数与峰值。
 struct StreamState {
     /// 上一回调没被消费完的"小数位置"。线性插值重采样会跨 buffer。
@@ -438,9 +444,12 @@ struct StreamState {
     peak_output_rms_milli: AtomicUsize,
     /// 最后一次成功调用 consumer 的时间戳（用于 liveness 检测）
     last_callback_time: Mutex<Option<std::time::Instant>>,
+    /// 30dB 耳语动态增益与 80Hz 高通抗噪前端（真机流开启；单测合成短脉冲保持直通）。
+    whisper_front_end: Option<Mutex<stype_audio::WhisperAudioFrontEnd>>,
 }
 
 impl StreamState {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new() -> Self {
         Self {
             resample_phase: Mutex::new(0.0),
@@ -450,6 +459,14 @@ impl StreamState {
             peak_output_rms_milli: AtomicUsize::new(0),
             // 初始化为 None，只有在第一次回调后才开始计时，避免误报慢启动设备
             last_callback_time: Mutex::new(None),
+            whisper_front_end: None,
+        }
+    }
+
+    fn new_live() -> Self {
+        Self {
+            whisper_front_end: Some(Mutex::new(stype_audio::WhisperAudioFrontEnd::new())),
+            ..Self::new()
         }
     }
 }
@@ -470,9 +487,14 @@ fn process_callback(
     let mono = downmix_to_mono(interleaved, channels);
     let input_rms = rms(&mono);
 
-    let resampled = resample_to_target(&mono, input_sr, TARGET_SAMPLE_RATE, state);
+    let mut resampled = resample_to_target(&mono, input_sr, TARGET_SAMPLE_RATE, state);
     if resampled.is_empty() {
         return;
+    }
+    if WHISPER_AGC_ENABLED.load(Ordering::Relaxed) {
+        if let Some(fe) = &state.whisper_front_end {
+            fe.lock().process_frame_16k(&mut resampled);
+        }
     }
 
     let (pcm_bytes, output_rms) = quantize_to_i16_le(&resampled);
