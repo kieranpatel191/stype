@@ -458,6 +458,8 @@ pub(crate) mod platform {
     const FLAG_MASK_SECONDARY_FN: CgEventFlags = 0x0080_0000;
 
     const ESC_KEYCODE: i64 = 53;
+    const EVENT_SOURCE_USER_DATA: u32 = 42;
+    const STYPE_SYNTHETIC_EVENT_TAG: i64 = 0x5354_5950;
 
     type CgEventTapCallBack = extern "C" fn(
         proxy: *mut c_void,
@@ -731,6 +733,10 @@ pub(crate) mod platform {
     }
 
     fn handle_key_down(ctx: &CallbackContext, event: CgEventRef) {
+        let user_data = unsafe { CGEventGetIntegerValueField(event, EVENT_SOURCE_USER_DATA) };
+        if user_data == STYPE_SYNTHETIC_EVENT_TAG {
+            return;
+        }
         ctx.shared
             .non_modifier_key_pressed
             .store(true, Ordering::SeqCst);

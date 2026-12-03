@@ -97,7 +97,13 @@ mod macos_impl {
     use std::time::Duration;
     use tauri::{AppHandle, Runtime};
 
-    const INTER_KEYSTROKE_DELAY: Duration = Duration::from_millis(1);
+    const INTER_CHUNK_DELAY: Duration = Duration::from_millis(1);
+    /// Quartz `CGEventKeyboardSetUnicodeString` 单事件稳定承载上限（≤20 UTF-16 code units），
+    /// 取 10 个字符为一批：常规 1~10 字增量片段单次系统调用 0 sleep 瞬时落字！
+    const UNICODE_BATCH_MAX_CHARS: usize = 10;
+    const VK_DELETE_BACKSPACE: CGKeyCode = 51;
+    const EVENT_SOURCE_USER_DATA: u32 = 42;
+    const STYPE_SYNTHETIC_EVENT_TAG: i64 = 0x5354_5950;
 
     /// 之前激活的 input source 引用 token。携带 raw ptr 的 usize 表示，所有解引用都
     /// 通过 `restore_input_source` 调度到主线程执行；手动 `Send + Sync`。
@@ -114,15 +120,94 @@ mod macos_impl {
         if is_secure_input_enabled() {
             return Err(TypeError::SecureInputActive);
         }
-        let mut typed_chars = 0;
-        for ch in text.chars() {
-            if let Err(e) = send_one_codepoint(ch) {
-                return Err(partial_or_original(typed_chars, e));
+        unsafe {
+            let src = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
+            if src.is_null() {
+                return Err(TypeError::SourceAllocFailed);
             }
-            typed_chars += 1;
-            std::thread::sleep(INTER_KEYSTROKE_DELAY);
+            let mut typed_chars = 0usize;
+            let mut utf16_buf = Vec::<u16>::with_capacity(20);
+            let mut batch_chars = 0usize;
+            let mut first_batch = true;
+
+            for ch in text.chars() {
+                let mut tmp = [0u16; 2];
+                let enc = ch.encode_utf16(&mut tmp);
+                if !utf16_buf.is_empty()
+                    && (batch_chars >= UNICODE_BATCH_MAX_CHARS || utf16_buf.len() + enc.len() > 20)
+                {
+                    if !first_batch {
+                        std::thread::sleep(INTER_CHUNK_DELAY);
+                    }
+                    if let Err(e) = post_utf16_slice(src, &utf16_buf) {
+                        CFRelease(src as _);
+                        return Err(partial_or_original(typed_chars, e));
+                    }
+                    typed_chars += batch_chars;
+                    utf16_buf.clear();
+                    batch_chars = 0;
+                    first_batch = false;
+                }
+                utf16_buf.extend_from_slice(enc);
+                batch_chars += 1;
+            }
+
+            if !utf16_buf.is_empty() {
+                if !first_batch {
+                    std::thread::sleep(INTER_CHUNK_DELAY);
+                }
+                if let Err(e) = post_utf16_slice(src, &utf16_buf) {
+                    CFRelease(src as _);
+                    return Err(partial_or_original(typed_chars, e));
+                }
+                typed_chars += batch_chars;
+            }
+
+            CFRelease(src as _);
+            Ok(typed_chars)
         }
-        Ok(typed_chars)
+    }
+
+    pub fn type_backspace_count(count: usize) -> Result<usize, TypeError> {
+        if count == 0 {
+            return Ok(0);
+        }
+        if is_secure_input_enabled() {
+            return Err(TypeError::SecureInputActive);
+        }
+        unsafe {
+            let src = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
+            if src.is_null() {
+                return Err(TypeError::SourceAllocFailed);
+            }
+            for i in 0..count {
+                if i > 0 {
+                    std::thread::sleep(INTER_CHUNK_DELAY);
+                }
+                let down = CGEventCreateKeyboardEvent(src, VK_DELETE_BACKSPACE, true);
+                let up = CGEventCreateKeyboardEvent(src, VK_DELETE_BACKSPACE, false);
+                if down.is_null() || up.is_null() {
+                    if !down.is_null() {
+                        CFRelease(down as _);
+                    }
+                    if !up.is_null() {
+                        CFRelease(up as _);
+                    }
+                    CFRelease(src as _);
+                    return Err(partial_or_original(i, TypeError::EventAllocFailed));
+                }
+                CGEventSetFlags(down, 0);
+                CGEventSetFlags(up, 0);
+                CGEventSetIntegerValueField(down, EVENT_SOURCE_USER_DATA, STYPE_SYNTHETIC_EVENT_TAG);
+                CGEventSetIntegerValueField(up, EVENT_SOURCE_USER_DATA, STYPE_SYNTHETIC_EVENT_TAG);
+                CGEventPost(KCG_HID_EVENT_TAP, down);
+                CGEventPost(KCG_HID_EVENT_TAP, up);
+                CFRelease(down as _);
+                CFRelease(up as _);
+            }
+            CFRelease(src as _);
+            Ok(count)
+        }
     }
 
     fn partial_or_original(typed_chars: usize, source: TypeError) -> TypeError {
@@ -136,37 +221,28 @@ mod macos_impl {
         }
     }
 
-    fn send_one_codepoint(ch: char) -> Result<(), TypeError> {
-        let mut buf = [0u16; 2];
-        let utf16 = ch.encode_utf16(&mut buf);
-        let len = utf16.len();
-        unsafe {
-            let src = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
-            if src.is_null() {
-                return Err(TypeError::SourceAllocFailed);
+    unsafe fn post_utf16_slice(src: CGEventSourceRef, utf16: &[u16]) -> Result<(), TypeError> {
+        let down = CGEventCreateKeyboardEvent(src, 0, true);
+        let up = CGEventCreateKeyboardEvent(src, 0, false);
+        if down.is_null() || up.is_null() {
+            if !down.is_null() {
+                CFRelease(down as _);
             }
-            let down = CGEventCreateKeyboardEvent(src, 0, true);
-            let up = CGEventCreateKeyboardEvent(src, 0, false);
-            if down.is_null() || up.is_null() {
-                if !down.is_null() {
-                    CFRelease(down as _);
-                }
-                if !up.is_null() {
-                    CFRelease(up as _);
-                }
-                CFRelease(src as _);
-                return Err(TypeError::EventAllocFailed);
+            if !up.is_null() {
+                CFRelease(up as _);
             }
-            CGEventSetFlags(down, 0);
-            CGEventSetFlags(up, 0);
-            CGEventKeyboardSetUnicodeString(down, len, utf16.as_ptr());
-            CGEventKeyboardSetUnicodeString(up, len, utf16.as_ptr());
-            CGEventPost(KCG_HID_EVENT_TAP, down);
-            CGEventPost(KCG_HID_EVENT_TAP, up);
-            CFRelease(down as _);
-            CFRelease(up as _);
-            CFRelease(src as _);
+            return Err(TypeError::EventAllocFailed);
         }
+        CGEventSetFlags(down, 0);
+        CGEventSetFlags(up, 0);
+        CGEventSetIntegerValueField(down, EVENT_SOURCE_USER_DATA, STYPE_SYNTHETIC_EVENT_TAG);
+        CGEventSetIntegerValueField(up, EVENT_SOURCE_USER_DATA, STYPE_SYNTHETIC_EVENT_TAG);
+        CGEventKeyboardSetUnicodeString(down, utf16.len(), utf16.as_ptr());
+        CGEventKeyboardSetUnicodeString(up, utf16.len(), utf16.as_ptr());
+        CGEventPost(KCG_HID_EVENT_TAP, down);
+        CGEventPost(KCG_HID_EVENT_TAP, up);
+        CFRelease(down as _);
+        CFRelease(up as _);
         Ok(())
     }
 
@@ -282,6 +358,7 @@ mod macos_impl {
             key_down: bool,
         ) -> CGEventRef;
         fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
+        fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
         fn CGEventKeyboardSetUnicodeString(
             event: CGEventRef,
             string_length: usize,
@@ -390,6 +467,50 @@ mod windows_impl {
         }
     }
 
+    pub fn type_backspace_count(count: usize) -> Result<usize, TypeError> {
+        if count == 0 {
+            return Ok(0);
+        }
+        const VK_BACK_U16: u16 = 0x08;
+        for i in 0..count {
+            if i > 0 {
+                std::thread::sleep(INTER_KEYSTROKE_DELAY);
+            }
+            let down = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(VK_BACK_U16),
+                        wScan: 0,
+                        dwFlags: KEYBD_EVENT_FLAGS(0),
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            let up = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(VK_BACK_U16),
+                        wScan: 0,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            let sent = unsafe { SendInput(&[down, up], std::mem::size_of::<INPUT>() as i32) };
+            if sent != 2 {
+                return Err(partial_or_original(
+                    i,
+                    TypeError::SendInputFailed(std::io::Error::last_os_error().to_string()),
+                ));
+            }
+        }
+        Ok(count)
+    }
+
     /// Windows SendInput Unicode 绕过 TSF 与 IME，无需切换输入法。返回 `Ok(None)`，
     /// `restore_input_source` 也是 no-op。
     pub async fn switch_to_ascii<R: Runtime>(
@@ -447,6 +568,29 @@ mod linux_impl {
         Ok(typed_chars)
     }
 
+    pub fn type_backspace_count(count: usize) -> Result<usize, TypeError> {
+        if count == 0 {
+            return Ok(0);
+        }
+        use enigo::{Direction, Key};
+        let mut enigo =
+            Enigo::new(&Settings::default()).map_err(|e| TypeError::EnigoInit(e.to_string()))?;
+        for i in 0..count {
+            if let Err(e) = enigo.key(Key::Backspace, Direction::Click) {
+                let source = TypeError::EnigoText(e.to_string());
+                return if i == 0 {
+                    Err(source)
+                } else {
+                    Err(TypeError::Partial {
+                        typed_chars: i,
+                        source: Box::new(source),
+                    })
+                };
+            }
+        }
+        Ok(count)
+    }
+
     pub async fn switch_to_ascii<R: Runtime>(
         _app: &AppHandle<R>,
     ) -> Result<Option<PreviousInputSource>, TisError> {
@@ -502,17 +646,20 @@ mod tests {
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub use macos_impl::{
-    restore_input_source, switch_to_ascii, type_unicode_chunk, PreviousInputSource,
+    restore_input_source, switch_to_ascii, type_backspace_count, type_unicode_chunk,
+    PreviousInputSource,
 };
 
 #[cfg(target_os = "windows")]
 #[allow(unused_imports)]
 pub use windows_impl::{
-    restore_input_source, switch_to_ascii, type_unicode_chunk, PreviousInputSource,
+    restore_input_source, switch_to_ascii, type_backspace_count, type_unicode_chunk,
+    PreviousInputSource,
 };
 
 #[cfg(target_os = "linux")]
 #[allow(unused_imports)]
 pub use linux_impl::{
-    restore_input_source, switch_to_ascii, type_unicode_chunk, PreviousInputSource,
+    restore_input_source, switch_to_ascii, type_backspace_count, type_unicode_chunk,
+    PreviousInputSource,
 };

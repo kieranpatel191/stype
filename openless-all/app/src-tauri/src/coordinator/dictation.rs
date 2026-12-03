@@ -90,6 +90,8 @@ fn emit_live_transcript(
         .active_live_asr_chars
         .store(raw_text.trim().chars().count(), Ordering::SeqCst);
 
+    super::live_cursor::push_live_cursor_partial(inner, session_id, &display_text);
+
     let prefs = inner.prefs.get();
     if !prefs.show_capsule || !prefs.show_live_transcript {
         return;
@@ -650,6 +652,84 @@ fn should_fast_bypass_short_utterance(
         }
     }
     true
+}
+
+/// 日常对话无口癖零等待定稿快轨：火山 SAUC 大模型已内置标点与 ITN 数字规整，
+/// 当句子不含口语犹豫/中途改口词且处于默认轻度整理模式时，跳过 700~1600ms 云端 LLM 往返，实现 0ms 瞬时定稿。
+fn should_fast_bypass_clean_conversational(
+    enabled: bool,
+    max_chars_cap: usize,
+    translation_active: bool,
+    mode: PolishMode,
+    expert_pack: bool,
+    pack: &StylePack,
+    text: &str,
+) -> bool {
+    if !enabled || translation_active || expert_pack {
+        return false;
+    }
+    if mode == PolishMode::Raw {
+        return true;
+    }
+    if mode != PolishMode::Light
+        || pack.id != "builtin.light"
+        || pack.prompt.trim() != crate::types::StyleSystemPrompts::default().light.trim()
+    {
+        return false;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > max_chars_cap {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for disfluency in [
+        "呃",
+        "嗯",
+        "额",
+        "那个啥",
+        "就是说",
+        "不对不对",
+        "说错了",
+        "重说",
+        "更正一下",
+        "算了",
+        "uh",
+        "um",
+    ] {
+        if lower.contains(disfluency) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn schedule_volcengine_warm_standby(inner: &Arc<Inner>) {
+    if inner.active_air_gap_enforced.load(Ordering::SeqCst) {
+        return;
+    }
+    if CredentialsVault::get_active_asr() != "volcengine" {
+        return;
+    }
+    let creds = read_volc_credentials();
+    if !creds.is_configured() {
+        return;
+    }
+    crate::asr::volcengine::prewarm_volcengine_ws_in_background(creds.clone());
+    let hold_secs = inner.prefs.get().warm_stream_hold_secs;
+    if hold_secs >= 8 {
+        let inner_weak = Arc::downgrade(inner);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(7_200)).await;
+            let Some(inner_strong) = inner_weak.upgrade() else {
+                return;
+            };
+            if inner_strong.state.lock().phase == SessionPhase::Idle
+                && !inner_strong.active_air_gap_enforced.load(Ordering::SeqCst)
+            {
+                crate::asr::volcengine::prewarm_volcengine_ws_in_background(creds);
+            }
+        });
+    }
 }
 
 fn format_buffered_stream_preview(accumulated: &str) -> Option<String> {
@@ -1496,6 +1576,24 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         return Err(message);
     }
 
+    // 并行启动「边讲边直接往输入框光标出字」引擎（内部切换 ABC 输入法 ~2ms，不阻塞麦克风与 ASR 建连）
+    {
+        let start_focus_target = inner.state.lock().focus_target;
+        let inner_for_cursor = Arc::clone(inner);
+        let app_name_owned = start_app_name.clone();
+        let bundle_id_owned = start_bundle_id.clone();
+        tauri::async_runtime::spawn(async move {
+            super::live_cursor::start_live_cursor_for_session(
+                &inner_for_cursor,
+                current_session_id,
+                start_focus_target,
+                app_name_owned.as_deref(),
+                bundle_id_owned.as_deref(),
+            )
+            .await;
+        });
+    }
+
     // 不在这里 emit Recording capsule —— 让 start_recorder_for_starting 在
     // Recorder::start 成功后再发，确保「用户看到录音条」时 mic 已经在 capture。
     // 之前在这一行就 emit 会让用户看到录音条后立刻开口，但 mic 还在 cpal init
@@ -1908,6 +2006,13 @@ pub(super) fn abort_recording_with_error(inner: &Arc<Inner>, message: String) {
     };
 
     discard_startup_resources_for_session(inner, abort.session_id);
+    {
+        let inner_for_rb = Arc::clone(inner);
+        let abort_sid = abort.session_id;
+        tauri::async_runtime::spawn(async move {
+            super::live_cursor::rollback_live_cursor_for_session(&inner_for_rb, abort_sid).await;
+        });
+    }
     inner
         .active_live_clipboard_attached
         .store(false, Ordering::SeqCst);
@@ -2516,6 +2621,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     // 优先级高于 empty 检查 — 用户取消 → 静默丢弃，不写失败历史也不弹错误胶囊。
     if session_cancel_token.load(Ordering::SeqCst) {
         log::info!("[coord] cancel detected after ASR — discarding transcript");
+        super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
         restore_prepared_windows_ime_session(inner, current_session_id);
         set_phase_idle_if_session_matches(inner, current_session_id);
         return Ok(());
@@ -2611,6 +2717,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             Some("没有识别到语音".to_string()),
             None,
         );
+        super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
         restore_prepared_windows_ime_session(inner, current_session_id);
         inner.state.lock().phase = SessionPhase::Idle;
         schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
@@ -2751,6 +2858,8 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             .match_trigger(&raw.text, front_app.as_deref())
         {
             Ok(Some(matched)) if matched.requires_confirmation => {
+                super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id)
+                    .await;
                 log::info!(
                     "[snippets] matched confirmation snippet name={} trigger={}",
                     matched.snippet.name,
@@ -2796,6 +2905,8 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 return Ok(());
             }
             Ok(Some(matched)) => {
+                super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id)
+                    .await;
                 log::info!(
                     "[snippets] matched direct snippet name={} trigger={}",
                     matched.snippet.name,
@@ -3150,6 +3261,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                             && s.style_pack.as_ref().map(|p| p.id.as_str())
                                 != Some("builtin.ai_command")
                     })
+                    .take(2)
                     .map(|s| (s.raw_transcript, s.final_text))
                     .collect::<Vec<_>>();
                 history_context_count = turns.len();
@@ -3297,9 +3409,17 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         && stype_intent::classify_voice_command_intent(&raw.text, captured_selection_present);
     let command_track_active = !translation_active && (explicit_command_mode || auto_command_mode);
 
+    let has_live_cursor_session = inner
+        .live_cursor
+        .lock()
+        .as_ref()
+        .map(|h| h.session_id)
+        == Some(current_session_id);
+
+    let conversational_cap = if has_live_cursor_session { 56 } else { 28 };
     let fast_short_bypass = !command_track_active
         && !used_clipboard_context
-        && should_fast_bypass_short_utterance(
+        && (should_fast_bypass_short_utterance(
             prefs.short_utterance_bypass,
             prefs.short_utterance_max_chars,
             translation_active,
@@ -3307,7 +3427,15 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             expert_pack,
             &pack,
             &raw.text,
-        );
+        ) || should_fast_bypass_clean_conversational(
+            prefs.short_utterance_bypass || has_live_cursor_session,
+            conversational_cap,
+            translation_active,
+            mode,
+            expert_pack,
+            &pack,
+            &raw.text,
+        ));
 
     let mut command_web_citations: Vec<crate::types::WebCitation> = Vec::new();
     let effective_front_app_for_polish = if prefs.ambient_host_adaptation_enabled {
@@ -3326,6 +3454,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         latency.fast_bypass_reason = Some("privacyAirGap".into());
         (raw.text.trim().to_string(), None, false, None)
     } else if command_track_active {
+        super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
         inner.command_modifier_seen.store(true, Ordering::SeqCst);
         let sel_clean = captured_selection
             .as_deref()
@@ -3508,7 +3637,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         )
         .await;
         (p, e, false, None)
-    } else if streaming_eligible {
+    } else if streaming_eligible && !has_live_cursor_session {
         let stream_corrector = if personal_term_correction_available
             || has_enabled_correction_rules(&correction_rules)
             || prefs.phonetic_lexicon_enabled
@@ -3900,17 +4029,43 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             "[coord] cancel detected before insert — discarding output (chars={})",
             polished.chars().count()
         );
+        super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
         restore_prepared_windows_ime_session(inner, current_session_id);
         return Ok(());
     }
 
+    let mut already_streamed = already_streamed;
+    if !already_streamed && has_live_cursor_session {
+        if let super::live_cursor::LiveCursorFinalizeOutcome::CommittedOnScreen {
+            final_text,
+            ..
+        } = super::live_cursor::finalize_live_cursor_for_session(
+            inner,
+            current_session_id,
+            &polished,
+        )
+        .await
+        {
+            polished = final_text;
+            already_streamed = true;
+            if latency.first_insert_ms.is_none() {
+                latency.first_insert_ms = latency.asr_first_partial_ms;
+            }
+        }
+    }
+
     let focus_target = captured_focus_target;
-    log::info!(
-        "[coord] restoring insertion focus target: {:?}",
-        focus_target
-    );
-    let focus_ready_for_paste = restore_focus_target_if_possible(focus_target);
-    log::info!("[coord] insertion focus ready: {focus_ready_for_paste}");
+    let focus_ready_for_paste = if already_streamed {
+        true
+    } else {
+        log::info!(
+            "[coord] restoring insertion focus target: {:?}",
+            focus_target
+        );
+        let ready = restore_focus_target_if_possible(focus_target);
+        log::info!("[coord] insertion focus ready: {ready}");
+        ready
+    };
     let prefs = inner.prefs.get();
     let restore_clipboard = prefs.restore_clipboard_after_paste || captured_live_clipboard_image;
     let allow_non_tsf_insertion_fallback = prefs.allow_non_tsf_insertion_fallback;
@@ -4273,6 +4428,8 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             schedule_capsule_idle(inner, 1400);
         }
     }
+
+    schedule_volcengine_warm_standby(inner);
 
     Ok(())
 }
@@ -4871,6 +5028,13 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
         .clear_if_session(decision.session_id);
     stop_recorder_for_session(inner, decision.session_id);
     cancel_asr_for_session(inner, decision.session_id);
+    {
+        let inner_for_rb = Arc::clone(inner);
+        let cancel_sid = decision.session_id;
+        tauri::async_runtime::spawn(async move {
+            super::live_cursor::rollback_live_cursor_for_session(&inner_for_rb, cancel_sid).await;
+        });
+    }
     restore_prepared_windows_ime_session(inner, decision.session_id);
     // Processing 阶段保持 phase=Processing 让 end_session 自己走完检查 + 收尾；
     // 其他阶段直接转 Idle。
@@ -4879,6 +5043,7 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
         finish_cancel_session_state(&mut state, decision);
     }
     emit_capsule(inner, CapsuleState::Idle, 0.0, 0, None, None);
+    schedule_volcengine_warm_standby(inner);
     log::info!("[coord] session cancelled (was {:?})", decision.phase);
 }
 
@@ -5339,5 +5504,219 @@ mod tests {
             &light_pack,
             "好的",
         ));
+    }
+
+    #[test]
+    fn clean_conversational_bypass_accelerates_natural_sentences_while_keeping_disfluencies_on_llm()
+    {
+        let light_pack = StylePack {
+            id: "builtin.light".into(),
+            name: "顺畅润色".into(),
+            base_mode: PolishMode::Light,
+            prompt: crate::types::StyleSystemPrompts::default().light,
+            ..Default::default()
+        };
+        // Natural conversational sentence with demonstrative "那个" -> 0ms fast bypass!
+        assert!(super::should_fast_bypass_clean_conversational(
+            true,
+            56,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "那个讲话实时输出，字体为什么会这么慢？",
+        ));
+        // Spoken hesitation / self-correction -> routes to cloud LLM polish!
+        assert!(!super::should_fast_bypass_clean_conversational(
+            true,
+            56,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            "呃那个我觉得明天不对不对后天下午开会吧",
+        ));
+    }
+
+    #[tokio::test]
+    async fn live_stopwatch_warm_ws_and_direct_cursor_pipeline() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        // Spin up a local SAUC v3 binary-frame streaming server to benchmark WarmVolcWsPool + 80ms streaming + LCP cursor diff
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local ws");
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let _ = stream.set_nodelay(true);
+                let mut ws = tokio_tungstenite::accept_async(stream)
+                    .await
+                    .expect("ws handshake");
+                let partials = [
+                    "那个讲话。",
+                    "那个讲话，实时。",
+                    "那个讲话，实时输出。",
+                    "那个讲话，实时输出，字体为什么。",
+                    "那个讲话，实时输出，字体为什么会这么慢。",
+                ];
+                let mut audio_frames = 0usize;
+                while let Some(Ok(Message::Binary(data))) = ws.next().await {
+                    let Some(parsed) = crate::asr::frame::parse(&data) else {
+                        continue;
+                    };
+                    if parsed.message_type == Some(crate::asr::frame::MessageType::AudioOnlyRequest)
+                    {
+                        if parsed.is_final() {
+                            let final_json = serde_json::to_vec(&serde_json::json!({
+                                "result": {
+                                    "text": "那个讲话，实时输出，字体为什么会这么慢？",
+                                    "utterances": [{ "text": "那个讲话，实时输出，字体为什么会这么慢？", "definite": true }]
+                                }
+                            }))
+                            .unwrap();
+                            let resp = crate::asr::frame::build(
+                                crate::asr::frame::MessageType::FullServerResponse,
+                                crate::asr::frame::Flags::NegativeSequence,
+                                crate::asr::frame::Serialization::Json,
+                                &final_json,
+                                Some(-1),
+                            );
+                            let _ = ws.send(Message::Binary(resp)).await;
+                            break;
+                        } else {
+                            let idx = audio_frames.min(partials.len() - 1);
+                            audio_frames += 1;
+                            let p_json = serde_json::to_vec(&serde_json::json!({
+                                "result": {
+                                    "text": partials[idx],
+                                    "utterances": [{ "text": partials[idx], "definite": false }]
+                                }
+                            }))
+                            .unwrap();
+                            let resp = crate::asr::frame::build(
+                                crate::asr::frame::MessageType::FullServerResponse,
+                                crate::asr::frame::Flags::None,
+                                crate::asr::frame::Serialization::Json,
+                                &p_json,
+                                None,
+                            );
+                            let _ = ws.send(Message::Binary(resp)).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let creds = crate::asr::volcengine::VolcengineCredentials {
+            endpoint: format!("ws://{addr}"),
+            api_key: "bench-token".into(),
+            app_id: String::new(),
+            access_token: String::new(),
+            resource_id: "volc.seedasr.sauc.duration".into(),
+        };
+
+        // 1. Pre-warm WebSocket tunnel in background before user presses hotkey
+        crate::asr::volcengine::prewarm_volcengine_ws_in_background(creds.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        // 2. Measure warm open_session handshake (must hit warm WS in ~0-2ms!)
+        let asr = std::sync::Arc::new(crate::asr::volcengine::VolcengineStreamingASR::new(
+            creds,
+            Vec::new(),
+        ));
+        let session_t0 = std::time::Instant::now();
+        let partial_events: std::sync::Arc<
+            parking_lot::Mutex<Vec<(u64, usize, usize, usize)>>,
+        > = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let on_screen_sim = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
+        let partial_events_cb = std::sync::Arc::clone(&partial_events);
+        let on_screen_cb = std::sync::Arc::clone(&on_screen_sim);
+
+        asr.set_partial_callback(std::sync::Arc::new(move |text: String| {
+            let at_ms = session_t0.elapsed().as_millis() as u64;
+            let stabilized = super::super::live_cursor::stabilize_live_partial(&text);
+            if !stabilized.is_empty() {
+                let mut screen = on_screen_cb.lock();
+                if let Some((del, add)) =
+                    super::super::live_cursor::compute_lcp_edit(&screen, stabilized, 16)
+                {
+                    for _ in 0..del {
+                        screen.pop();
+                    }
+                    screen.push_str(&add);
+                    partial_events_cb.lock().push((
+                        at_ms,
+                        screen.chars().count(),
+                        del,
+                        add.chars().count(),
+                    ));
+                }
+            }
+        }));
+
+        let open_t0 = std::time::Instant::now();
+        asr.open_session().await.expect("warm open_session");
+        let warm_open_ms = open_t0.elapsed().as_millis();
+
+        // 3. Stream 5 frames of 80ms PCM (2560 bytes each)
+        use crate::asr::AudioConsumer;
+        let pcm_frame = vec![0u8; 2_560];
+        for _ in 0..5 {
+            asr.consume_pcm_chunk(&pcm_frame);
+            tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+        }
+
+        // 4. Stop -> Finalize -> Zero-LLM Clean Conversational Fast-Path + LCP Tail Punctuation Append!
+        let stop_t0 = std::time::Instant::now();
+        asr.send_last_frame().await.expect("send_last_frame");
+        let final_transcript = asr.await_final_result().await.expect("final transcript");
+
+        let light_pack = StylePack {
+            id: "builtin.light".into(),
+            name: "顺畅润色".into(),
+            base_mode: PolishMode::Light,
+            prompt: crate::types::StyleSystemPrompts::default().light,
+            ..Default::default()
+        };
+        let bypassed_llm = super::should_fast_bypass_clean_conversational(
+            true,
+            56,
+            false,
+            PolishMode::Light,
+            false,
+            &light_pack,
+            &final_transcript.text,
+        );
+        let (final_del, final_add, final_screen) = {
+            let mut screen = on_screen_sim.lock();
+            let (del, add) = super::super::live_cursor::compute_lcp_edit(
+                &screen,
+                final_transcript.text.trim(),
+                72,
+            )
+            .unwrap_or((0, String::new()));
+            for _ in 0..del {
+                screen.pop();
+            }
+            screen.push_str(&add);
+            (del, add.chars().count(), screen.clone())
+        };
+        let post_stop_total_ms = stop_t0.elapsed().as_millis();
+
+        let events = partial_events.lock().clone();
+        println!(
+            "[BENCHMARK] warm_open_session_ms={warm_open_ms} partial_updates={} first_partial_ms={:?} bypassed_llm={bypassed_llm} final_reconcile=(del={final_del},add={final_add}) post_stop_total_ms={post_stop_total_ms}",
+            events.len(),
+            events.first().map(|e| e.0),
+        );
+        assert!(warm_open_ms <= 5, "warm WS handshake must be <=5ms, got {warm_open_ms}ms");
+        assert_eq!(events.len(), 5);
+        // Zero backspaces across all 5 progressive partial updates AND final punctuation!
+        assert!(events.iter().all(|e| e.2 == 0), "progressive partials must incur 0 backspaces: {events:?}");
+        assert!(bypassed_llm);
+        assert_eq!(final_del, 0);
+        assert_eq!(final_add, 1); // Only appends '？' at the end!
+        assert_eq!(final_screen, "那个讲话，实时输出，字体为什么会这么慢？");
     }
 }

@@ -69,6 +69,7 @@ mod capsule_morph;
 mod dictation;
 mod hotkey_actions;
 mod hotkey_registry;
+mod live_cursor;
 mod mcp_voice;
 mod providers;
 mod qa;
@@ -164,6 +165,8 @@ struct Inner {
     session_warm_meta: Mutex<Option<(SessionId, bool, u32)>>,
     background_polishing_count: std::sync::atomic::AtomicU32,
     live_keystroke_streaming_active: AtomicBool,
+    active_live_cursor_enabled: AtomicBool,
+    live_cursor: Mutex<Option<live_cursor::LiveCursorHandle>>,
     active_live_clipboard_attached: AtomicBool,
     active_live_clipboard_image_attached: AtomicBool,
     active_air_gap_enforced: AtomicBool,
@@ -384,6 +387,8 @@ impl Coordinator {
                     local_asr_cache: Arc::new(crate::asr::local::LocalAsrCache::new()),
                     background_polishing_count: std::sync::atomic::AtomicU32::new(0),
                     live_keystroke_streaming_active: AtomicBool::new(false),
+                    active_live_cursor_enabled: AtomicBool::new(false),
+                    live_cursor: Mutex::new(None),
                     active_live_clipboard_attached: AtomicBool::new(false),
                     active_live_clipboard_image_attached: AtomicBool::new(false),
                     active_air_gap_enforced: AtomicBool::new(false),
@@ -485,6 +490,8 @@ impl Coordinator {
                 foundry_local_runtime,
                 background_polishing_count: std::sync::atomic::AtomicU32::new(0),
                 live_keystroke_streaming_active: AtomicBool::new(false),
+                active_live_cursor_enabled: AtomicBool::new(false),
+                live_cursor: Mutex::new(None),
                 active_live_clipboard_attached: AtomicBool::new(false),
                 active_live_clipboard_image_attached: AtomicBool::new(false),
                 active_air_gap_enforced: AtomicBool::new(false),
@@ -501,6 +508,10 @@ impl Coordinator {
                 shutdown: AtomicBool::new(false),
             }),
         }
+    }
+
+    pub fn prewarm_asr_standby(&self) {
+        dictation::schedule_volcengine_warm_standby(&self.inner);
     }
 
     /// 后台预加载本地 ASR 引擎；当用户在 UI 切到 local-qwen3 provider 时调一次。
@@ -4226,6 +4237,10 @@ fn restore_focus_target_if_possible(target: Option<usize>) -> bool {
         log::warn!("[coord] no original macOS insertion target captured");
         return true;
     };
+    // 快路径：Stype 全程不抢占焦点，99.9% 情况下原目标应用就是当前前台应用，直接 0ms 返回，彻底消除旧版无条件 180ms sleep！
+    if capture_focus_target() == Some(raw_target) {
+        return true;
+    }
     let Ok(pid) = i32::try_from(raw_target) else {
         log::warn!("[coord] invalid original macOS insertion target pid={raw_target}");
         return false;
@@ -4533,6 +4548,7 @@ fn emit_capsule(
         selection_attached,
         gesture_hint,
         air_gap_active: inner.active_air_gap_enforced.load(Ordering::SeqCst),
+        live_cursor_active: inner.active_live_cursor_enabled.load(Ordering::SeqCst),
     };
 
     // visible / translation 是「这一帧 capsule:state event 的 payload」内容 ——

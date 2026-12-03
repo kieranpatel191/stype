@@ -294,6 +294,7 @@ export type HotkeyTrigger =
   | 'custom';
 
 export type LiveTranscriptMode = 'smart' | 'always' | 'off';
+export type RealtimeOutputMode = 'directCursor' | 'capsulePreview';
 
 export interface WebCitation {
   title: string;
@@ -618,6 +619,7 @@ export interface UserPreferences {
   whisperModeAgcEnabled?: boolean;
   ambientHostAdaptationEnabled?: boolean;
   liveTranscriptMode?: LiveTranscriptMode;
+  realtimeOutputMode?: RealtimeOutputMode;
 }
 
 export type SurgicalDiffKind = 'equal' | 'delete' | 'insert';
@@ -1052,6 +1054,7 @@ export interface CapsulePayload {
   selectionAttached?: boolean;
   gestureHint?: string | null;
   airGapActive?: boolean;
+  liveCursorActive?: boolean;
 }
 
 export interface CredentialsStatus {

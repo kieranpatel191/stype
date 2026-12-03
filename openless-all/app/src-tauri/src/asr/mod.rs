@@ -6,7 +6,7 @@
 //! `volcengine.rs`.
 
 pub mod bailian;
-mod frame;
+pub(crate) mod frame;
 pub mod local;
 pub mod volcengine;
 pub mod wav;

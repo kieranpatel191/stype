@@ -2170,6 +2170,9 @@ pub struct UserPreferences {
     /// 悬浮胶囊实时字幕模式：smart（闲聊隐藏防分心，指令/翻译/长句自动展开）| always | off。
     #[serde(default)]
     pub live_transcript_mode: LiveTranscriptMode,
+    /// 讲话实时出字形态：directCursor（默认，边讲边直接在目标输入框光标处流式出字）| capsulePreview（胶囊第1字零延迟实时字幕，停录瞬时整句上屏）。
+    #[serde(default)]
+    pub realtime_output_mode: RealtimeOutputMode,
     /// 历史记录保留天数。0 = 不按时间清理（仅受 200 条上限）。默认 7 天。
     /// 写入新条目时执行清理，避免后台轮询。
     #[serde(default = "default_history_retention_days")]
@@ -2276,6 +2279,14 @@ pub struct UserPreferences {
     /// Stype 2.0：100ms（10 帧）尾静音快检探针与 18.5s 能量谷底无损切段。
     #[serde(default = "default_true")]
     pub local_asr_fast_vad_segment: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RealtimeOutputMode {
+    #[default]
+    DirectCursor,
+    CapsulePreview,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -2499,6 +2510,8 @@ struct UserPreferencesWire {
     #[serde(default = "default_true")]
     ambient_host_adaptation_enabled: bool,
     live_transcript_mode: Option<LiveTranscriptMode>,
+    #[serde(default)]
+    realtime_output_mode: RealtimeOutputMode,
     #[serde(default = "default_history_retention_days")]
     history_retention_days: u32,
     #[serde(default = "default_polish_context_window_minutes")]
@@ -2632,6 +2645,7 @@ impl Default for UserPreferencesWire {
             whisper_mode_agc_enabled: prefs.whisper_mode_agc_enabled,
             ambient_host_adaptation_enabled: prefs.ambient_host_adaptation_enabled,
             live_transcript_mode: Some(prefs.live_transcript_mode),
+            realtime_output_mode: prefs.realtime_output_mode,
             history_retention_days: prefs.history_retention_days,
             polish_context_window_minutes: prefs.polish_context_window_minutes,
             start_minimized: prefs.start_minimized,
@@ -2795,6 +2809,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
                     }
                 }
             },
+            realtime_output_mode: wire.realtime_output_mode,
             history_retention_days: wire.history_retention_days,
             polish_context_window_minutes: wire.polish_context_window_minutes,
             start_minimized: wire.start_minimized,
@@ -3358,6 +3373,7 @@ impl Default for UserPreferences {
             whisper_mode_agc_enabled: true,
             ambient_host_adaptation_enabled: true,
             live_transcript_mode: LiveTranscriptMode::Smart,
+            realtime_output_mode: RealtimeOutputMode::DirectCursor,
             history_retention_days: default_history_retention_days(),
             polish_context_window_minutes: default_polish_context_window_minutes(),
             start_minimized: false,
@@ -3987,6 +4003,8 @@ pub struct CapsulePayload {
     pub gesture_hint: Option<String>,
     #[serde(default)]
     pub air_gap_active: bool,
+    #[serde(default)]
+    pub live_cursor_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

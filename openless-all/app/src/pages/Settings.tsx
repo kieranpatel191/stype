@@ -507,6 +507,46 @@ function RecordingSection() {
         <Toggle on={prefs.showCapsule} onToggle={onShowCapsuleChange} />
       </SettingRow>
       <SettingRow
+        label={t('settings.recording.realtimeOutputLabel')}
+        desc={t('settings.recording.realtimeOutputDesc')}
+      >
+        <div style={{ display: 'inline-flex', padding: 2, borderRadius: 'var(--ol-r-md)', background: 'var(--ol-line-soft)', gap: 2 }}>
+          {([
+            ['directCursor', t('settings.recording.realtimeOutputDirectCursor')],
+            ['capsulePreview', t('settings.recording.realtimeOutputCapsulePreview')],
+          ] as const).map(([modeId, modeLabel]) => {
+            const currentMode = prefs.realtimeOutputMode ?? 'directCursor';
+            const active = currentMode === modeId;
+            return (
+              <button
+                key={modeId}
+                type="button"
+                onClick={() =>
+                  void savePrefs({
+                    ...prefs,
+                    realtimeOutputMode: modeId,
+                  })
+                }
+                style={{
+                  padding: '4px 10px',
+                  fontSize: 11.5,
+                  fontWeight: active ? 600 : 450,
+                  border: 0,
+                  borderRadius: 'var(--ol-r-sm)',
+                  fontFamily: 'inherit',
+                  background: active ? 'var(--ol-surface)' : 'transparent',
+                  color: active ? 'var(--ol-ink)' : 'var(--ol-ink-3)',
+                  boxShadow: active ? 'var(--ol-shadow-sm)' : 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {modeLabel}
+              </button>
+            );
+          })}
+        </div>
+      </SettingRow>
+      <SettingRow
         label={t('settings.recording.liveTranscriptLabel')}
         desc={t('settings.recording.liveTranscriptDesc')}
       >

@@ -4,11 +4,14 @@
 //! quirks are preserved verbatim — see comments tagged with `[asr]` for the
 //! original learnings (especially the "definite=true is NOT stream end" bug).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use once_cell::sync::Lazy;
 use parking_lot::Mutex as ParkingMutex;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -18,19 +21,20 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::{HeaderMap, HeaderValue};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
 use super::frame::{self, Flags, MessageType, Serialization};
 use super::{AudioConsumer, DictionaryHotword, RawTranscript};
 
 const ENDPOINT: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-/// 200 ms of 16 kHz / 16-bit / mono PCM.
-const TARGET_AUDIO_CHUNK_BYTES: usize = 6_400;
+/// 80 ms of 16 kHz / 16-bit / mono PCM (low-latency real-time streaming cadence).
+const TARGET_AUDIO_CHUNK_BYTES: usize = 2_560;
 /// 16 kHz · 16-bit · mono = 32 000 bytes/sec → 32 bytes/ms.
 const BYTES_PER_MS: f64 = 32.0;
 const HOTWORD_CAP: usize = 80;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
+const WARM_WS_MAX_AGE: Duration = Duration::from_millis(8_500);
 
 #[derive(Clone, Debug)]
 pub struct VolcengineCredentials {
@@ -90,6 +94,101 @@ impl VolcengineCredentials {
         headers.insert("X-Api-Sequence", header_value("-1")?);
         Ok(())
     }
+
+    pub fn warm_pool_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.endpoint().hash(&mut h);
+        self.resource_id.trim().hash(&mut h);
+        self.api_key.trim().hash(&mut h);
+        self.app_id.trim().hash(&mut h);
+        self.access_token.trim().hash(&mut h);
+        h.finish()
+    }
+}
+
+struct WarmVolcWsEntry {
+    fingerprint: u64,
+    connect_id: String,
+    ws: WsStream,
+    created_at: Instant,
+}
+
+static WARM_VOLC_WS_SLOT: Lazy<ParkingMutex<Option<WarmVolcWsEntry>>> =
+    Lazy::new(|| ParkingMutex::new(None));
+static WARM_VOLC_CONNECTING: AtomicBool = AtomicBool::new(false);
+
+async fn connect_volcengine_ws_nodelay(
+    credentials: &VolcengineCredentials,
+) -> Result<(String, WsStream), VolcengineASRError> {
+    let connect_id = Uuid::new_v4().to_string();
+    let mut request = credentials
+        .endpoint()
+        .into_client_request()
+        .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
+    credentials.insert_auth_headers(request.headers_mut(), &connect_id)?;
+    let (ws, _resp) = connect_async_with_config(request, None, true)
+        .await
+        .map_err(map_ws_connect_error)?;
+    Ok((connect_id, ws))
+}
+
+fn take_warm_volcengine_ws(credentials: &VolcengineCredentials) -> Option<(String, WsStream, u64)> {
+    let fp = credentials.warm_pool_fingerprint();
+    let entry = WARM_VOLC_WS_SLOT.lock().take()?;
+    let age = entry.created_at.elapsed();
+    if entry.fingerprint == fp && age <= WARM_WS_MAX_AGE {
+        Some((entry.connect_id, entry.ws, age.as_millis() as u64))
+    } else {
+        None
+    }
+}
+
+/// 后台非阻塞预建火山 SAUC WebSocket 隧道（含 DNS + TCP_NODELAY + TLS 1.3 + HTTP 101 升级），
+/// 让下一次按键开口实现 `0ms` 握手直发音频帧；空闲超时后不产生持续请求。
+pub fn prewarm_volcengine_ws_in_background(credentials: VolcengineCredentials) {
+    if !credentials.is_configured() {
+        return;
+    }
+    let fp = credentials.warm_pool_fingerprint();
+    {
+        let guard = WARM_VOLC_WS_SLOT.lock();
+        if let Some(existing) = guard.as_ref() {
+            if existing.fingerprint == fp && existing.created_at.elapsed() < Duration::from_millis(5_500) {
+                return;
+            }
+        }
+    }
+    if WARM_VOLC_CONNECTING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let Ok(handle) = Handle::try_current() else {
+        WARM_VOLC_CONNECTING.store(false, Ordering::SeqCst);
+        return;
+    };
+    handle.spawn(async move {
+        let started = Instant::now();
+        match connect_volcengine_ws_nodelay(&credentials).await {
+            Ok((connect_id, ws)) => {
+                *WARM_VOLC_WS_SLOT.lock() = Some(WarmVolcWsEntry {
+                    fingerprint: fp,
+                    connect_id,
+                    ws,
+                    created_at: Instant::now(),
+                });
+                log::info!(
+                    "[asr-warm] pre-warmed Volcengine WS tunnel ready in {}ms",
+                    started.elapsed().as_millis()
+                );
+            }
+            Err(err) => {
+                log::debug!("[asr-warm] background WS pre-warm skipped: {err}");
+            }
+        }
+        WARM_VOLC_CONNECTING.store(false, Ordering::SeqCst);
+    });
 }
 
 fn has_text(value: &str) -> bool {
@@ -200,23 +299,70 @@ impl VolcengineStreamingASR {
             return Err(VolcengineASRError::CredentialsMissing);
         }
 
-        let connect_id = Uuid::new_v4().to_string();
-        let mut request = self.credentials.endpoint()
-            .into_client_request()
-            .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
-        let headers = request.headers_mut();
-        self.credentials.insert_auth_headers(headers, &connect_id)?;
+        let first_seq: i32 = 1;
+        let build_first_frame = |cid: &str| -> Result<Vec<u8>, VolcengineASRError> {
+            let payload_json = self.build_first_frame_payload(cid);
+            let payload_bytes = serde_json::to_vec(&payload_json)
+                .map_err(|e| VolcengineASRError::DecodeFailed(e.to_string()))?;
+            Ok(frame::build(
+                MessageType::FullClientRequest,
+                Flags::PositiveSequence,
+                Serialization::Json,
+                &payload_bytes,
+                Some(first_seq),
+            ))
+        };
 
-        let (ws, _resp) = connect_async(request).await.map_err(map_ws_connect_error)?;
-        let (write, read) = ws.split();
+        let (write, read) = if let Some((warm_cid, warm_ws, age_ms)) =
+            take_warm_volcengine_ws(&self.credentials)
+        {
+            let first_frame = build_first_frame(&warm_cid)?;
+            let (mut w, r) = warm_ws.split();
+            match w.send(Message::Binary(first_frame)).await {
+                Ok(()) => {
+                    log::info!(
+                        "[asr-warm] warm Volcengine WS hit (age={}ms, handshake=0ms)",
+                        age_ms
+                    );
+                    (w, r)
+                }
+                Err(err) => {
+                    log::info!(
+                        "[asr-warm] warm WS closed on first frame ({err}); reconnecting with TCP_NODELAY"
+                    );
+                    let (fresh_cid, fresh_ws) =
+                        connect_volcengine_ws_nodelay(&self.credentials).await?;
+                    let fresh_first = build_first_frame(&fresh_cid)?;
+                    let (mut fw, fr) = fresh_ws.split();
+                    fw.send(Message::Binary(fresh_first))
+                        .await
+                        .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
+                    (fw, fr)
+                }
+            }
+        } else {
+            let connect_started = Instant::now();
+            let (fresh_cid, fresh_ws) =
+                connect_volcengine_ws_nodelay(&self.credentials).await?;
+            let fresh_first = build_first_frame(&fresh_cid)?;
+            let (mut fw, fr) = fresh_ws.split();
+            fw.send(Message::Binary(fresh_first))
+                .await
+                .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
+            log::info!(
+                "[asr] fresh Volcengine WS (TCP_NODELAY) connected + seq=1 sent in {}ms",
+                connect_started.elapsed().as_millis()
+            );
+            (fw, fr)
+        };
 
         let (tx, rx) = oneshot::channel();
 
-        // Reset sync state for the new session.
+        // Reset sync state for the new session (seq=1 already sent above -> next_sequence=2).
         {
             let mut st = self.state.lock();
             st.pending_audio.clear();
-            st.next_sequence = 1;
+            st.next_sequence = 2;
             st.bytes_sent = 0;
             st.frames_sent = 0;
             st.is_connected = true;
@@ -256,20 +402,6 @@ impl VolcengineStreamingASR {
                 }
             }
         });
-
-        // Send the first frame: full client request with seq=1.
-        let payload_json = self.build_first_frame_payload(&connect_id);
-        let payload_bytes = serde_json::to_vec(&payload_json)
-            .map_err(|e| VolcengineASRError::DecodeFailed(e.to_string()))?;
-        let first_seq = self.allocate_positive_seq();
-        let frame = frame::build(
-            MessageType::FullClientRequest,
-            Flags::PositiveSequence,
-            Serialization::Json,
-            &payload_bytes,
-            Some(first_seq),
-        );
-        send_binary(&self.writer, frame).await?;
 
         // Spawn the receive loop. Holds a Weak<Self> so it doesn't keep
         // the struct alive forever if callers drop their Arcs.

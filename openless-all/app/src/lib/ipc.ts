@@ -395,6 +395,7 @@ let mockSettings: UserPreferences = {
   whisperModeAgcEnabled: true,
   ambientHostAdaptationEnabled: true,
   liveTranscriptMode: 'smart',
+  realtimeOutputMode: 'directCursor',
   showLiveTranscript: true,
   semanticTruthLockEnabled: true,
   audioVaultEnabled: true,

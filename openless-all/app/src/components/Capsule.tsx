@@ -513,6 +513,7 @@ export function Capsule() {
   const [commandMode, setCommandMode] = useState<boolean>(false);
   const [selectionAttached, setSelectionAttached] = useState<boolean>(false);
   const [airGapActive, setAirGapActive] = useState<boolean>(false);
+  const [liveCursorActive, setLiveCursorActive] = useState<boolean>(false);
   const [morph, setMorph] = useState<CapsuleMorphPayload>({ kind: 'none' });
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
@@ -565,6 +566,7 @@ export function Capsule() {
         setCommandMode(p.commandMode === true);
         setSelectionAttached(p.selectionAttached === true);
         setAirGapActive(p.airGapActive === true);
+        setLiveCursorActive(p.liveCursorActive === true);
         if (p.state !== 'recording' || previousState !== 'recording') setLiveTranscript('');
       });
       if (cancelled) handle();
@@ -754,10 +756,11 @@ export function Capsule() {
           ? 'done'
           : lastVisibleState;
   const trimmedLive = liveTranscript.trim();
+  // 零字数阻塞门槛：胶囊预览模式（或终端/翻译/指令模式）从第 1 个字起毫秒级显示实时字幕；
+  // 边讲边直出输入框模式下文字已在光标处实时生长，智能模式不再叠印重复字幕（选「始终展开」则同时显示）。
   const smartCaptionTriggered =
     liveTranscriptMode === 'always'
-    || (liveTranscriptMode === 'smart'
-      && (commandMode || translation || trimmedLive.length >= 18));
+    || (liveTranscriptMode === 'smart' && (!liveCursorActive || commandMode || translation));
   const liveTranscriptVisible =
     !leaving
     && !morphActive
