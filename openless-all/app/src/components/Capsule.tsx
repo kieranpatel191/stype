@@ -6,15 +6,18 @@ import {
   getCapsuleMessageLayout,
   getCapsulePillMetrics,
 } from '../lib/capsuleLayout';
+import { MorphDeck } from '../features/liquid-capsule/MorphDeck';
 import {
   getSettings,
   invokeOrMock,
   isTauri,
+  listenCapsuleMorph,
   listenSnippetConfirmation,
   listenSnippetConfirmationResolved,
   toggleDictationCommandMode,
 } from '../lib/ipc';
 import type {
+  CapsuleMorphPayload,
   CapsulePayload,
   CapsuleState,
   SnippetConfirmationPayload,
@@ -25,9 +28,10 @@ interface AudioBarsProps {
   level: number;
   commandMode?: boolean;
   holdMode?: boolean;
+  airGapActive?: boolean;
 }
 
-function AudioBars({ level, commandMode = false, holdMode = false }: AudioBarsProps) {
+function AudioBars({ level, commandMode = false, holdMode = false, airGapActive = false }: AudioBarsProps) {
   const envelope = [0.38, 0.72, 1.0, 0.68, 0.9, 0.52, 0.34];
   const hotIndices = new Set([2, 4]);
   const base = 3;
@@ -56,9 +60,13 @@ function AudioBars({ level, commandMode = false, holdMode = false }: AudioBarsPr
           ? isHot
             ? '#D97757'
             : 'rgba(255, 255, 255, 0.85)'
-          : isHot || holdMode
-            ? 'var(--ol-blue)'
-            : 'var(--ol-ink)';
+          : airGapActive
+            ? isHot
+              ? '#B45309'
+              : '#92400E'
+            : isHot || holdMode
+              ? 'var(--ol-blue)'
+              : 'var(--ol-ink)';
         const barOpacity = isHot ? 0.96 : commandMode ? 0.55 + env * 0.35 : 0.35 + env * 0.45;
         return (
           <span
@@ -215,6 +223,7 @@ interface PillProps {
   commandMode?: boolean;
   holdMode?: boolean;
   translation?: boolean;
+  airGapActive?: boolean;
   modeLabel?: string;
   onToggleMode?: () => void;
   onCancel: () => void;
@@ -232,6 +241,7 @@ function Pill({
   commandMode = false,
   holdMode = false,
   translation = false,
+  airGapActive = false,
   modeLabel,
   onToggleMode,
   onCancel,
@@ -276,18 +286,13 @@ function Pill({
 
   let center: JSX.Element;
   if (state === 'recording') {
-    center = <AudioBars level={level} commandMode={commandMode} holdMode={holdMode} />;
+    center = <AudioBars level={level} commandMode={commandMode} holdMode={holdMode} airGapActive={airGapActive} />;
   } else {
     switch (state) {
       case 'transcribing':
       case 'polishing':
         center = message ? (
-          <CenterText
-            os={os}
-            kind="processing"
-            text={message}
-            color={commandMode ? 'rgba(255, 255, 255, 0.88)' : 'var(--ol-ink-2)'}
-          />
+          <CenterText os={os} kind="processing" text={message} color={commandMode ? 'rgba(255, 255, 255, 0.88)' : airGapActive ? '#78350F' : 'var(--ol-ink-2)'} />
         ) : (
           <div
             style={{
@@ -364,11 +369,13 @@ function Pill({
   const scale = os === 'win' ? 1 : 1 + ambient * 0.012;
   const shadowAlpha = 0.12 + ambient * 0.06;
   const showInlineMode = os !== 'win' && Boolean(modeLabel) && (state === 'recording' || state === 'polishing');
-  const dotColor = commandMode
-    ? '#D97757'
-    : translation || holdMode
-      ? 'var(--ol-blue)'
-      : 'var(--ol-ok)';
+  const dotColor = airGapActive
+    ? '#B45309'
+    : commandMode
+      ? '#D97757'
+      : translation || holdMode
+        ? 'var(--ol-blue)'
+        : 'var(--ol-ok)';
 
   return (
     <>
@@ -434,13 +441,19 @@ function Pill({
           height: metrics.height,
           boxSizing: metrics.boxSizing,
           borderRadius: 999,
-          background: commandMode ? 'rgba(28, 28, 30, 0.92)' : 'rgba(255, 255, 255, 0.94)',
+          background: commandMode
+            ? 'rgba(28, 28, 30, 0.92)'
+            : airGapActive
+              ? 'rgba(255, 248, 232, 0.96)'
+              : 'rgba(255, 255, 255, 0.94)',
           backdropFilter: 'blur(28px) saturate(170%)',
           WebkitBackdropFilter: 'blur(28px) saturate(170%)',
           boxShadow: commandMode
             ? `0 12px 30px rgba(0, 0, 0, ${(0.34 + ambient * 0.08).toFixed(3)}), 0 0 0 0.5px rgba(255, 255, 255, 0.14)`
-            : `0 10px 26px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.09)`,
-          color: commandMode ? '#F5F5F7' : '#1D1D1F',
+            : airGapActive
+              ? `0 10px 28px rgba(146, 64, 14, ${(0.14 + ambient * 0.06).toFixed(3)}), 0 0 0 1px rgba(180, 83, 9, 0.34)`
+              : `0 10px 26px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.09)`,
+          color: commandMode ? '#F5F5F7' : airGapActive ? '#78350F' : '#1D1D1F',
           fontFamily: 'var(--ol-font-sans)',
           transform: `scale(${scale.toFixed(4)})`,
           transformOrigin: 'center',
@@ -461,10 +474,12 @@ function Pill({
               padding: '0 9px 0 2px',
               borderRight: commandMode
                 ? '0.5px solid rgba(255, 255, 255, 0.14)'
-                : '0.5px solid rgba(0, 0, 0, 0.10)',
+                : airGapActive
+                  ? '0.5px solid rgba(180, 83, 9, 0.22)'
+                  : '0.5px solid rgba(0, 0, 0, 0.10)',
               fontSize: 11.5,
-              fontWeight: 400,
-              color: commandMode ? 'rgba(255, 255, 255, 0.88)' : '#424245',
+              fontWeight: airGapActive ? 550 : 400,
+              color: commandMode ? 'rgba(255, 255, 255, 0.88)' : airGapActive ? '#92400E' : '#424245',
               whiteSpace: 'nowrap',
               cursor: 'pointer',
               background: 'transparent',
@@ -523,6 +538,7 @@ export function Capsule() {
   const [selectionAttached, setSelectionAttached] = useState<boolean>(false);
   const [gestureHint, setGestureHint] = useState<string>('handsFree');
   const [airGapActive, setAirGapActive] = useState<boolean>(false);
+  const [morph, setMorph] = useState<CapsuleMorphPayload>({ kind: 'none' });
   const hostMetrics = getCapsuleHostMetrics(os, translation);
 
   useEffect(() => {
@@ -706,9 +722,27 @@ export function Capsule() {
   }, []);
 
   useEffect(() => {
-    if (state !== 'idle') {
+    if (!isTauri) return;
+    let disposed = false;
+    let cleanup: (() => void) | null = null;
+    void listenCapsuleMorph(payload => {
+      setMorph(payload);
+    }).then(unlisten => {
+      if (disposed) unlisten();
+      else cleanup = unlisten;
+    });
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
+  }, []);
+
+  const morphActive = morph.kind !== 'none';
+
+  useEffect(() => {
+    if (state !== 'idle' || morphActive) {
       if (leaving) setLeaving(false);
-      setLastVisibleState(state);
+      if (state !== 'idle') setLastVisibleState(state);
       return undefined;
     }
     if (lastVisibleState === 'idle') return undefined;
@@ -719,7 +753,7 @@ export function Capsule() {
     }, EXIT_ANIM_MS);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state]);
+  }, [state, morphActive]);
 
   const onCancel = () => {
     void invokeOrMock<void>('cancel_dictation', undefined, () => undefined);
@@ -729,13 +763,21 @@ export function Capsule() {
     void invokeOrMock<void>('stop_dictation', undefined, () => undefined);
   };
 
-  if (state === 'idle' && !leaving) {
+  if (state === 'idle' && !leaving && !morphActive) {
     return <div style={{ width: 0, height: 0 }} />;
   }
 
-  const renderedState: CapsuleState = state === 'idle' ? lastVisibleState : state;
+  const renderedState: CapsuleState =
+    state !== 'idle'
+      ? state
+      : morph.kind === 'offlineRescue'
+        ? 'error'
+        : morphActive
+          ? 'done'
+          : lastVisibleState;
   const liveTranscriptVisible =
     !leaving
+    && !morphActive
     && showLiveTranscript
     && renderedState === 'recording'
     && liveTranscript.trim().length > 0;
@@ -785,8 +827,16 @@ export function Capsule() {
         willChange: 'transform, opacity',
       }}
     >
-      {/* Scene recognition transient toast — only shown when no live transcript is occupying caption space */}
-      {sceneNotice && !liveTranscriptVisible && (
+      {/* Morphing Liquid Capsule deck (Surgical Red/Green Diff, Offline Rescue, X-Ray Revert Pill) */}
+      <MorphDeck
+        os={os}
+        morph={morph}
+        bottomOffset={captionBottomOffset}
+        onDismissLocal={() => setMorph({ kind: 'none' })}
+      />
+
+      {/* Scene recognition transient toast — only shown when no live transcript or morph deck is occupying caption space */}
+      {sceneNotice && !liveTranscriptVisible && !morphActive && (
         <div
           style={{
             position: 'absolute',
@@ -901,6 +951,7 @@ export function Capsule() {
         commandMode={commandMode}
         holdMode={gestureHint === 'holdToSend'}
         translation={translation}
+        airGapActive={airGapActive}
         modeLabel={inlineModeLabel}
         onToggleMode={() => {
           void toggleDictationCommandMode().then(next => setCommandMode(next));

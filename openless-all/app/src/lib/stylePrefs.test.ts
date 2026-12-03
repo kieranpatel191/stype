@@ -73,6 +73,7 @@ const previousPrefs: UserPreferences = {
   startMinimized: false,
   updateChannel: 'stable',
   autoCheckUpdates: true,
+  surgicalDiffPreviewEnabled: true,
   streamingInsert: false,
   streamingInsertSaveClipboard: true,
   trayLeftClickOpensPanel: true,

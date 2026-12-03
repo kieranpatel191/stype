@@ -65,9 +65,11 @@ use crate::windows_ime_ipc::ImeSubmitTarget;
 use crate::windows_ime_session::{PreparedWindowsImeSession, WindowsImeSessionController};
 
 mod assistant_panel;
+mod capsule_morph;
 mod dictation;
 mod hotkey_actions;
 mod hotkey_registry;
+mod mcp_voice;
 mod providers;
 mod qa;
 mod qa_session;
@@ -169,6 +171,8 @@ struct Inner {
     live_clipboard: Mutex<crate::live_clipboard::LiveClipboardTracker>,
     post_insert_learning: Mutex<crate::post_insert_learner::PostInsertLearningStore>,
     symbol_radar: stype_lexicon::WorkspaceSymbolRadar,
+    capsule_morph: Mutex<capsule_morph::CapsuleMorphStore>,
+    mcp_voice: mcp_voice::McpVoiceCaptureControl,
     last_finalize_done_rx: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     recording_mute: Mutex<SharedRecordingMuteState>,
     hotkey: Mutex<Option<HotkeyMonitor>>,
@@ -389,6 +393,8 @@ impl Coordinator {
                         crate::post_insert_learner::PostInsertLearningStore::new(),
                     ),
                     symbol_radar: stype_lexicon::WorkspaceSymbolRadar::new(),
+                    capsule_morph: Mutex::new(capsule_morph::CapsuleMorphStore::default()),
+                    mcp_voice: mcp_voice::McpVoiceCaptureControl::default(),
                     last_finalize_done_rx: Mutex::new(None),
                     hotkey_registry: HotkeyRegistryControl::new(),
                     shutdown: AtomicBool::new(false),
@@ -488,6 +494,8 @@ impl Coordinator {
                     crate::post_insert_learner::PostInsertLearningStore::new(),
                 ),
                 symbol_radar: stype_lexicon::WorkspaceSymbolRadar::new(),
+                capsule_morph: Mutex::new(capsule_morph::CapsuleMorphStore::default()),
+                mcp_voice: mcp_voice::McpVoiceCaptureControl::default(),
                 last_finalize_done_rx: Mutex::new(None),
                 hotkey_registry: HotkeyRegistryControl::new(),
                 shutdown: AtomicBool::new(false),
@@ -1495,6 +1503,13 @@ impl Coordinator {
     }
 
     pub async fn stop_dictation(&self) -> Result<(), String> {
+        if self.try_intercept_capsule_for_mcp_voice(true) {
+            return Ok(());
+        }
+        if self.inner.capsule_morph.lock().pending_surgical.is_some() {
+            let _ = self.capsule_apply_surgical_edit().await?;
+            return Ok(());
+        }
         if self.inner.state.lock().phase == SessionPhase::Starting {
             request_stop_during_starting(&self.inner, "manual stop");
             return Ok(());
@@ -1503,6 +1518,13 @@ impl Coordinator {
     }
 
     pub fn cancel_dictation(&self) {
+        if self.try_intercept_capsule_for_mcp_voice(false) {
+            return;
+        }
+        if self.inner.capsule_morph.lock().is_holding_capsule_open() {
+            self.capsule_discard_surgical_edit();
+            return;
+        }
         cancel_session(&self.inner);
     }
 
@@ -3733,7 +3755,8 @@ fn schedule_capsule_idle(inner: &Arc<Inner>, delay_ms: u64) {
         // 的尾巴会在新 QA 录音/思考中把胶囊意外收掉（issue #118 v2 复现）。
         let dictation_idle = inner_clone.state.lock().phase == SessionPhase::Idle;
         let qa_idle = inner_clone.qa_state.lock().phase == QaPhase::Idle;
-        if dictation_idle && qa_idle {
+        let morph_holding = inner_clone.capsule_morph.lock().is_holding_capsule_open();
+        if dictation_idle && qa_idle && !morph_holding {
             emit_capsule(&inner_clone, CapsuleState::Idle, 0.0, 0, None, None);
         }
     });
@@ -4570,6 +4593,9 @@ fn maybe_position_capsule_bottom_center<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     translation_active: bool,
 ) {
+    if inner.capsule_morph.lock().is_expanded() {
+        return;
+    }
     let policy = inner.prefs.get().capsule_monitor_policy;
     let Some(monitor) = crate::resolve_capsule_monitor(window, policy).ok().flatten() else {
         return;

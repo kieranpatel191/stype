@@ -609,6 +609,71 @@ pub fn export_vocab_to_file(
 }
 
 #[tauri::command]
+pub fn scan_local_lexicon_sources() -> Vec<stype_lexicon::DiscoveredLexiconSource> {
+    stype_lexicon::discover_local_lexicon_sources()
+}
+
+#[tauri::command]
+pub fn import_discovered_lexicon_source(
+    coord: CoordinatorState<'_>,
+    source_id: String,
+) -> Result<crate::types::VocabBatchImportResult, String> {
+    let (detected_format, items) =
+        stype_lexicon::load_discovered_lexicon_items(&source_id).map_err(|e| e.to_string())?;
+    let parsed_count = items.len();
+    let incoming: Vec<crate::types::DictionaryEntry> = items
+        .into_iter()
+        .map(|item| crate::types::DictionaryEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            phrase: item.phrase,
+            note: item.note,
+            enabled: true,
+            hits: 0,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            pronunciation_aliases: item.pronunciation_aliases,
+            wrong_transcripts: Vec::new(),
+            app_matchers: Vec::new(),
+            priority: crate::types::TermPriority::Normal,
+        })
+        .collect();
+    let (added_count, skipped_duplicates) = coord
+        .vocab()
+        .import_batch(incoming)
+        .map_err(|e| e.to_string())?;
+    Ok(crate::types::VocabBatchImportResult {
+        detected_format,
+        parsed_count,
+        added_count,
+        skipped_duplicates,
+    })
+}
+
+#[tauri::command]
+pub async fn capsule_apply_surgical_edit(coord: CoordinatorState<'_>) -> Result<String, String> {
+    coord.capsule_apply_surgical_edit().await
+}
+
+#[tauri::command]
+pub fn capsule_discard_surgical_edit(coord: CoordinatorState<'_>) {
+    coord.capsule_discard_surgical_edit();
+}
+
+#[tauri::command]
+pub async fn capsule_refine_surgical_edit(coord: CoordinatorState<'_>) -> Result<(), String> {
+    coord.capsule_refine_surgical_edit().await
+}
+
+#[tauri::command]
+pub async fn capsule_offline_rescue_retry(coord: CoordinatorState<'_>) -> Result<String, String> {
+    coord.capsule_offline_rescue_retry().await
+}
+
+#[tauri::command]
+pub fn capsule_revert_xray_to_raw(coord: CoordinatorState<'_>) -> Result<String, String> {
+    coord.capsule_revert_xray_to_raw()
+}
+
+#[tauri::command]
 pub fn compute_truth_lock_diff(
     raw_text: String,
     final_text: String,

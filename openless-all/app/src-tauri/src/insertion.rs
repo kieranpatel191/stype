@@ -181,6 +181,26 @@ impl TextInserter {
                 .map_err(|e| e.to_string())
         }
     }
+
+    pub fn simulate_undo_shortcut(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            macos::post_cmd_z()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+            let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+            enigo
+                .key(Key::Control, Direction::Press)
+                .map_err(|e| e.to_string())?;
+            let click_res = enigo
+                .key(Key::Unicode('z'), Direction::Click)
+                .map_err(|e| e.to_string());
+            let _ = enigo.key(Key::Control, Direction::Release);
+            click_res
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -776,6 +796,8 @@ mod macos {
     const KCG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x00100000;
     /// Virtual keycode for "V" on US/ANSI layouts (kVK_ANSI_V).
     const KEY_V: CGKeyCode = 9;
+    /// Virtual keycode for "Z" on US/ANSI layouts (kVK_ANSI_Z).
+    const KEY_Z: CGKeyCode = 6;
     /// Virtual keycode for Return (kVK_Return = 0x24).
     const KEY_RETURN: CGKeyCode = 36;
 
@@ -850,6 +872,36 @@ mod macos {
             }
             CGEventSetFlags(down, 0);
             CGEventSetFlags(up, 0);
+            CGEventPost(KCG_HID_EVENT_TAP, down);
+            CGEventPost(KCG_HID_EVENT_TAP, up);
+            CFRelease(down as *const c_void);
+            CFRelease(up as *const c_void);
+            if !source.is_null() {
+                CFRelease(source as *const c_void);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn post_cmd_z() -> Result<(), String> {
+        unsafe {
+            let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
+            let down = CGEventCreateKeyboardEvent(source, KEY_Z, true);
+            let up = CGEventCreateKeyboardEvent(source, KEY_Z, false);
+            if down.is_null() || up.is_null() {
+                if !source.is_null() {
+                    CFRelease(source as *const c_void);
+                }
+                if !down.is_null() {
+                    CFRelease(down as *const c_void);
+                }
+                if !up.is_null() {
+                    CFRelease(up as *const c_void);
+                }
+                return Err("CGEventCreateKeyboardEvent(Cmd+Z) returned null".into());
+            }
+            CGEventSetFlags(down, KCG_EVENT_FLAG_MASK_COMMAND);
+            CGEventSetFlags(up, KCG_EVENT_FLAG_MASK_COMMAND);
             CGEventPost(KCG_HID_EVENT_TAP, down);
             CGEventPost(KCG_HID_EVENT_TAP, up);
             CFRelease(down as *const c_void);

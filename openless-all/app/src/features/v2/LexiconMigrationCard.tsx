@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   exportVocabToFile,
+  importDiscoveredLexiconSource,
   importVocabFromFile,
   inspectWorkspaceSymbolRadar,
+  scanLocalLexiconSources,
   testPhoneticLexicon,
 } from '../../lib/ipc';
 import type {
+  DiscoveredLexiconSource,
   PhoneticLexiconTestResult,
   WorkspaceRadarInspection,
 } from '../../lib/types';
@@ -21,12 +24,22 @@ interface LexiconMigrationCardProps {
 export function LexiconMigrationCard({ onImported }: LexiconMigrationCardProps) {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
-  const [busy, setBusy] = useState<'import' | 'rime' | 'csv' | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [discovered, setDiscovered] = useState<DiscoveredLexiconSource[]>([]);
+  const [importedIds, setImportedIds] = useState<string[]>([]);
   const [radar, setRadar] = useState<WorkspaceRadarInspection | null>(null);
   const [rootDraft, setRootDraft] = useState('');
   const [testSample, setTestSample] = useState('');
   const [testRes, setTestRes] = useState<PhoneticLexiconTestResult | null>(null);
+
+  const loadDiscovered = async () => {
+    try {
+      setDiscovered(await scanLocalLexiconSources());
+    } catch {
+      // ignore
+    }
+  };
 
   const loadRadar = async () => {
     try {
@@ -37,8 +50,38 @@ export function LexiconMigrationCard({ onImported }: LexiconMigrationCardProps) 
   };
 
   useEffect(() => {
+    void loadDiscovered();
+  }, []);
+
+  useEffect(() => {
     void loadRadar();
   }, [prefs?.workspaceSymbolRadarEnabled, prefs?.workspaceSymbolRoots?.length]);
+
+  const handleImportDiscovered = async (src: DiscoveredLexiconSource) => {
+    setBusy(`disc:${src.id}`);
+    setBanner(null);
+    try {
+      const res = await importDiscoveredLexiconSource(src.id);
+      setImportedIds(prev => (prev.includes(src.id) ? prev : [...prev, src.id]));
+      setBanner({
+        tone: 'ok',
+        text: t('v2.lexicon.importResult', {
+          format: res.detectedFormat,
+          parsed: res.parsedCount,
+          added: res.addedCount,
+          skipped: res.skippedDuplicates,
+        }),
+      });
+      await onImported();
+    } catch (err) {
+      setBanner({
+        tone: 'err',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const handleImport = async () => {
     setBusy('import');
@@ -144,6 +187,113 @@ export function LexiconMigrationCard({ onImported }: LexiconMigrationCardProps) 
           }}
         >
           {banner.text}
+        </div>
+      )}
+
+      {discovered.length > 0 && (
+        <div
+          style={{
+            marginTop: 10,
+            padding: '10px 12px',
+            borderRadius: 'var(--ol-r-md)',
+            background: 'var(--ol-surface-2)',
+            border: '0.5px solid var(--ol-line)',
+            display: 'grid',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ol-ink)' }}>
+              {t('v2.lexicon.discoveredTitle')}
+            </span>
+            <Btn size="sm" variant="ghost" icon="refresh" onClick={() => void loadDiscovered()}>
+              {t('v2.lexicon.discoveredRescanBtn')}
+            </Btn>
+          </div>
+
+          <div style={{ display: 'grid', gap: 7 }}>
+            {discovered.map(src => {
+              const done = importedIds.includes(src.id);
+              const isBusy = busy === `disc:${src.id}`;
+              const displayTitle =
+                src.kind === 'macosSystem'
+                  ? t('v2.lexicon.sourceKindMacos')
+                  : src.kind === 'rimeUser'
+                    ? t('v2.lexicon.sourceKindRime')
+                    : src.title;
+              return (
+                <div
+                  key={src.id}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 'var(--ol-r-sm)',
+                    background: 'var(--ol-surface)',
+                    border: '0.5px solid var(--ol-line)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ minWidth: 200, flex: 1, display: 'grid', gap: 3 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ol-ink)' }}>
+                        {displayTitle}
+                      </span>
+                      <span
+                        style={{
+                          padding: '1px 7px',
+                          borderRadius: 999,
+                          background: 'var(--ol-blue-soft)',
+                          color: 'var(--ol-accent-text)',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {t('v2.lexicon.discoveredCount', { count: src.estimatedCount })}
+                      </span>
+                      <span style={{ fontSize: 10.5, color: 'var(--ol-ink-4)', fontFamily: 'var(--ol-font-mono)' }}>
+                        {src.pathLabel}
+                      </span>
+                    </div>
+                    {src.samplePhrases.length > 0 && (
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {src.samplePhrases.slice(0, 5).map(sample => (
+                          <span
+                            key={sample}
+                            style={{
+                              padding: '1px 6px',
+                              borderRadius: 5,
+                              background: 'var(--ol-surface-2)',
+                              fontSize: 11,
+                              color: 'var(--ol-ink-3)',
+                            }}
+                          >
+                            {sample}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <Btn
+                    size="sm"
+                    variant={done ? 'ghost' : 'primary'}
+                    disabled={busy !== null}
+                    onClick={() => void handleImportDiscovered(src)}
+                  >
+                    {isBusy
+                      ? t('v2.lexicon.importing')
+                      : done
+                        ? t('v2.lexicon.importedTag')
+                        : t('v2.lexicon.importDiscoveredBtn')}
+                  </Btn>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

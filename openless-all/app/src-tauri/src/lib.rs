@@ -422,6 +422,13 @@ pub fn run() {
             commands::list_running_host_apps,
             commands::has_audio_recording,
             commands::retranscribe_history_entry,
+            commands::scan_local_lexicon_sources,
+            commands::import_discovered_lexicon_source,
+            commands::capsule_apply_surgical_edit,
+            commands::capsule_discard_surgical_edit,
+            commands::capsule_refine_surgical_edit,
+            commands::capsule_offline_rescue_retry,
+            commands::capsule_revert_xray_to_raw,
             commands::delete_history_entry,
             commands::delete_history_entries,
             commands::export_history_entries,
@@ -1471,6 +1478,21 @@ fn dispatch_cli_intent<R: Runtime>(app: &AppHandle<R>, intent: cli::CliIntent) {
                 if let Err(e) = commands::reload_settings_from_disk(&coord, &app) {
                     log::warn!("[cli] reload-prefs failed: {e}");
                 }
+            });
+        }
+        cli::CliIntent::McpVoiceReply {
+            output_path,
+            timeout_secs,
+        } => {
+            let coord = Arc::clone(&coordinator);
+            spawn_cli_async_task("mcp-voice-reply", async move {
+                log::info!(
+                    "[cli] mcp-voice-reply: starting hands-free isolated voice capture (timeout={}s)",
+                    timeout_secs
+                );
+                coord
+                    .run_mcp_voice_reply_capture(output_path, timeout_secs)
+                    .await;
             });
         }
     }

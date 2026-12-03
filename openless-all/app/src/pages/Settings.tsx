@@ -224,7 +224,7 @@ export function Settings({ embedded = false, initialSection = 'recording' }: Set
           )}
           {section === 'permissions' && <PermissionsSection />}
           {section === 'language' && <LanguageSection />}
-          {section === 'advanced' && <AdvancedSection />}
+          {section === 'advanced' && <AdvancedSection onOpenLiquidMind={() => setSection('liquidMind')} />}
         </div>
       </div>
     </>

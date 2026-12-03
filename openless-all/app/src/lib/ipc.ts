@@ -289,6 +289,18 @@ export async function listenStyleLearningUpdated(
   });
 }
 
+export async function listenCapsuleMorph(
+  handler: (payload: CapsuleMorphPayload) => void,
+): Promise<Unlisten> {
+  if (!isTauri) {
+    return () => undefined;
+  }
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<CapsuleMorphPayload>('capsule:morph', event => {
+    handler(event.payload);
+  });
+}
+
 // ── Mock fixtures ──────────────────────────────────────────────────────
 let mockSettings: UserPreferences = {
   hotkey: { trigger: 'rightControl', mode: 'toggle', keys: [{ code: 'ControlRight' }] },
@@ -379,6 +391,7 @@ let mockSettings: UserPreferences = {
   liveClipboardContextEnabled: true,
   capsuleMonitorPolicy: 'activeCursor',
   inlineMetaCommandsEnabled: true,
+  surgicalDiffPreviewEnabled: true,
   semanticTruthLockEnabled: true,
   audioVaultEnabled: true,
   warmStreamHoldSecs: 15,
@@ -2807,11 +2820,71 @@ export function resolveHotkeyConflict(
 
 import type {
   AudioVaultSummary,
+  CapsuleMorphPayload,
+  DiscoveredLexiconSource,
   McpServerSelfTestResult,
   PhoneticLexiconTestResult,
   RunningHostApp,
   WorkspaceRadarInspection,
 } from './types';
+
+export function scanLocalLexiconSources(): Promise<DiscoveredLexiconSource[]> {
+  return invokeOrMock('scan_local_lexicon_sources', undefined, () => [
+    {
+      id: 'macos_text_replacements',
+      kind: 'macosSystem',
+      title: 'macOS / iPhone 系统文本替换',
+      pathLabel: '~/Library/Preferences/.GlobalPreferences.plist',
+      estimatedCount: 18,
+      samplePhrases: ['Stype', 'SOPC', 'FinalizeOrderGuard'],
+    },
+  ]);
+}
+
+export function importDiscoveredLexiconSource(sourceId: string): Promise<VocabBatchImportResult> {
+  return invokeOrMock('import_discovered_lexicon_source', { sourceId }, () => ({
+    detectedFormat: 'macos_text_replacements',
+    parsedCount: 18,
+    addedCount: 16,
+    skippedDuplicates: 2,
+  }));
+}
+
+export function capsuleApplySurgicalEdit(): Promise<string> {
+  return invokeOrMock('capsule_apply_surgical_edit', undefined, () => '');
+}
+
+export function capsuleDiscardSurgicalEdit(): Promise<void> {
+  return invokeOrMock('capsule_discard_surgical_edit', undefined, () => undefined);
+}
+
+export function capsuleRefineSurgicalEdit(): Promise<void> {
+  return invokeOrMock('capsule_refine_surgical_edit', undefined, () => undefined);
+}
+
+export function capsuleOfflineRescueRetry(): Promise<string> {
+  return invokeOrMock('capsule_offline_rescue_retry', undefined, () => '');
+}
+
+export function capsuleRevertXrayToRaw(): Promise<string> {
+  return invokeOrMock('capsule_revert_xray_to_raw', undefined, () => '');
+}
+
+export async function openMainWindowToLocalAsr(): Promise<void> {
+  if (!isTauri) return;
+  try {
+    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    const main = await WebviewWindow.getByLabel('main');
+    if (main) {
+      await main.show();
+      await main.setFocus();
+    }
+    const { emit } = await import('@tauri-apps/api/event');
+    await emit('main:open-local-asr');
+  } catch (error) {
+    console.warn('[ipc] openMainWindowToLocalAsr failed', error);
+  }
+}
 
 export function syncV2StorageNow(): Promise<StorageHealthStats | null> {
   return invokeOrMock('sync_v2_storage_now', undefined, () => ({

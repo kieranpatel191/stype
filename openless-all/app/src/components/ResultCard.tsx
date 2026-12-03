@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { updateHistoryFinalText } from '../lib/ipc';
+import { retranscribeHistoryEntry, updateHistoryFinalText } from '../lib/ipc';
 import { commitStyleLearningCandidate } from '../lib/styleLearningActions';
 import type {
   ContextEvidenceSnapshot,
@@ -27,6 +27,7 @@ export function ResultCard({ payload, onDismiss }: ResultCardProps) {
   const [previewDisplay, setPreviewDisplay] = useState(payload.finalTextPreview || '');
   const [candidates, setCandidates] = useState<StyleEditLearningCandidate[]>([]);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [quickRetrying, setQuickRetrying] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const stylePackName = payload.stylePack?.name || t('resultCard.defaultStyle');
   const totalMs = payload.latency?.firstInsertMs ?? payload.latency?.insertDoneMs ?? payload.latency?.totalMs ?? null;
@@ -121,6 +122,53 @@ export function ResultCard({ payload, onDismiss }: ResultCardProps) {
           </div>
         )}
       </button>
+
+      {payload.sessionId && payload.insertStatus === 'failed' && (
+        <div
+          style={{
+            padding: '0 11px 9px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <span style={{ fontSize: 11, color: 'var(--ol-ink-3)' }}>
+            {statusNote || t('v2.morph.resultCardRescueHint')}
+          </span>
+          <button
+            type="button"
+            disabled={quickRetrying}
+            onClick={() => {
+              setQuickRetrying(true);
+              void retranscribeHistoryEntry(payload.sessionId)
+                .then(updated => {
+                  setPreviewDisplay(updated.finalText);
+                  setStatusNote(t('v2.xray.retranscribeDone'));
+                  setExpanded(true);
+                })
+                .catch(err => {
+                  setStatusNote(err instanceof Error ? err.message : String(err));
+                })
+                .finally(() => setQuickRetrying(false));
+            }}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 7,
+              border: '0.5px solid var(--ol-warn)',
+              background: 'var(--ol-warn-soft)',
+              color: 'var(--ol-warn)',
+              fontFamily: 'inherit',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: quickRetrying ? 'not-allowed' : 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            {quickRetrying ? t('v2.xray.retranscribing') : t('v2.morph.resultCardQuickRetry')}
+          </button>
+        </div>
+      )}
 
       {expanded && (
         <div style={{ borderTop: '0.5px solid var(--ol-line)', padding: '10px 11px 11px', fontSize: 11.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>

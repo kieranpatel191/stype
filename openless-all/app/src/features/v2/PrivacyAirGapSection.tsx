@@ -138,6 +138,16 @@ export function PrivacyAirGapSection() {
       </SettingRow>
 
       <SettingRow
+        label={t('v2.airGap.surgicalPreviewLabel')}
+        desc={t('v2.airGap.surgicalPreviewDesc')}
+      >
+        <Toggle
+          on={prefs.surgicalDiffPreviewEnabled ?? true}
+          onToggle={next => void updatePrefs({ ...prefs, surgicalDiffPreviewEnabled: next })}
+        />
+      </SettingRow>
+
+      <SettingRow
         label={t('v2.airGap.truthLockLabel')}
         desc={t('v2.airGap.truthLockDesc')}
       >

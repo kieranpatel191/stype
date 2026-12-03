@@ -2158,6 +2158,9 @@ pub struct UserPreferences {
     /// 启动时是否静默自动检查新版本并在底栏提示（默认开启；关闭后彻底静默不打扰，仍保留手动检查更新）。
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// 选中文本使用 ✦ AI 改写时，先在悬浮胶囊展示红绿对比（Surgical Diff）确认后再替换原文（默认开启）。
+    #[serde(default = "default_true")]
+    pub surgical_diff_preview_enabled: bool,
     /// 历史记录保留天数。0 = 不按时间清理（仅受 200 条上限）。默认 7 天。
     /// 写入新条目时执行清理，避免后台轮询。
     #[serde(default = "default_history_retention_days")]
@@ -2480,6 +2483,8 @@ struct UserPreferencesWire {
     update_channel: UpdateChannel,
     #[serde(default = "default_true")]
     auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    surgical_diff_preview_enabled: bool,
     #[serde(default = "default_history_retention_days")]
     history_retention_days: u32,
     #[serde(default = "default_polish_context_window_minutes")]
@@ -2609,6 +2614,7 @@ impl Default for UserPreferencesWire {
             foundry_local_asr_keep_loaded_secs: prefs.foundry_local_asr_keep_loaded_secs,
             update_channel: prefs.update_channel,
             auto_check_updates: prefs.auto_check_updates,
+            surgical_diff_preview_enabled: prefs.surgical_diff_preview_enabled,
             history_retention_days: prefs.history_retention_days,
             polish_context_window_minutes: prefs.polish_context_window_minutes,
             start_minimized: prefs.start_minimized,
@@ -2753,6 +2759,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             foundry_local_asr_keep_loaded_secs: wire.foundry_local_asr_keep_loaded_secs,
             update_channel: wire.update_channel,
             auto_check_updates: wire.auto_check_updates,
+            surgical_diff_preview_enabled: wire.surgical_diff_preview_enabled,
             history_retention_days: wire.history_retention_days,
             polish_context_window_minutes: wire.polish_context_window_minutes,
             start_minimized: wire.start_minimized,
@@ -3312,6 +3319,7 @@ impl Default for UserPreferences {
             foundry_local_asr_keep_loaded_secs: default_local_asr_keep_loaded_secs(),
             update_channel: UpdateChannel::default(),
             auto_check_updates: true,
+            surgical_diff_preview_enabled: true,
             history_retention_days: default_history_retention_days(),
             polish_context_window_minutes: default_polish_context_window_minutes(),
             start_minimized: false,

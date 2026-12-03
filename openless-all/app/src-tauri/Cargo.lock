@@ -5485,6 +5485,7 @@ name = "stype-intent"
 version = "2.0.0-alpha.1"
 dependencies = [
  "regex",
+ "serde",
  "stype-domain",
 ]
 
@@ -5496,6 +5497,7 @@ dependencies = [
  "anyhow",
  "parking_lot",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

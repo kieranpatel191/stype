@@ -602,6 +602,56 @@ export interface UserPreferences {
   localAsrTwoPassSynergy?: boolean;
   localAsrContextAware?: boolean;
   localAsrFastVadSegment?: boolean;
+  surgicalDiffPreviewEnabled?: boolean;
+}
+
+export type SurgicalDiffKind = 'equal' | 'delete' | 'insert';
+
+export interface SurgicalDiffSpan {
+  kind: SurgicalDiffKind;
+  text: string;
+}
+
+export interface SurgicalDiffPreview {
+  spans: SurgicalDiffSpan[];
+  deletedChars: number;
+  insertedChars: number;
+  unchangedChars: number;
+}
+
+export type CapsuleMorphPayload =
+  | { kind: 'none' }
+  | {
+      kind: 'surgicalDiff';
+      sessionId: string;
+      instruction: string;
+      originalText: string;
+      proposedText: string;
+      diff: SurgicalDiffPreview;
+    }
+  | {
+      kind: 'offlineRescue';
+      sessionId: string;
+      errorTitle: string;
+      durationMs: number;
+      localModelReady: boolean;
+    }
+  | {
+      kind: 'xrayToast';
+      sessionId: string;
+      lockedCount: number;
+      autoGuarded: boolean;
+      styleLabel: string;
+      canRevertRaw: boolean;
+    };
+
+export interface DiscoveredLexiconSource {
+  id: string;
+  kind: string;
+  title: string;
+  pathLabel: string;
+  estimatedCount: number;
+  samplePhrases: string[];
 }
 
 export type TruthLockPolicy = 'autoGuard' | 'warnOnly' | 'off';

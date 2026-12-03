@@ -21,7 +21,7 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 `src/main.tsx` 通过 URL 的 `window` 参数选择视图。页面经 `src/lib/ipc.ts` 调用 Tauri 命令，Rust 通过事件回传状态、音量与增量文本。前后端交换结构分别在 `src/lib/types.ts` 和 `src-tauri/src/types.rs`。浏览器开发模式有模拟数据，真实麦克风、权限和目标 App 插入需要 Tauri 进程。UI 状态入口在 `src/state/`，`src/pages/_atoms.tsx` 存放展示组件。文案资源为简中、繁中、英语、日语和韩语。仓库的 `openless-all/design_handoff_openless/` 保存设计参考。
 
-外部工具可以用 `--toggle-dictation`、`--cancel-dictation`、`--toggle-qa`、`--toggle-assistant`、`--assistant-ask` 和 `--reload-prefs` 调起主实例，也可以通过 `openless --mcp-server` 启动独立于单实例锁的内置 **Stype Voice MCP 标准 JSON-RPC 2.0 服务**（`src-tauri/src/mcp_server.rs`），供 Claude Code、Cursor 与 Antigravity 读取近期口述上下文、执行 SQLite FTS5 搜索与本地语音播报。`src-tauri/src/cli.rs` 解析参数，`lib.rs` 将首次启动与 single-instance 转发交给同一分发函数。修改运行中应用的偏好文件后，要触发热重载以刷新内存状态和监听器。
+外部工具可以用 `--toggle-dictation`、`--cancel-dictation`、`--toggle-qa`、`--toggle-assistant`、`--assistant-ask`、`--mcp-voice-reply` 和 `--reload-prefs` 调起主实例，也可以通过 `openless --mcp-server` 启动独立于单实例锁的内置 **Stype Voice MCP 标准 JSON-RPC 2.0 服务**（`src-tauri/src/mcp_server.rs`），供 Claude Code、Cursor 与 Antigravity 读取近期口述上下文、执行 SQLite FTS5 搜索、本地语音播报以及零触碰光标的免手 VAD 双向语音问答（`coordinator/mcp_voice.rs`）。`src-tauri/src/cli.rs` 解析参数，`lib.rs` 将首次启动与 single-instance 转发交给同一分发函数。修改运行中应用的偏好文件后，要触发热重载以刷新内存状态和监听器。
 
 ## 一次听写如何完成（Cargo 六包微内核与 7 阶流水线）
 
@@ -31,7 +31,7 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 2. **采音、剪贴板锚定和识别。** `recorder.rs` 用 CPAL 生成 16 kHz 单声道 16 位 PCM，同时报告音量。开启录音期剪贴板参考时，`live_clipboard.rs` 仅记录启动基线指纹（旧剪贴板绝不上传），只捕获录音期间用户新按 `Cmd+C`/`Ctrl+C` 复制的文本，完成本地密钥脱敏并在胶囊提示关联状态。按所选提供商，音频经缓冲后送到 WebSocket、收齐后经 HTTP 上传，或交给本机引擎。录音就绪后按 `CapsuleMonitorPolicy` 在鼠标所在屏幕或主屏底部居中显示胶囊。结束录音进入 `Processing`；若前一句仍在后台润色，协调器通过 `detach_processing_for_rapid_next_session_state` 摘离旧会话并立即开启下一句录音，最终上屏由 `FinalizeOrderGuard` 严格保序（FIFO）。
 3. **保留原文并处理。** 历史的 `rawTranscript` 在个人词条和纠错前复制。启用的词条可按应用匹配，`personal_terms.rs` 与 `correction.rs` 对工作副本处理。随后匹配常用片段，按配置直接插入或在胶囊等用户确认。普通路径读取当前风格包、翻译键状态和场景规则，决定本次输出方式。对于 Light 模式下干净无口癖的超短句（默认 `≤ 6` 字且未挂载新复制参考），可直接走短句直通旁路（`shortUtterance`）省去云端往返。
 4. **生成最终文本与前缀缓存对齐。** 内置原文路径可在没有 LLM 时工作。带特定提示的自定义 Raw 包可使用 LLM。`polish.rs` 将静态角色、规则与示例固定在 `system_prompt` 的 Byte 0，将热词、跨会话风格记忆、`live_clipboard` 参考与当前前台应用语境追加在尾部，跨应用切换自动命中 LLM Prefix KV-Cache。调用失败由协调器处理回退并记录错误，避免识别所得文本丢失。经适用的最终纠错、文字转换和格式检查后得到 `finalText`。
-5. **插入并留证据。** 一次性写入进入 `Inserting` 后拒绝新的取消请求，避免发出粘贴和显示取消同时发生。满足条件的流式路径已把文本逐段送入光标，会跳过整段重复插入。结束记录含原文、最终文本、插入结果、耗时、词条处理、风格包与场景快照，再回到 `Idle`。历史重用、重新润色以及恢复原文都可以从该记录开始。
+5. **插入、液态变形确认与留证据。** 一次性写入进入 `Inserting` 后拒绝新的取消请求，避免发出粘贴和显示取消同时发生。满足条件的流式路径经滑窗纠偏器 `StreamingLookaheadCorrector`（`crates/stype-lexicon/src/streaming_corrector.rs`）实时归正个人词条与同音词并逐段送入光标，跳过整段重复插入。选区 `✦ AI` 改写、断网本机急救与防改错一键退回原话由三态变形胶囊 `coordinator/capsule_morph.rs` 与 `MorphDeck.tsx` 驱动。结束记录含原文、最终文本、插入结果、耗时、词条处理、风格包与场景快照，再回到 `Idle`。历史重用、重新润色以及恢复原文都可以从该记录开始。
 
 ### 风格、场景和输出顺序
 
@@ -39,7 +39,7 @@ React 18、TypeScript 与 Vite 生成一套前端，Tauri 2 宿主加载为六�
 
 `scene_recognition.rs` 根据前台应用、文本触发词、排除词、用户规则与启用的风格包确定候选。关闭、建议、自动三种模式分别控制是否参与选择；建议可以稍后采纳，自动应用只替换此次所用包。激活翻译时跳过场景路由。用于润色的前台应用语境可以独立提供，专家输出长度由用户设置及当次快捷键调整。个人表达偏好和近期上下文按路径选择，翻译和基础原文不会自动沿用普通润色的多轮上下文。
 
-轻量 `StylePackExecutionPlan / ProjectContextCapsule / FormatValidator` 组织专家通道、长度和必需标题，承载背景摘要并做结构校验，而非引入高延迟的完整自修复专家引擎。格式检查会记录缺失项；确定性 `format-only repair` 仅整理已有内容的标题等格式，结果随会话保存并在 `Result Card/History` 可观测。`app_catalog.rs` 内置六大跨平台应用分类预设并支持无触发词纯应用绑定路由及录音中按键单次临时跳过自动风格。`post_insert_learner.rs` 与 `style_diff_learner.rs` 支持上屏后 8 秒焦点控件无感编辑观测（自动跳过密码框）以及结果卡/历史页原位修订，本地零云端耗时提取词条替换、禁用套话或应用专属表达习惯，经用户一键确认后写入词库或 `StyleMemory`。诊断这类问题时依次查看会话的风格快照、风格记忆命中数、场景是否实际应用、输出长度和格式结果。
+轻量 `StylePackExecutionPlan / ProjectContextCapsule / FormatValidator` 组织专家通道、长度和必需标题，承载背景摘要并做结构校验，而非引入高延迟的完整自修复专家引擎。格式检查会记录缺失项；安全版 `format-only repair` 仅整理已有内容的标题等格式（不用空占位假装修复），结果随会话保存并在 `Result Card/History` 可观测。`app_catalog.rs` 内置六大跨平台应用分类预设并支持无触发词纯应用绑定路由及录音中按键单次临时跳过自动风格。`post_insert_learner.rs` 与 `style_diff_learner.rs` 支持上屏后 8 秒焦点控件无感编辑观测（自动跳过密码框）以及结果卡/历史页原位修订，本地零云端耗时提取词条替换、禁用套话或应用专属表达习惯，经用户一键确认后写入词库或 `StyleMemory`。诊断这类问题时依次查看会话的风格快照、风格记忆命中数、场景是否实际应用、输出长度和格式结果。
 
 ## 识别、模型和附属功能
 

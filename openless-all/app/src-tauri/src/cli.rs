@@ -39,6 +39,11 @@ pub enum CliIntent {
     /// 从磁盘重读 preferences.json 并应用（含热键刷新 + 前端广播）。
     /// 供外部工具/agent 直接编辑设置文件后热生效，见 docs/zh-CN/agent-cli-interface。
     ReloadPrefs,
+    /// Stype Voice MCP 免手语音问答专用隔离采样（绝不写入目标光标/剪贴板，停顿 1.15s 自动收尾）。
+    McpVoiceReply {
+        output_path: String,
+        timeout_secs: u32,
+    },
 }
 
 /// 扫描 argv 找第一个能识别的 intent。未知参数静默忽略，绝不 panic。
@@ -68,6 +73,23 @@ pub fn parse_cli_intent<S: AsRef<str>>(args: &[S]) -> Option<CliIntent> {
             }
             "--cancel-dictation" | "--cancel" => return Some(CliIntent::CancelDictation),
             "--reload-prefs" | "--reload-settings" => return Some(CliIntent::ReloadPrefs),
+            "--mcp-voice-reply" => {
+                if let Some(raw_path) = args.get(i + 1) {
+                    let path = raw_path.as_ref().trim();
+                    if !path.is_empty() {
+                        let secs = args
+                            .get(i + 2)
+                            .and_then(|s| s.as_ref().trim().parse::<u32>().ok())
+                            .unwrap_or(25)
+                            .clamp(4, 60);
+                        return Some(CliIntent::McpVoiceReply {
+                            output_path: path.to_string(),
+                            timeout_secs: secs,
+                        });
+                    }
+                }
+                return None;
+            }
             _ => {}
         }
         i += 1;

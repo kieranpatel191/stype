@@ -269,9 +269,17 @@ function FloatingShellBody({ os, initialTab, initialSettings }: { os: OS; initia
     void (async () => {
       try {
         const { listen } = await import('@tauri-apps/api/event');
-        const handle = await listen('main:open-settings', () => openSettings());
-        if (cancelled) handle();
-        else unlisten = handle;
+        const handleSettings = await listen('main:open-settings', () => openSettings());
+        const handleLocalAsr = await listen('main:open-local-asr', () => {
+          setSettingsOpen(false);
+          setCurrentTab('localAsr');
+        });
+        const combined = () => {
+          handleSettings();
+          handleLocalAsr();
+        };
+        if (cancelled) combined();
+        else unlisten = combined;
       } catch (error) {
         console.warn('[shell] open-settings listener failed', error);
       }

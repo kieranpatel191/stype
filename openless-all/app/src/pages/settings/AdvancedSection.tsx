@@ -5,14 +5,13 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LocalAsr } from '../LocalAsr';
 import { detectOS } from '../../components/WindowChrome';
-import { PrivacyAirGapSection } from '../../features/v2/PrivacyAirGapSection';
 import { setActiveAsrProvider, setTrayLeftClickOpensPanel } from '../../lib/ipc';
 import type { CapsuleMonitorPolicy } from '../../lib/types';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Btn, Card } from '../_atoms';
 import { SettingRow, Toggle, type AsrPresetId } from './shared';
 
-export function AdvancedSection() {
+export function AdvancedSection({ onOpenLiquidMind }: { onOpenLiquidMind?: () => void } = {}) {
   const { t } = useTranslation();
   const { prefs, updatePrefs } = useHotkeySettings();
   const os = detectOS();
@@ -157,7 +156,23 @@ export function AdvancedSection() {
         </SettingRow>
       </Card>
 
-      <PrivacyAirGapSection />
+      {onOpenLiquidMind && (
+        <Card>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ minWidth: 200, flex: 1 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 3 }}>
+                {t('v2.airGap.movedToLiquidMindTitle')}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--ol-ink-4)', lineHeight: 1.5 }}>
+                {t('v2.airGap.movedToLiquidMindDesc')}
+              </div>
+            </div>
+            <Btn size="sm" variant="ghost" onClick={onOpenLiquidMind}>
+              {t('v2.airGap.openLiquidMindBtn')}
+            </Btn>
+          </div>
+        </Card>
+      )}
 
       {/* ─── 托盘左键行为 ────────────────────────────────────────────────
           开 = 左键弹出自绘快捷面板（默认）；关 = 旧行为，左键直接打开主窗口。

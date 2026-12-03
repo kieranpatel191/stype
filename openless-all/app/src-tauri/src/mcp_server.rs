@@ -421,20 +421,7 @@ fn call_tool(name: &str, args: &Value, data_dir: &Path) -> Result<Value, (i64, S
             let safe_question: String = question.chars().take(200).collect();
             // Speak blocking so the microphone does not capture Stype's own TTS prompt.
             let spoken = speak_via_os_tts(&safe_question, timeout_secs > 0);
-            let baseline_latest_id = read_recent_sessions(data_dir)
-                .into_iter()
-                .next()
-                .map(|s| s.id);
-
-            if auto_listen && timeout_secs > 0 {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe)
-                        .arg("--toggle-dictation")
-                        .spawn();
-                }
-            }
-
-            if timeout_secs == 0 {
+            if !auto_listen || timeout_secs == 0 {
                 return Ok(json!({
                     "spoken": spoken,
                     "answered": false,
@@ -443,25 +430,52 @@ fn call_tool(name: &str, args: &Value, data_dir: &Path) -> Result<Value, (i64, S
                 }));
             }
 
+            // 创建专用隔离回传文件路径（绝不复用 --toggle-dictation，防止回答被敲入用户的代码编辑器！）
+            let replies_dir = data_dir.join("mcp-replies");
+            let _ = fs::create_dir_all(&replies_dir);
+            let reply_path = replies_dir.join(format!("reply-{}.json", uuid::Uuid::new_v4()));
+            let _ = fs::remove_file(&reply_path);
+
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe)
+                    .arg("--mcp-voice-reply")
+                    .arg(&reply_path)
+                    .arg(timeout_secs.to_string())
+                    .spawn();
+            }
+
             let deadline =
-                std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+                std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs + 6);
             while std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(350));
-                if let Some(latest) = read_recent_sessions(data_dir).into_iter().next() {
-                    if baseline_latest_id.as_deref() != Some(latest.id.as_str())
-                        && !latest.final_text.trim().is_empty()
-                    {
-                        return Ok(json!({
-                            "spoken": spoken,
-                            "answered": true,
-                            "timedOut": false,
-                            "reply": redact_secrets(&latest.final_text),
-                            "rawTranscript": redact_secrets(&latest.raw_transcript),
-                            "sessionId": latest.id,
-                        }));
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if reply_path.is_file() {
+                    if let Ok(raw_json) = fs::read_to_string(&reply_path) {
+                        let _ = fs::remove_file(&reply_path);
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&raw_json) {
+                            let answered = parsed
+                                .get("answered")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let reply_str = parsed
+                                .get("reply")
+                                .and_then(Value::as_str)
+                                .map(redact_secrets);
+                            let raw_tr = parsed
+                                .get("rawTranscript")
+                                .and_then(Value::as_str)
+                                .map(redact_secrets);
+                            return Ok(json!({
+                                "spoken": spoken,
+                                "answered": answered,
+                                "timedOut": parsed.get("timedOut").and_then(Value::as_bool).unwrap_or(!answered),
+                                "reply": reply_str,
+                                "rawTranscript": raw_tr,
+                            }));
+                        }
                     }
                 }
             }
+            let _ = fs::remove_file(&reply_path);
 
             Ok(json!({
                 "spoken": spoken,

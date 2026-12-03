@@ -278,6 +278,12 @@ fn has_enabled_correction_rules(correction_rules: &[CorrectionRule]) -> bool {
         .any(|rule| rule.enabled && !rule.pattern.trim().is_empty())
 }
 
+fn has_parameterized_correction_rules(correction_rules: &[CorrectionRule]) -> bool {
+    correction_rules.iter().any(|rule| {
+        rule.enabled && !rule.pattern.trim().is_empty() && rule.pattern.contains("{num}")
+    })
+}
+
 fn decide_streaming_insert(
     streaming_insert_enabled: bool,
     translation_active: bool,
@@ -306,28 +312,30 @@ fn decide_streaming_insert(
             reason: "raw-no-llm",
         };
     }
-    if personal_term_correction_available {
+    if expert_pack {
         return StreamGuardDecision {
             eligible: false,
-            reason: "personal-terms-available",
+            reason: "expert-pack",
         };
     }
-    if has_enabled_correction_rules(correction_rules) {
+    if has_parameterized_correction_rules(correction_rules) {
         return StreamGuardDecision {
             eligible: false,
             reason: "correction-rules-enabled",
         };
     }
-    if scene_route_applied {
+    // Stype 2.0 Liquid Ink™：个人词库、普通纠错规则与非专家场景路由统一通过
+    // `StreamingLookaheadCorrector` 滑动窗口实时纠偏并流式上屏，不再一刀切禁用流式！
+    if personal_term_correction_available {
         return StreamGuardDecision {
-            eligible: false,
-            reason: "scene-route-applied",
+            eligible: true,
+            reason: "personal-terms-available",
         };
     }
-    if expert_pack {
+    if scene_route_applied {
         return StreamGuardDecision {
-            eligible: false,
-            reason: "expert-pack",
+            eligible: true,
+            reason: "scene-route-applied",
         };
     }
     StreamGuardDecision {
@@ -776,6 +784,7 @@ async fn run_streaming_polish(
     front_app: Option<&str>,
     prior_turns: &[(String, String)],
     processing_started_at: std::time::Instant,
+    stream_corrector: Option<Arc<Mutex<stype_lexicon::StreamingLookaheadCorrector>>>,
 ) -> (String, Option<String>, bool, Option<u64>) {
     let _live_stream_guard =
         LiveKeystrokeStreamingGuard::enter(&inner.live_keystroke_streaming_active);
@@ -839,6 +848,8 @@ async fn run_streaming_polish(
     // 与用户实际看到的内容一致；（b）pr-agent #412 反馈 \"saved output diverges
     // from what the user actually sees\"。
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let tx_tail = tx.clone();
+    let corrector_for_delta = stream_corrector.clone();
     let typer_handle = tokio::task::spawn_blocking(move || {
         let mut rx = rx;
         let mut typed_text = String::new();
@@ -904,11 +915,25 @@ async fn run_streaming_polish(
                     Ordering::SeqCst,
                 )
                 .ok();
-            let _ = tx.send(delta.to_string());
+            if let Some(ref corr) = corrector_for_delta {
+                let safe_prefix = corr.lock().push_delta(delta);
+                if !safe_prefix.is_empty() {
+                    let _ = tx.send(safe_prefix);
+                }
+            } else {
+                let _ = tx.send(delta.to_string());
+            }
         },
         should_cancel,
     )
     .await;
+    if let Some(ref corr) = stream_corrector {
+        let (tail, _) = corr.lock().finish();
+        if !tail.is_empty() {
+            let _ = tx_tail.send(tail);
+        }
+    }
+    drop(tx_tail);
     let first_token_ms = match first_token_ms.load(Ordering::SeqCst) {
         0 => None,
         ms => Some(ms),
@@ -954,14 +979,14 @@ async fn run_streaming_polish(
                     return (text, Some(reason), false, first_token_ms);
                 }
             }
-            // 先确定 final_text —— typer 中途失败时屏幕只有 typed_text 这一段，
-            // history 记完整 polish 反而会让用户复盘困惑。让 history / clipboard /
-            // 后续逻辑统统用 final_text，三处保持一致。
-            // pr-agent #412 反馈 \"Clipboard Mismatch\"：之前先写 text 到剪贴板再
-            // 决定 typer 是否中途失败，导致 Cmd+V 粘出用户屏幕上没见过的内容。
+            let effective_polished = if !typed_text.is_empty() && typer_failure.is_none() {
+                typed_text.clone()
+            } else {
+                text
+            };
             let (final_text, polish_err) = match typer_failure {
                 Some(e) => (typed_text, Some(format!("typing partially failed: {e}"))),
-                None => (text, None),
+                None => (effective_polished, None),
             };
             // 把 final_text 写回剪贴板（默认 on，可关）。一次性路径天然走剪贴板，
             // 开关默认对齐一次性行为，让 Cmd+V 重复粘贴可用。
@@ -1297,6 +1322,7 @@ pub(super) fn request_stop_during_starting(inner: &Arc<Inner>, reason: &str) {
 }
 
 pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
+    super::capsule_morph::clear_morph_on_session_start(inner);
     if inner
         .post_insert_learning
         .lock()
@@ -3412,6 +3438,47 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         .await;
         (p, e, false, None)
     } else if streaming_eligible {
+        let stream_corrector = if personal_term_correction_available
+            || has_enabled_correction_rules(&correction_rules)
+            || prefs.phonetic_lexicon_enabled
+        {
+            let mut canonical: Vec<String> = vocab_entries
+                .iter()
+                .filter(|e| e.enabled)
+                .map(|e| e.phrase.clone())
+                .collect();
+            canonical.extend(hotword_strs.iter().cloned());
+            let mut alias_rules = Vec::new();
+            for entry in vocab_entries.iter().filter(|e| e.enabled) {
+                for alias in entry
+                    .pronunciation_aliases
+                    .iter()
+                    .chain(entry.wrong_transcripts.iter())
+                {
+                    alias_rules.push(stype_lexicon::StreamingAliasRule {
+                        from: alias.clone(),
+                        to: entry.phrase.clone(),
+                    });
+                }
+            }
+            for rule in correction_rules.iter().filter(|r| r.enabled) {
+                if !rule.pattern.contains("{num}") {
+                    alias_rules.push(stype_lexicon::StreamingAliasRule {
+                        from: rule.pattern.clone(),
+                        to: rule.replacement.clone(),
+                    });
+                }
+            }
+            Some(Arc::new(Mutex::new(
+                stype_lexicon::StreamingLookaheadCorrector::new(
+                    canonical,
+                    alias_rules,
+                    prefs.phonetic_fuzzy_enabled,
+                ),
+            )))
+        } else {
+            None
+        };
         run_streaming_polish(
             inner,
             &raw,
@@ -3425,6 +3492,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             front_app.as_deref(),
             &prior_turns,
             processing_started_at,
+            stream_corrector,
         )
         .await
     } else {
@@ -3616,6 +3684,100 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     // 若存在前序后台润色会话尚未完成上屏，等待其先落字以严格保持 FIFO 语句顺序。
     if let Some(prev_rx) = prev_finalize_rx.take() {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(20), prev_rx).await;
+    }
+
+    // Stype 2.0 选区手术刀红绿 Diff 预览（Morphing Capsule State 2）：
+    // 当用户在已选中文本上触发 ✦ AI 改写且开启了预览确认时，不直接盲目覆盖选区，
+    // 而是将红绿对比卡片弹在悬浮胶囊上方，由用户一键确认替换、继续追口令微调或放弃！
+    if command_track_active
+        && captured_selection_present
+        && !already_streamed
+        && polish_error.is_none()
+        && inner.prefs.get().surgical_diff_preview_enabled
+        && !session_cancel_token.load(Ordering::SeqCst)
+    {
+        if let Some(orig_sel) = captured_selection.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if orig_sel != polished.trim() {
+                let preview_created_at = Utc::now().to_rfc3339();
+                latency.total_ms = Some(elapsed_since(processing_started_at));
+                let preview_pack = StylePackSessionSnapshot {
+                    id: "builtin.ai_command".into(),
+                    name: "✦ AI 选区改写".into(),
+                    kind: crate::types::StylePackKind::Builtin,
+                    base_mode: PolishMode::Structured,
+                    expert_profile_kind: None,
+                    output_length_level: None,
+                    tags: vec!["ai-command".into()],
+                };
+                let preview_usage = ContextUsageSnapshot {
+                    used_app_context: front_app_name.is_some() || front_app_bundle_id.is_some(),
+                    used_selection: true,
+                    used_clipboard: used_clipboard_context,
+                    ..ContextUsageSnapshot::default()
+                };
+                let preview_evidence = ContextEvidenceSnapshot::default();
+                let prepared_session = DictationSession {
+                    id: history_session_id.clone(),
+                    created_at: preview_created_at.clone(),
+                    raw_transcript: asr_raw_transcript.clone(),
+                    final_text: polished.clone(),
+                    mode: PolishMode::Structured,
+                    app_bundle_id: front_app_bundle_id.clone(),
+                    app_name: front_app_name.clone(),
+                    window_title: None,
+                    app_profile_id: Some(app_profile_id.clone()),
+                    app_profile_label: Some(app_profile_label.clone()),
+                    insert_status: InsertStatus::Inserted,
+                    error_code: None,
+                    duration_ms: Some(raw.duration_ms),
+                    dictionary_entry_count: Some(0),
+                    latency: Some(latency.clone()),
+                    style_pack: Some(preview_pack.clone()),
+                    style_pack_format_validation: None,
+                    context_usage: preview_usage.clone(),
+                    context_evidence: preview_evidence.clone(),
+                    scene_recognition_route: None,
+                    personal_term_correction_count,
+                    personal_term_corrections: personal_term_corrections.clone(),
+                };
+                let prepared_card = DictationResultCardPayload {
+                    session_id: history_session_id.clone(),
+                    created_at: preview_created_at,
+                    final_text_preview: preview_text(&polished, 120),
+                    style_pack: Some(preview_pack),
+                    style_pack_format_validation: None,
+                    app_name: front_app_name.clone(),
+                    app_bundle_id: front_app_bundle_id.clone(),
+                    insert_status: InsertStatus::Inserted,
+                    error_code: None,
+                    latency: Some(latency),
+                    personal_term_correction_count,
+                    context_usage: preview_usage,
+                    context_evidence: preview_evidence,
+                    scene_recognition_route: None,
+                };
+                {
+                    let mut state = inner.state.lock();
+                    if state.session_id == current_session_id {
+                        state.phase = SessionPhase::Idle;
+                        state.focus_target = None;
+                    }
+                }
+                inner.active_air_gap_enforced.store(false, Ordering::SeqCst);
+                restore_prepared_windows_ime_session(inner, current_session_id);
+                super::capsule_morph::present_surgical_diff_preview(
+                    inner,
+                    captured_focus_target,
+                    front_app_bundle_id,
+                    asr_raw_transcript,
+                    orig_sel.to_string(),
+                    polished,
+                    prepared_session,
+                    prepared_card,
+                );
+                return Ok(());
+            }
+        }
     }
 
     let proceed_to_insert = {
@@ -3863,6 +4025,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     } else {
         style_pack_snapshot.clone()
     };
+    let raw_for_xray = asr_raw_transcript.clone();
     let session = DictationSession {
         id: history_session_id.clone(),
         created_at: history_created_at.clone(),
@@ -3914,6 +4077,8 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             polished.clone(),
         );
     }
+    let xray_session_id = history_session_id.clone();
+    let xray_style_name = style_pack_snapshot.name.clone();
     emit_result_card(
         inner,
         DictationResultCardPayload {
@@ -3997,6 +4162,19 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     };
     if still_current {
+        if !command_track_active && matches!(status, InsertStatus::Inserted | InsertStatus::PasteSent) {
+            super::capsule_morph::present_xray_toast(
+                inner,
+                xray_session_id,
+                focus_target,
+                front_app_bundle_id,
+                raw_for_xray,
+                polished,
+                truth_audit.locked_anchors.len(),
+                truth_lock_auto_guarded,
+                xray_style_name,
+            );
+        }
         schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
     }
 
@@ -4218,8 +4396,8 @@ fn persist_recoverable_failed_asr_session(
         raw_transcript: String::new(),
         final_text: String::new(),
         mode: prefs.default_mode,
-        app_bundle_id: front_app_bundle_id,
-        app_name: front_app_name,
+        app_bundle_id: front_app_bundle_id.clone(),
+        app_name: front_app_name.clone(),
         window_title: None,
         app_profile_id: None,
         app_profile_label: None,
@@ -4236,12 +4414,28 @@ fn persist_recoverable_failed_asr_session(
         personal_term_correction_count: 0,
         personal_term_corrections: Vec::new(),
     };
+    let rescue_focus_target = inner.state.lock().focus_target;
+    let rescue_app_name = front_app_name.clone();
+    let rescue_app_bundle = front_app_bundle_id.clone();
     if let Err(err) = inner
         .history
         .append_with_retention(session, prefs.history_retention_days)
     {
         log::warn!("[audio-vault] failed to persist recoverable failed session: {err}");
     }
+    let rescue_title = match err_code {
+        "asrTimeout" => "云端识别超时 · 原声已保护",
+        _ => "云端连接受阻 · 原声已保护",
+    };
+    super::capsule_morph::present_offline_rescue(
+        inner,
+        history_session_id.to_string(),
+        rescue_focus_target,
+        rescue_app_name,
+        rescue_app_bundle,
+        duration_ms,
+        rescue_title,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4341,6 +4535,85 @@ fn build_v2_session_trace_dag(
         skill_badge,
         truth_lock_status: TruthLockSummaryStatus::Skipped,
         stages,
+    }
+}
+
+pub(super) async fn retranscribe_pcm_bytes_prefer_offline(
+    inner: &Arc<Inner>,
+    pcm_bytes: &[u8],
+) -> Result<RawTranscript, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let prefs = inner.prefs.get();
+        if let Some(model_id) =
+            crate::asr::local::models::resolve_ready_model(&prefs.local_asr_active_model)
+        {
+            let app = inner
+                .app
+                .lock()
+                .clone()
+                .ok_or_else(|| "应用句柄尚未就绪".to_string())?;
+            let dir = crate::asr::local::models::model_dir(model_id).map_err(|e| e.to_string())?;
+            let prompt = super::providers::build_acllm_prompt_for_session(inner);
+            let force_lang = super::providers::qwen_force_language_for_working_languages(
+                &prefs.working_languages,
+            );
+            let sv_lang = if prefs.working_languages.len() == 1 {
+                prefs.working_languages.first().cloned()
+            } else {
+                None
+            };
+            let cache = Arc::clone(&inner.local_asr_cache);
+            let engine = tauri::async_runtime::spawn_blocking(move || {
+                cache.get_or_load_model(model_id, &dir, sv_lang.as_deref())
+            })
+            .await
+            .map_err(|e| format!("加载离线模型线程异常: {e}"))?
+            .map_err(|e| format!("加载本机离线语音模型失败: {e}"))?;
+
+            let duration_ms = (pcm_bytes.len() as u64 / 32).max(1);
+            let text = crate::asr::local::decode_pcm_with_loaded_engine(
+                &app,
+                model_id,
+                engine,
+                pcm_bytes.to_vec(),
+                prompt,
+                force_lang,
+                prefs.local_asr_fast_vad_segment,
+                None,
+            )
+            .await
+            .map_err(|e| format!("本机离线识别失败: {e}"))?;
+            inner.local_asr_cache.touch();
+            schedule_local_asr_release(inner);
+            return Ok(RawTranscript {
+                text,
+                duration_ms,
+                asr_first_partial_ms: None,
+            });
+        }
+        return Err("尚未下载端侧离线语音模型，请前往「离线语音引擎」一键下载 228MB 极速版".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let prefs = inner.prefs.get();
+        let lang = prefs.foundry_local_asr_language_hint.trim().to_string();
+        let local = Arc::new(FoundryLocalWhisperAsr::new(
+            Arc::clone(&inner.foundry_local_runtime),
+            prefs.foundry_local_asr_model.clone(),
+            prefs.foundry_local_runtime_source.clone(),
+            if lang.is_empty() { None } else { Some(lang) },
+        ));
+        crate::recorder::AudioConsumer::consume_pcm_chunk(local.as_ref(), pcm_bytes);
+        return local
+            .transcribe(foundry_audio_transcribe_timeout_duration())
+            .await
+            .map_err(|e| format!("本地离线识别失败: {e}"));
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (inner, pcm_bytes);
+        Err("当前平台暂未内置离线重识别引擎".into())
     }
 }
 
@@ -4622,25 +4895,38 @@ mod tests {
     }
 
     #[test]
-    fn streaming_insert_is_disabled_when_personal_terms_can_apply() {
+    fn streaming_insert_remains_enabled_with_lookahead_when_personal_terms_can_apply() {
         let result =
             should_use_streaming_insert(true, false, PolishMode::Structured, false, true, &[]);
 
-        assert!(!result);
+        assert!(result);
     }
 
     #[test]
-    fn streaming_insert_is_disabled_when_correction_rules_are_enabled() {
-        let rules = vec![correction_rule("Open AI", "OpenAI")];
+    fn streaming_insert_allows_literal_rules_and_buffers_only_parameterized_num_rules() {
+        let literal_rules = vec![correction_rule("Open AI", "OpenAI")];
+        assert!(should_use_streaming_insert(
+            true,
+            false,
+            PolishMode::Structured,
+            false,
+            false,
+            &literal_rules
+        ));
 
-        let result =
-            should_use_streaming_insert(true, false, PolishMode::Structured, false, false, &rules);
-
-        assert!(!result);
+        let param_rules = vec![correction_rule("第{num}章", "Chapter {num}")];
+        assert!(!should_use_streaming_insert(
+            true,
+            false,
+            PolishMode::Structured,
+            false,
+            false,
+            &param_rules
+        ));
     }
 
     #[test]
-    fn streaming_guard_records_scene_route_and_expert_reasons() {
+    fn streaming_guard_allows_scene_route_and_blocks_expert_pack() {
         let scene = decide_streaming_insert(
             true,
             false,
@@ -4651,7 +4937,7 @@ mod tests {
             true,
             false,
         );
-        assert!(!scene.eligible);
+        assert!(scene.eligible);
         assert_eq!(scene.reason, "scene-route-applied");
 
         let expert = decide_streaming_insert(

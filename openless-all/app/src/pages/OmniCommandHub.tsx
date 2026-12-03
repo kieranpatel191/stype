@@ -637,6 +637,15 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
                   );
                 })}
               </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 11, color: 'var(--ol-ink-3)' }}>
+                  {t('v2.omniHub.surgicalPreviewToggle')}
+                </span>
+                <Toggle
+                  on={prefs.surgicalDiffPreviewEnabled ?? true}
+                  onToggle={val => void updatePrefs({ ...prefs, surgicalDiffPreviewEnabled: val })}
+                />
+              </div>
               {hostApps.length > 0 && (
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
                   <span style={{ fontSize: 10.5, color: 'var(--ol-ink-4)' }}>{t('v2.omniHub.autoEnterChipsLabel')}</span>

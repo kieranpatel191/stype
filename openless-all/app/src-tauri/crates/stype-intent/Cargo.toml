@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 regex = "1.12"
+serde = { version = "1", features = ["derive"] }
 stype-domain = { path = "../stype-domain" }
