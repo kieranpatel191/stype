@@ -22,8 +22,6 @@ use crate::types::{
 const SURGICAL_PREVIEW_HOLD_MS: u64 = 60_000;
 const COMMAND_CARD_HOLD_MS: u64 = 75_000;
 const OFFLINE_RESCUE_HOLD_MS: u64 = 14_000;
-const XRAY_TOAST_HOLD_MS: u64 = 4_200;
-const LEARNED_EDIT_HOLD_MS: u64 = 7_500;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -321,43 +319,6 @@ pub(super) fn present_command_card_preview(
     schedule_morph_expiry(inner, epoch, COMMAND_CARD_HOLD_MS);
 }
 
-pub(super) fn present_learned_edit_toast(
-    inner: &Arc<Inner>,
-    edit: crate::types::ObservedPostInsertEdit,
-) {
-    let epoch = {
-        let mut store = inner.capsule_morph.lock();
-        if store.pending_surgical.is_some() || store.pending_rescue.is_some() {
-            return;
-        }
-        let ep = store.next_epoch();
-        store.active_hold_epoch = Some(ep);
-        store.expanded_bounds = false;
-        ep
-    };
-
-    emit_capsule(
-        inner,
-        CapsuleState::Done,
-        0.0,
-        0,
-        Some("💡 检测到改字 · 可一键记入词库".to_string()),
-        None,
-    );
-    emit_morph_payload(
-        inner,
-        &CapsuleMorphPayload::LearnedEdit {
-            edit_id: edit.id,
-            edit_kind: edit.candidate.kind,
-            summary: edit.candidate.summary,
-            wrong: edit.candidate.wrong,
-            right: edit.candidate.right,
-            app_name: edit.app_name,
-        },
-    );
-    schedule_morph_expiry(inner, epoch, LEARNED_EDIT_HOLD_MS);
-}
-
 pub(super) fn present_offline_rescue(
     inner: &Arc<Inner>,
     session_id: String,
@@ -397,48 +358,27 @@ pub(super) fn present_offline_rescue(
     schedule_morph_expiry(inner, epoch, OFFLINE_RESCUE_HOLD_MS);
 }
 
-pub(super) fn present_xray_toast(
+/// 静默记录最近一次润色上屏的原始口述快照（不弹悬浮胶囊横幅，零打扰保留回退能力）。
+pub(super) fn record_last_reversible_insert(
     inner: &Arc<Inner>,
     session_id: String,
     focus_target: Option<usize>,
     front_app_bundle_id: Option<String>,
     raw_transcript: String,
-    inserted_text: String,
-    locked_count: usize,
-    auto_guarded: bool,
-    style_label: String,
+    inserted_text: &str,
 ) {
-    let can_revert_raw = !raw_transcript.trim().is_empty()
-        && raw_transcript.trim() != inserted_text.trim();
-    if locked_count == 0 && !auto_guarded && !can_revert_raw {
+    let can_revert_raw =
+        !raw_transcript.trim().is_empty() && raw_transcript.trim() != inserted_text.trim();
+    if !can_revert_raw {
         return;
     }
-
-    let epoch = {
-        let mut store = inner.capsule_morph.lock();
-        let ep = store.next_epoch();
-        store.active_hold_epoch = Some(ep);
-        store.expanded_bounds = false;
-        store.last_reversible = Some(LastReversibleInsert {
-            session_id: session_id.clone(),
-            focus_target,
-            front_app_bundle_id,
-            raw_transcript,
-        });
-        ep
-    };
-
-    emit_morph_payload(
-        inner,
-        &CapsuleMorphPayload::XrayToast {
-            session_id,
-            locked_count,
-            auto_guarded,
-            style_label,
-            can_revert_raw,
-        },
-    );
-    schedule_morph_expiry(inner, epoch, XRAY_TOAST_HOLD_MS);
+    let mut store = inner.capsule_morph.lock();
+    store.last_reversible = Some(LastReversibleInsert {
+        session_id,
+        focus_target,
+        front_app_bundle_id,
+        raw_transcript,
+    });
 }
 
 fn is_any_local_offline_model_ready() -> bool {
@@ -524,19 +464,19 @@ impl Coordinator {
         super::dictation::emit_result_card(&self.inner, card);
 
         let chars = pending.proposed_text.chars().count() as u32;
-        let done_msg = match status {
-            InsertStatus::Inserted | InsertStatus::PasteSent => format!("✓ 已替换 {chars} 字"),
-            _ => "✓ 已复制改写稿（⌘V 粘贴）".to_string(),
-        };
-        emit_capsule(
-            &self.inner,
-            CapsuleState::Done,
-            0.0,
-            0,
-            Some(done_msg),
-            Some(chars),
-        );
-        schedule_capsule_idle(&self.inner, 1300);
+        if matches!(status, InsertStatus::Inserted | InsertStatus::PasteSent) {
+            emit_capsule(&self.inner, CapsuleState::Idle, 0.0, 0, None, None);
+        } else {
+            emit_capsule(
+                &self.inner,
+                CapsuleState::Done,
+                0.0,
+                0,
+                Some("已复制改写稿，请 ⌘V 粘贴".to_string()),
+                Some(chars),
+            );
+            schedule_capsule_idle(&self.inner, 1300);
+        }
         Ok(pending.proposed_text)
     }
 
@@ -546,8 +486,7 @@ impl Coordinator {
             sync_capsule_morph_window_bounds(&self.inner, false);
         }
         emit_morph_payload(&self.inner, &CapsuleMorphPayload::None);
-        emit_capsule(&self.inner, CapsuleState::Cancelled, 0.0, 0, None, None);
-        schedule_capsule_idle(&self.inner, 900);
+        emit_capsule(&self.inner, CapsuleState::Idle, 0.0, 0, None, None);
     }
 
     /// 连续口述微调：将当前 `proposed_text` 作为新一轮上下文锚点，无需重新框选原文，直接开口说“再简短一半”！

@@ -4444,14 +4444,8 @@ fn flush_active_post_insert_observation(
     );
     if added > 0 {
         log::info!("[post-insert-learn] detected {added} in-app edit learning candidate(s)");
+        // 静默同步给工作台记忆中心，不再在用户继续打字时突然唤醒悬浮胶囊打断思路
         emit_style_learning_updated(inner);
-        let is_idle = inner.state.lock().phase == SessionPhase::Idle;
-        if is_idle {
-            let newest = inner.post_insert_learning.lock().list().into_iter().next();
-            if let Some(edit) = newest {
-                capsule_morph::present_learned_edit_toast(inner, edit);
-            }
-        }
     }
 }
 

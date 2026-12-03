@@ -28,15 +28,12 @@ import type {
 interface AudioBarsProps {
   level: number;
   commandMode?: boolean;
-  holdMode?: boolean;
-  airGapActive?: boolean;
 }
 
-function AudioBars({ level, commandMode = false, holdMode = false, airGapActive = false }: AudioBarsProps) {
-  const envelope = [0.38, 0.72, 1.0, 0.68, 0.9, 0.52, 0.34];
-  const hotIndices = new Set([2, 4]);
-  const base = 3;
-  const max = 18;
+function AudioBars({ level, commandMode = false }: AudioBarsProps) {
+  const envelope = [0.34, 0.66, 0.96, 0.78, 1.0, 0.62, 0.34];
+  const base = 3.5;
+  const max = 17.5;
   const voice = Math.min(1, Math.max(0, level));
   const silenceGate = 0.012;
   const responseCeiling = 0.34;
@@ -52,35 +49,24 @@ function AudioBars({ level, commandMode = false, holdMode = false, airGapActive 
         justifyContent: 'center',
         gap: 3.5,
         width: 44,
-        height: max,
+        height: 18,
       }}
     >
       {envelope.map((env, i) => {
-        const isHot = hotIndices.has(i);
-        const barColor = commandMode
-          ? isHot
-            ? '#D97757'
-            : 'rgba(255, 255, 255, 0.85)'
-          : airGapActive
-            ? isHot
-              ? '#B45309'
-              : '#92400E'
-            : isHot || holdMode
-              ? 'var(--ol-blue)'
-              : 'var(--ol-ink)';
-        const barOpacity = isHot ? 0.96 : commandMode ? 0.55 + env * 0.35 : 0.35 + env * 0.45;
+        const barColor = commandMode ? '#34D399' : '#16A34A';
+        const barOpacity = Math.min(1, 0.34 + env * 0.22 + visualVoice * 0.44);
         return (
           <span
             key={i}
             style={{
               display: 'inline-block',
-              width: 2,
+              width: 2.5,
               height: base + (max - base) * visualVoice * env,
               borderRadius: 999,
               background: barColor,
               opacity: barOpacity,
               transformOrigin: 'center',
-              transition: 'height 0.16s cubic-bezier(0.22, 1, 0.36, 1)',
+              transition: 'height 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease-out',
             }}
           />
         );
@@ -145,17 +131,17 @@ function CircleButton({ variant, enabled, darkSurface = false, onClick }: Circle
         borderRadius: 999,
         background: darkSurface
           ? isCancel
-            ? 'rgba(255, 255, 255, 0.10)'
-            : '#FFFFFF'
+            ? 'rgba(255, 255, 255, 0.12)'
+            : '#10B981'
           : isCancel
-            ? '#F3F3F5'
-            : '#1D1D1F',
+            ? '#F2F4F7'
+            : '#16A34A',
         color: darkSurface
           ? isCancel
             ? 'rgba(255, 255, 255, 0.88)'
-            : '#1D1D1F'
+            : '#FFFFFF'
           : isCancel
-            ? '#424245'
+            ? '#667085'
             : '#FFFFFF',
         border: 'none',
         display: 'inline-flex',
@@ -222,8 +208,6 @@ interface PillProps {
   liveTranscript?: string;
   captionBottom: number | string;
   commandMode?: boolean;
-  holdMode?: boolean;
-  translation?: boolean;
   airGapActive?: boolean;
   modeLabel?: string;
   onToggleMode?: () => void;
@@ -240,8 +224,6 @@ function Pill({
   liveTranscript,
   captionBottom,
   commandMode = false,
-  holdMode = false,
-  translation = false,
   airGapActive = false,
   modeLabel,
   onToggleMode,
@@ -287,7 +269,7 @@ function Pill({
 
   let center: JSX.Element;
   if (state === 'recording') {
-    center = <AudioBars level={level} commandMode={commandMode} holdMode={holdMode} airGapActive={airGapActive} />;
+    center = <AudioBars level={level} commandMode={commandMode} />;
   } else {
     switch (state) {
       case 'transcribing':
@@ -315,8 +297,8 @@ function Pill({
                 paddingBlock: 1,
                 color: commandMode ? '#F5F5F7' : 'var(--ol-ink-2)',
                 backgroundImage: commandMode
-                  ? 'linear-gradient(100deg, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0.85) 34%, #D97757 50%, rgba(255,255,255,0.85) 66%, rgba(255,255,255,0.85) 100%)'
-                  : 'linear-gradient(100deg, var(--ol-ink) 0%, var(--ol-ink) 35%, var(--ol-blue) 50%, var(--ol-ink) 65%, var(--ol-ink) 100%)',
+                  ? 'linear-gradient(100deg, rgba(255,255,255,0.86) 0%, rgba(255,255,255,0.86) 34%, #34D399 50%, rgba(255,255,255,0.86) 66%, rgba(255,255,255,0.86) 100%)'
+                  : 'linear-gradient(100deg, #475467 0%, #475467 35%, #16A34A 50%, #475467 65%, #475467 100%)',
                 backgroundSize: '220% auto',
                 WebkitBackgroundClip: 'text',
                 backgroundClip: 'text',
@@ -371,12 +353,10 @@ function Pill({
   const shadowAlpha = 0.12 + ambient * 0.06;
   const showInlineMode = os !== 'win' && Boolean(modeLabel) && (state === 'recording' || state === 'polishing');
   const dotColor = airGapActive
-    ? '#B45309'
+    ? '#D97706'
     : commandMode
-      ? '#D97757'
-      : translation || holdMode
-        ? 'var(--ol-blue)'
-        : 'var(--ol-ok)';
+      ? '#34D399'
+      : '#16A34A';
 
   return (
     <>
@@ -402,12 +382,10 @@ function Pill({
               maxWidth: '100%',
               padding: '7px 14px',
               borderRadius: 11,
-              background: commandMode ? 'rgba(34, 34, 36, 0.90)' : 'rgba(255, 255, 255, 0.94)',
-              backdropFilter: 'blur(24px) saturate(160%)',
-              WebkitBackdropFilter: 'blur(24px) saturate(160%)',
+              background: commandMode ? '#18181B' : '#FFFFFF',
               boxShadow: commandMode
-                ? '0 8px 22px rgba(0, 0, 0, 0.32), 0 0 0 0.5px rgba(255, 255, 255, 0.14)'
-                : '0 6px 18px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.08)',
+                ? '0 10px 26px rgba(0, 0, 0, 0.38), 0 0 0 0.5px rgba(255, 255, 255, 0.14)'
+                : '0 8px 22px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.08)',
               color: commandMode ? 'rgba(255, 255, 255, 0.94)' : '#1D1D1F',
               fontFamily: 'var(--ol-font-sans)',
               fontSize: 12.5,
@@ -437,23 +415,21 @@ function Pill({
           justifyContent: 'space-between',
           gap: 8,
           padding: '0 7px',
-          minWidth: os === 'win' ? metrics.width : showInlineMode ? 228 : 168,
-          maxWidth: os === 'win' ? metrics.width : 300,
+          minWidth: os === 'win' ? metrics.width : showInlineMode ? 216 : 152,
+          maxWidth: os === 'win' ? metrics.width : 292,
           height: metrics.height,
           boxSizing: metrics.boxSizing,
           borderRadius: 999,
           background: commandMode
-            ? 'rgba(28, 28, 30, 0.92)'
+            ? '#18181B'
             : airGapActive
-              ? 'rgba(255, 248, 232, 0.96)'
-              : 'rgba(255, 255, 255, 0.94)',
-          backdropFilter: 'blur(28px) saturate(170%)',
-          WebkitBackdropFilter: 'blur(28px) saturate(170%)',
+              ? '#FFFBF2'
+              : '#FFFFFF',
           boxShadow: commandMode
-            ? `0 12px 30px rgba(0, 0, 0, ${(0.34 + ambient * 0.08).toFixed(3)}), 0 0 0 0.5px rgba(255, 255, 255, 0.14)`
+            ? `0 12px 30px rgba(0, 0, 0, ${(0.36 + ambient * 0.08).toFixed(3)}), 0 0 0 0.5px rgba(255, 255, 255, 0.14)`
             : airGapActive
-              ? `0 10px 28px rgba(146, 64, 14, ${(0.14 + ambient * 0.06).toFixed(3)}), 0 0 0 1px rgba(180, 83, 9, 0.34)`
-              : `0 10px 26px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)}), 0 0 0 0.5px rgba(0, 0, 0, 0.09)`,
+              ? `0 10px 28px rgba(146, 64, 14, ${(0.14 + ambient * 0.06).toFixed(3)}), 0 0 0 1px rgba(180, 83, 9, 0.30)`
+              : `0 10px 28px rgba(15, 23, 42, ${(shadowAlpha + 0.02).toFixed(3)}), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 0.5px rgba(15, 23, 42, 0.09)`,
           color: commandMode ? '#F5F5F7' : airGapActive ? '#78350F' : '#1D1D1F',
           fontFamily: 'var(--ol-font-sans)',
           transform: `scale(${scale.toFixed(4)})`,
@@ -509,7 +485,7 @@ function Pill({
   );
 }
 
-const EXIT_ANIM_MS = 320;
+const EXIT_ANIM_MS = 160;
 const INITIAL_VISIBLE_STATE: CapsuleState = isTauri ? 'idle' : 'recording';
 
 export function Capsule() {
@@ -534,11 +510,8 @@ export function Capsule() {
   const [leaving, setLeaving] = useState<boolean>(false);
   const [lastVisibleState, setLastVisibleState] = useState<CapsuleState>(INITIAL_VISIBLE_STATE);
   const [bgPolishingCount, setBgPolishingCount] = useState<number>(0);
-  const [clipboardAttached, setClipboardAttached] = useState<boolean>(false);
-  const [clipboardImageAttached, setClipboardImageAttached] = useState<boolean>(false);
   const [commandMode, setCommandMode] = useState<boolean>(false);
   const [selectionAttached, setSelectionAttached] = useState<boolean>(false);
-  const [gestureHint, setGestureHint] = useState<string>('handsFree');
   const [airGapActive, setAirGapActive] = useState<boolean>(false);
   const [morph, setMorph] = useState<CapsuleMorphPayload>({ kind: 'none' });
   const hostMetrics = getCapsuleHostMetrics(os, translation);
@@ -589,11 +562,8 @@ export function Capsule() {
         if (p.insertedChars != null) setInsertedChars(p.insertedChars);
         setTranslation(p.translation === true);
         setBgPolishingCount(p.backgroundPolishingCount ?? 0);
-        setClipboardAttached(p.liveClipboardAttached === true);
-        setClipboardImageAttached(p.liveClipboardImageAttached === true);
         setCommandMode(p.commandMode === true);
         setSelectionAttached(p.selectionAttached === true);
-        setGestureHint(p.gestureHint ?? 'handsFree');
         setAirGapActive(p.airGapActive === true);
         if (p.state !== 'recording' || previousState !== 'recording') setLiveTranscript('');
       });
@@ -797,8 +767,8 @@ export function Capsule() {
     && renderedState === 'recording'
     && trimmedLive.length > 0;
 
-  // Single concise inline mode label — zero stacked floating top pill, zero AI-slop emojis
-  const inlineModeLabel = airGapActive
+  // 默认听写态彻底隐去冗余模式文字，仅在特殊工作流（离线气隙、同传翻译、✦ AI 指令、后台排队润色）时展示精简状态
+  const inlineModeLabel: string | undefined = airGapActive
     ? `🔒 ${t('v2.capsule.airGapActive')}`
     : translation
       ? t('capsule.translating')
@@ -808,15 +778,7 @@ export function Capsule() {
           : t('v2.capsule.trackCommand')
         : bgPolishingCount > 0
           ? t('flowTurbo.capsuleBgPolishing', { count: bgPolishingCount })
-          : clipboardImageAttached
-            ? t('flowTurbo.capsuleImageProtected')
-            : clipboardAttached
-              ? t('flowTurbo.capsuleClipboardAttached')
-              : selectionAttached
-                ? t('v2.capsule.trackSelectionHint')
-                : gestureHint === 'holdToSend'
-                  ? t('v2.capsule.trackHold')
-                  : t('v2.capsule.trackExpress');
+          : undefined;
 
   const bottomAnchor = os === 'win' ? hostMetrics.bottomInset : hostMetrics.bottomInset;
   const captionBottomOffset = bottomAnchor + metrics.height + 12;
@@ -872,14 +834,12 @@ export function Capsule() {
               fontSize: 11,
               fontWeight: 450,
               color: '#1D1D1F',
-              background: 'rgba(255, 255, 255, 0.94)',
-              backdropFilter: 'blur(20px) saturate(160%)',
-              WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-              boxShadow: '0 6px 18px rgba(0,0,0,0.08), 0 0 0 0.5px rgba(0,0,0,0.08)',
+              background: '#FFFFFF',
+              boxShadow: '0 8px 22px rgba(15,23,42,0.12), 0 0 0 0.5px rgba(15,23,42,0.08)',
               whiteSpace: 'nowrap',
             }}
           >
-            <span style={{ width: 5, height: 5, borderRadius: 999, background: 'var(--ol-blue)' }} />
+            <span style={{ width: 5, height: 5, borderRadius: 999, background: '#16A34A' }} />
             <span>{sceneNotice.text}</span>
             <span style={{ color: 'var(--ol-ink-4)' }}>{sceneNotice.confidence}%</span>
           </div>
@@ -908,10 +868,8 @@ export function Capsule() {
               padding: '6px 10px',
               borderRadius: 10,
               color: 'var(--ol-ink)',
-              background: 'rgba(255, 255, 255, 0.94)',
-              backdropFilter: 'blur(22px) saturate(160%)',
-              WebkitBackdropFilter: 'blur(22px) saturate(160%)',
-              boxShadow: '0 8px 22px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.08)',
+              background: '#FFFFFF',
+              boxShadow: '0 8px 22px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.08)',
             }}
           >
             <span
@@ -919,7 +877,7 @@ export function Capsule() {
                 width: 6,
                 height: 6,
                 borderRadius: 999,
-                background: 'var(--ol-blue)',
+                background: '#16A34A',
                 flexShrink: 0,
               }}
             />
@@ -964,8 +922,6 @@ export function Capsule() {
         liveTranscript={liveTranscriptVisible ? liveTranscript : undefined}
         captionBottom={captionBottomOffset}
         commandMode={commandMode}
-        holdMode={gestureHint === 'holdToSend'}
-        translation={translation}
         airGapActive={airGapActive}
         modeLabel={inlineModeLabel}
         onToggleMode={() => {

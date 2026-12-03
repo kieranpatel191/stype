@@ -133,7 +133,7 @@ pub(super) fn emit_scene_recognition_notice(
             "suggested": route.suggested,
             "shortcutLabel": shortcut_label,
         });
-        let _ = app.emit_to("capsule", "scene-recognition:notice", payload.clone());
+        // 仅通知主工作台做静默归因记录，不在浮动胶囊上弹横幅打扰对话视线
         let _ = app.emit_to("main", "scene-recognition:notice", payload);
     }
 }
@@ -2879,29 +2879,39 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                         scene_recognition_route: None,
                     },
                 );
-                let done_message = match status {
-                    InsertStatus::Inserted => Some(format!("已插入片段：{}", matched.snippet.name)),
-                    InsertStatus::PasteSent => {
-                        Some(format!("已尝试粘贴片段：{}", matched.snippet.name))
-                    }
-                    InsertStatus::CopiedFallback => Some("已复制片段，请粘贴".to_string()),
-                    InsertStatus::Failed => Some("片段插入失败".to_string()),
-                };
-                emit_capsule(
-                    inner,
-                    CapsuleState::Done,
-                    0.0,
-                    elapsed,
-                    done_message,
-                    Some(matched.snippet.body.chars().count() as u32),
-                );
                 restore_prepared_windows_ime_session(inner, current_session_id);
                 {
                     let mut state = inner.state.lock();
                     state.phase = SessionPhase::Idle;
                     state.focus_target = None;
                 }
-                schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+                match status {
+                    InsertStatus::Inserted | InsertStatus::PasteSent => {
+                        emit_capsule(inner, CapsuleState::Idle, 0.0, elapsed, None, None);
+                    }
+                    InsertStatus::CopiedFallback => {
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Done,
+                            0.0,
+                            elapsed,
+                            Some("已复制片段，请粘贴".to_string()),
+                            Some(matched.snippet.body.chars().count() as u32),
+                        );
+                        schedule_capsule_idle(inner, 1400);
+                    }
+                    InsertStatus::Failed => {
+                        emit_capsule(
+                            inner,
+                            CapsuleState::Error,
+                            0.0,
+                            elapsed,
+                            Some("片段插入失败".to_string()),
+                            None,
+                        );
+                        schedule_capsule_idle(inner, 1500);
+                    }
+                }
                 return Ok(());
             }
             Ok(None) => {}
@@ -2910,12 +2920,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             }
         }
     }
-    let preview_message = if raw.text.trim().is_empty() {
-        None
-    } else {
-        Some(format!("已识别：{}", preview_text(&raw.text, 28)))
-    };
-    if preview_message.is_some() && latency.first_visible_preview_ms.is_none() {
+    if !raw.text.trim().is_empty() && latency.first_visible_preview_ms.is_none() {
         latency.first_visible_preview_ms = Some(elapsed_since(processing_started_at));
     }
     emit_capsule(
@@ -2923,7 +2928,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         CapsuleState::Polishing,
         0.0,
         elapsed,
-        preview_message,
+        None,
         None,
     );
 
@@ -4173,7 +4178,11 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         );
     }
     let xray_session_id = history_session_id.clone();
-    let xray_style_name = style_pack_snapshot.name.clone();
+    if local_failover_used || truth_lock_auto_guarded {
+        log::info!(
+            "[coord] silent resilience guard active (local_failover={local_failover_used}, truth_auto_guarded={truth_lock_auto_guarded})"
+        );
+    }
     emit_result_card(
         inner,
         DictationResultCardPayload {
@@ -4193,57 +4202,6 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             scene_recognition_route,
         },
     );
-    let done_message = if tsf_required_insert_failed {
-        Some("TSF 未上屏，已禁止非 TSF 兜底".to_string())
-    } else if polish_error.is_some() {
-        // polish 失败优先告知用户，即使 insert 成功也要让用户知道这版是原文
-        Some("润色失败，已插入原文".to_string())
-    } else {
-        match status {
-            InsertStatus::Inserted if air_gap_eval.enforced => {
-                Some(format!("🔒 离线气隙直写 · {inserted_chars} 字"))
-            }
-            InsertStatus::Inserted if local_failover_used => {
-                Some(format!("⚡ 网络波动 · 本机离线保底 {inserted_chars} 字"))
-            }
-            InsertStatus::Inserted if truth_lock_auto_guarded => {
-                Some(format!("🛡️ 真值锁防篡改保真 · {inserted_chars} 字"))
-            }
-            InsertStatus::Inserted
-                if truth_audit.status == stype_domain::TruthLockSummaryStatus::Warning =>
-            {
-                Some("⚠️ 真值锁提醒：请核对数值或否定词".to_string())
-            }
-            InsertStatus::Inserted if !inline_cmd_result.applied_commands.is_empty() => {
-                Some(format!("✦ 口头微指令生效 · 输入 {inserted_chars} 字"))
-            }
-            InsertStatus::Inserted if personal_term_correction_count > 0 => Some(format!(
-                "✦ 词库纠偏 {personal_term_correction_count} 处 · {inserted_chars} 字"
-            )),
-            InsertStatus::Inserted if !truth_audit.locked_anchors.is_empty() => Some(format!(
-                "🛡️ 已锁定 {} 处数值专名 · {inserted_chars} 字",
-                truth_audit.locked_anchors.len()
-            )),
-            InsertStatus::Inserted => None,
-            InsertStatus::PasteSent => Some("已尝试粘贴".to_string()),
-            InsertStatus::CopiedFallback => Some(if cfg!(target_os = "windows") {
-                "已复制，请 Ctrl+V".to_string()
-            } else {
-                "已复制，请粘贴".to_string()
-            }),
-            InsertStatus::Failed => Some("插入失败".to_string()),
-        }
-    };
-
-    emit_session_capsule(
-        inner,
-        current_session_id,
-        CapsuleState::Done,
-        0.0,
-        elapsed,
-        done_message,
-        Some(inserted_chars),
-    );
     inner.active_air_gap_enforced.store(false, Ordering::SeqCst);
 
     let still_current = {
@@ -4256,21 +4214,64 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             false
         }
     };
-    if still_current {
-        if !command_track_active && matches!(status, InsertStatus::Inserted | InsertStatus::PasteSent) {
-            super::capsule_morph::present_xray_toast(
+
+    if still_current && !command_track_active && matches!(status, InsertStatus::Inserted | InsertStatus::PasteSent) {
+        super::capsule_morph::record_last_reversible_insert(
+            inner,
+            xray_session_id,
+            focus_target,
+            front_app_bundle_id,
+            raw_for_xray,
+            &polished,
+        );
+    }
+
+    // 落字无痕原则：只要文字已成功上屏到目标输入框，文字本身就是最好的确认，胶囊立即静默收起；
+    // 仅在无焦点回退到剪贴板或上屏失败时，短暂提示用户粘贴或排障。
+    let quiet_inserted =
+        !tsf_required_insert_failed && matches!(status, InsertStatus::Inserted | InsertStatus::PasteSent);
+    if quiet_inserted {
+        if still_current {
+            emit_session_capsule(
                 inner,
-                xray_session_id,
-                focus_target,
-                front_app_bundle_id,
-                raw_for_xray,
-                polished,
-                truth_audit.locked_anchors.len(),
-                truth_lock_auto_guarded,
-                xray_style_name,
+                current_session_id,
+                CapsuleState::Idle,
+                0.0,
+                elapsed,
+                None,
+                None,
             );
         }
-        schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
+    } else {
+        let fallback_message = if tsf_required_insert_failed {
+            Some("TSF 未上屏，已禁止非 TSF 兜底".to_string())
+        } else {
+            match status {
+                InsertStatus::CopiedFallback => Some(if cfg!(target_os = "windows") {
+                    "已复制，请 Ctrl+V".to_string()
+                } else {
+                    "已复制，请 ⌘V 粘贴".to_string()
+                }),
+                _ => Some("插入失败".to_string()),
+            }
+        };
+        let terminal_state = if matches!(status, InsertStatus::CopiedFallback) && !tsf_required_insert_failed {
+            CapsuleState::Done
+        } else {
+            CapsuleState::Error
+        };
+        emit_session_capsule(
+            inner,
+            current_session_id,
+            terminal_state,
+            0.0,
+            elapsed,
+            fallback_message,
+            Some(inserted_chars),
+        );
+        if still_current {
+            schedule_capsule_idle(inner, 1400);
+        }
     }
 
     Ok(())
@@ -4877,9 +4878,8 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
         let mut state = inner.state.lock();
         finish_cancel_session_state(&mut state, decision);
     }
-    emit_capsule(inner, CapsuleState::Cancelled, 0.0, 0, None, None);
+    emit_capsule(inner, CapsuleState::Idle, 0.0, 0, None, None);
     log::info!("[coord] session cancelled (was {:?})", decision.phase);
-    schedule_capsule_idle(inner, CAPSULE_AUTO_HIDE_DELAY_MS);
 }
 
 fn append_typed_prefix(target: &mut String, delta: &str, typed_chars: usize) -> usize {

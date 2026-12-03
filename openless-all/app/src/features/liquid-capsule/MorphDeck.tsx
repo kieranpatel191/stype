@@ -58,10 +58,8 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
             minHeight: 32,
             padding: '3px 6px 3px 12px',
             borderRadius: 999,
-            background: 'rgba(255, 255, 255, 0.96)',
-            backdropFilter: 'blur(24px) saturate(175%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(175%)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.10)',
+            background: '#FFFFFF',
+            boxShadow: '0 10px 26px rgba(15, 23, 42, 0.14), 0 0 0 0.5px rgba(15, 23, 42, 0.10)',
             fontFamily: 'var(--ol-font-sans)',
             fontSize: 11.5,
             color: '#1D1D1F',
@@ -73,7 +71,7 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
               width: 6,
               height: 6,
               borderRadius: '50%',
-              background: 'var(--ol-blue)',
+              background: '#16A34A',
               flexShrink: 0,
             }}
           />
@@ -154,10 +152,8 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
             boxSizing: 'border-box',
             padding: '10px 12px',
             borderRadius: 14,
-            background: 'rgba(255, 255, 255, 0.97)',
-            backdropFilter: 'blur(28px) saturate(180%)',
-            WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-            boxShadow: '0 14px 36px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(0, 0, 0, 0.10)',
+            background: '#FFFFFF',
+            boxShadow: '0 14px 36px rgba(15, 23, 42, 0.16), 0 0 0 0.5px rgba(15, 23, 42, 0.10)',
             fontFamily: 'var(--ol-font-sans)',
             color: '#1D1D1F',
             display: 'flex',
@@ -167,7 +163,7 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
-              <span style={{ fontSize: 12, color: '#D97757', flexShrink: 0 }}>✦</span>
+              <span style={{ fontSize: 12, color: '#16A34A', flexShrink: 0 }}>✦</span>
               <span style={{ fontSize: 11.5, fontWeight: 650, flexShrink: 0 }}>
                 {t('v2.morph.cmdCardTitle')}
               </span>
@@ -392,10 +388,8 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
             minHeight: 30,
             padding: morph.canRevertRaw && !revertedToast ? '3px 5px 3px 11px' : '4px 12px',
             borderRadius: 999,
-            background: 'rgba(255, 255, 255, 0.95)',
-            backdropFilter: 'blur(24px) saturate(170%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(170%)',
-            boxShadow: '0 8px 22px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.09)',
+            background: '#FFFFFF',
+            boxShadow: '0 8px 22px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.09)',
             fontFamily: 'var(--ol-font-sans)',
             fontSize: 11.5,
             color: '#1D1D1F',
@@ -478,9 +472,7 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
           style={{
             padding: '11px 13px',
             borderRadius: 14,
-            background: 'rgba(255, 250, 240, 0.97)',
-            backdropFilter: 'blur(28px) saturate(175%)',
-            WebkitBackdropFilter: 'blur(28px) saturate(175%)',
+            background: '#FFFBF2',
             boxShadow: '0 14px 34px rgba(120, 53, 15, 0.16), 0 0 0 1px rgba(180, 83, 9, 0.24)',
             fontFamily: 'var(--ol-font-sans)',
             color: '#451A03',
@@ -614,10 +606,8 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
           boxSizing: 'border-box',
           padding: '10px 12px',
           borderRadius: 14,
-          background: 'rgba(255, 255, 255, 0.96)',
-          backdropFilter: 'blur(28px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-          boxShadow: '0 14px 36px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.10)',
+          background: '#FFFFFF',
+          boxShadow: '0 14px 36px rgba(15, 23, 42, 0.15), 0 0 0 0.5px rgba(15, 23, 42, 0.10)',
           fontFamily: 'var(--ol-font-sans)',
           color: '#1D1D1F',
           display: 'flex',
@@ -627,7 +617,7 @@ export function MorphDeck({ os, morph, bottomOffset, onDismissLocal }: MorphDeck
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#D97757', flexShrink: 0 }} />
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#16A34A', flexShrink: 0 }} />
             <span style={{ fontSize: 11.5, fontWeight: 650, flexShrink: 0 }}>
               {t('v2.morph.diffTitle')}
             </span>
