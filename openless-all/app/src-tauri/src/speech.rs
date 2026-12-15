@@ -420,7 +420,8 @@ mod local_tts {
         Some((audio.samples().to_vec(), audio.sample_rate()))
     }
 
-    /// 合成一段到 wav。阻塞推理,调用方放 spawn_blocking。
+    /// 合成一段到 wav。阻塞推理,仅单测冒烟直接调用。
+    #[cfg(test)]
     pub fn synth_to_wav(text: &str, speed: f32, out: &std::path::Path) -> bool {
         let mut guard = ENGINE
             .lock()

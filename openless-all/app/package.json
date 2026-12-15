@@ -18,6 +18,7 @@
     "check:privacy-logs": "node scripts/check-privacy-logs.mjs",
     "check:latency-baseline": "node scripts/check-latency-baseline.mjs",
     "check:latency-accuracy-optimization": "node scripts/check-latency-accuracy-optimization.mjs",
+    "check:signature-reliability": "node scripts/check-signature-reliability-gates.mjs",
     "check:style-pack-session-snapshot": "node scripts/check-style-pack-session-snapshot.mjs",
     "check:recommendations": "node scripts/check-recommendations.mjs",
     "check:style-pack-archive-compat": "node scripts/check-style-pack-archive-compat.mjs",
