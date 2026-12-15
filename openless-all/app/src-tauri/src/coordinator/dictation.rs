@@ -687,12 +687,24 @@ fn is_unambiguous_micro_ack(text: &str) -> bool {
             | "好吧"
             | "收到"
             | "收到谢谢"
+            | "好的谢谢"
+            | "好的收到"
+            | "收到好的"
+            | "好的没问题"
+            | "收到没问题"
             | "谢谢"
             | "多谢"
             | "感谢"
+            | "辛苦了"
+            | "辛苦啦"
             | "可以"
             | "可以的"
+            | "可以啊"
             | "没问题"
+            | "没毛病"
+            | "稍等"
+            | "等一下"
+            | "马上"
             | "行"
             | "行的"
             | "明白"
@@ -702,6 +714,7 @@ fn is_unambiguous_micro_ack(text: &str) -> bool {
             | "是的"
             | "对"
             | "对的"
+            | "赞"
             | "哈哈"
             | "哈哈哈"
             | "ok"
@@ -819,8 +832,20 @@ fn capture_preceding_field_tail_for_rectify() -> Option<String> {
     }
 }
 
+static VOLC_WARM_WINDOW_EPOCH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+/// 每次口述结束后维持 3 分钟（10 × 18s = 180s）活跃对话续热窗口，覆盖人类真实「读消息 20~90 秒再回话」节奏；
+/// 闲置超过 3 分钟后自动进入完全休眠（0 网络/电池开销）。
+const VOLC_ACTIVE_WARM_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(18_000);
+const VOLC_ACTIVE_WARM_MAX_TICKS: u8 = 10;
+
 pub(super) fn schedule_volcengine_warm_standby(inner: &Arc<Inner>) {
+    let epoch = VOLC_WARM_WINDOW_EPOCH
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
     if inner.active_air_gap_enforced.load(Ordering::SeqCst) {
+        crate::asr::volcengine::evict_warm_volcengine_ws();
         return;
     }
     if CredentialsVault::get_active_asr() != "volcengine" {
@@ -832,19 +857,41 @@ pub(super) fn schedule_volcengine_warm_standby(inner: &Arc<Inner>) {
     }
     crate::asr::volcengine::prewarm_volcengine_ws_in_background(creds.clone());
     let hold_secs = inner.prefs.get().warm_stream_hold_secs;
-    if hold_secs >= 8 {
-        let inner_weak = Arc::downgrade(inner);
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(7_200)).await;
+    if hold_secs == 0 {
+        return;
+    }
+    let inner_weak = Arc::downgrade(inner);
+    let keepwarm_loop = async move {
+        for _ in 0..VOLC_ACTIVE_WARM_MAX_TICKS {
+            tokio::time::sleep(VOLC_ACTIVE_WARM_REFRESH_INTERVAL).await;
+            if VOLC_WARM_WINDOW_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
             let Some(inner_strong) = inner_weak.upgrade() else {
                 return;
             };
-            if inner_strong.state.lock().phase == SessionPhase::Idle
-                && !inner_strong.active_air_gap_enforced.load(Ordering::SeqCst)
-            {
-                crate::asr::volcengine::prewarm_volcengine_ws_in_background(creds);
+            if inner_strong.shutdown.load(Ordering::SeqCst) {
+                return;
             }
-        });
+            if inner_strong.active_air_gap_enforced.load(Ordering::SeqCst) {
+                crate::asr::volcengine::evict_warm_volcengine_ws();
+                return;
+            }
+            if CredentialsVault::get_active_asr() != "volcengine" {
+                return;
+            }
+            if inner_strong.state.lock().phase == SessionPhase::Idle {
+                let latest_creds = read_volc_credentials();
+                if latest_creds.is_configured() {
+                    crate::asr::volcengine::prewarm_volcengine_ws_in_background(latest_creds);
+                }
+            }
+        }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(keepwarm_loop);
+    } else {
+        tauri::async_runtime::spawn(keepwarm_loop);
     }
 }
 
@@ -6187,5 +6234,44 @@ mod tests {
             (1_380..=1_650).contains(&elapsed_ms),
             "20s proxy stall must abort at ~1400ms TTFT watchdog, got {elapsed_ms}ms"
         );
+    }
+
+    #[test]
+    fn micro_ack_pareto_boundary_bypasses_closed_set_acks_and_rectifies_homophones() {
+        let light_pack = StylePack {
+            id: "builtin.light".into(),
+            name: "顺畅润色".into(),
+            base_mode: PolishMode::Light,
+            prompt: crate::types::StyleSystemPrompts::default().light,
+            ..Default::default()
+        };
+        for fast_ack in ["好的，谢谢", "辛苦了！", "稍等。", "好的没问题", "OK!"] {
+            assert!(
+                super::should_fast_bypass_short_utterance(
+                    true,
+                    6,
+                    false,
+                    PolishMode::Light,
+                    false,
+                    &light_pack,
+                    fast_ack,
+                ),
+                "closed-set micro-ack `{fast_ack}` must bypass cloud LLM in 0ms"
+            );
+        }
+        for homophone_prone in ["初字速度", "把哥说", "语音输入法", "帮我看一下"] {
+            assert!(
+                !super::should_fast_bypass_short_utterance(
+                    true,
+                    6,
+                    false,
+                    PolishMode::Light,
+                    false,
+                    &light_pack,
+                    homophone_prone,
+                ),
+                "open-vocab phrase `{homophone_prone}` must route to fast contextual rectifier"
+            );
+        }
     }
 }

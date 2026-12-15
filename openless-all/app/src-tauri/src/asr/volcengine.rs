@@ -36,7 +36,14 @@ const HOTWORD_CAP: usize = 80;
 /// 正常 P95 `asrFinalMs` 为 ~1.55s；超过 2.2s 未收到负序号终帧即判定连接尾包停滞，
 /// 立即优先无损回收已流式 `last_partial_text`（若为空则秒级转交本机离线 SenseVoice），彻底根除 12s 假死。
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_millis(2_200);
-const WARM_WS_MAX_AGE: Duration = Duration::from_millis(8_500);
+/// 活跃对话窗口内单条预热 WS 的最长复用寿命（24s < 云端 LB / NAT 30~60s 空闲阈值）；
+/// 若服务端提前关闭，`open_session` 发送首帧 `seq=1` 时会自动捕获并无缝重连。
+const WARM_WS_MAX_AGE: Duration = Duration::from_millis(24_000);
+/// 同凭据预热连接年龄 < 16s 时跳过重复建连；配合 18s 活跃保活心跳实现零空窗平滑续热。
+const WARM_WS_REFRESH_MIN_AGE: Duration = Duration::from_millis(16_000);
+/// 单次 WebSocket (DNS + TCP + TLS + HTTP 101) 握手预算：超过 2.2s 或遇瞬时 EOF 立即重试一次，
+/// 斩断代理抖动导致的 5.5s 冷建连盲等。
+const WS_CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(2_200);
 
 #[derive(Clone, Debug)]
 pub struct VolcengineCredentials {
@@ -119,7 +126,7 @@ static WARM_VOLC_WS_SLOT: Lazy<ParkingMutex<Option<WarmVolcWsEntry>>> =
     Lazy::new(|| ParkingMutex::new(None));
 static WARM_VOLC_CONNECTING: AtomicBool = AtomicBool::new(false);
 
-async fn connect_volcengine_ws_nodelay(
+async fn connect_volcengine_ws_once(
     credentials: &VolcengineCredentials,
 ) -> Result<(String, WsStream), VolcengineASRError> {
     let connect_id = Uuid::new_v4().to_string();
@@ -132,6 +139,52 @@ async fn connect_volcengine_ws_nodelay(
         .await
         .map_err(map_ws_connect_error)?;
     Ok((connect_id, ws))
+}
+
+async fn connect_volcengine_ws_with_budget(
+    credentials: &VolcengineCredentials,
+    attempt_timeout: Duration,
+) -> Result<(String, WsStream), VolcengineASRError> {
+    for attempt in 1..=2u8 {
+        match tokio::time::timeout(attempt_timeout, connect_volcengine_ws_once(credentials)).await {
+            Ok(Ok(connected)) => return Ok(connected),
+            Ok(Err(VolcengineASRError::AuthenticationFailed)) => {
+                return Err(VolcengineASRError::AuthenticationFailed);
+            }
+            Ok(Err(VolcengineASRError::CredentialsMissing)) => {
+                return Err(VolcengineASRError::CredentialsMissing);
+            }
+            Ok(Err(err)) if attempt == 1 => {
+                log::warn!(
+                    "[asr] Volcengine WS connect attempt #1 failed ({err}); retrying immediately"
+                );
+            }
+            Ok(Err(err)) => return Err(err),
+            Err(_) if attempt == 1 => {
+                log::warn!(
+                    "[asr] Volcengine WS connect attempt #1 timed out after {}ms; retrying immediately",
+                    attempt_timeout.as_millis()
+                );
+            }
+            Err(_) => {
+                return Err(VolcengineASRError::ConnectionFailed(format!(
+                    "WebSocket handshake timed out after 2 attempts ({}ms each)",
+                    attempt_timeout.as_millis()
+                )));
+            }
+        }
+    }
+    unreachable!("2-attempt WS connect loop always returns")
+}
+
+async fn connect_volcengine_ws_nodelay(
+    credentials: &VolcengineCredentials,
+) -> Result<(String, WsStream), VolcengineASRError> {
+    connect_volcengine_ws_with_budget(credentials, WS_CONNECT_ATTEMPT_TIMEOUT).await
+}
+
+pub fn evict_warm_volcengine_ws() {
+    let _ = WARM_VOLC_WS_SLOT.lock().take();
 }
 
 fn take_warm_volcengine_ws(credentials: &VolcengineCredentials) -> Option<(String, WsStream, u64)> {
@@ -155,7 +208,8 @@ pub fn prewarm_volcengine_ws_in_background(credentials: VolcengineCredentials) {
     {
         let guard = WARM_VOLC_WS_SLOT.lock();
         if let Some(existing) = guard.as_ref() {
-            if existing.fingerprint == fp && existing.created_at.elapsed() < Duration::from_millis(5_500) {
+            if existing.fingerprint == fp && existing.created_at.elapsed() < WARM_WS_REFRESH_MIN_AGE
+            {
                 return;
             }
         }
@@ -166,11 +220,7 @@ pub fn prewarm_volcengine_ws_in_background(credentials: VolcengineCredentials) {
     {
         return;
     }
-    let Ok(handle) = Handle::try_current() else {
-        WARM_VOLC_CONNECTING.store(false, Ordering::SeqCst);
-        return;
-    };
-    handle.spawn(async move {
+    let prewarm_task = async move {
         let started = Instant::now();
         match connect_volcengine_ws_nodelay(&credentials).await {
             Ok((connect_id, ws)) => {
@@ -190,7 +240,12 @@ pub fn prewarm_volcengine_ws_in_background(credentials: VolcengineCredentials) {
             }
         }
         WARM_VOLC_CONNECTING.store(false, Ordering::SeqCst);
-    });
+    };
+    if let Ok(handle) = Handle::try_current() {
+        handle.spawn(prewarm_task);
+    } else {
+        tauri::async_runtime::spawn(prewarm_task);
+    }
 }
 
 fn has_text(value: &str) -> bool {
@@ -1238,5 +1293,115 @@ mod tests {
             .expect("must rescue streamed partial on final-frame stall");
         assert_eq!(rescued.text, "已经流式识别出的六十八个字长句绝不丢失");
         assert_eq!(rescued.asr_first_partial_ms, Some(180));
+    }
+
+    #[tokio::test]
+    async fn ws_connect_budget_retries_immediately_when_first_attempt_stalls_or_eofs() {
+        // Case A: First TCP handshake hangs without HTTP 101 upgrade; second upgrades immediately.
+        let stall_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stall mock");
+        let stall_addr = stall_listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let (hung_socket, _) = stall_listener.accept().await.expect("accept #1");
+            let (healthy_socket, _) = stall_listener.accept().await.expect("accept #2");
+            let _ws = tokio_tungstenite::accept_async(healthy_socket)
+                .await
+                .expect("ws upgrade #2");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            drop(hung_socket);
+        });
+
+        let stall_creds = VolcengineCredentials {
+            endpoint: format!("ws://{stall_addr}"),
+            api_key: "retry-stall-token".into(),
+            app_id: String::new(),
+            access_token: String::new(),
+            resource_id: VolcengineCredentials::default_resource_id().into(),
+        };
+        let t0 = Instant::now();
+        let (_cid, _ws) = connect_volcengine_ws_with_budget(&stall_creds, Duration::from_millis(50))
+            .await
+            .expect("second attempt must recover from stalled first socket");
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(
+            (45..=220).contains(&elapsed_ms),
+            "stalled first handshake must fail over at ~50ms budget, got {elapsed_ms}ms"
+        );
+
+        // Case B: First socket drops immediately (simulating proxy TLS handshake EOF); second upgrades.
+        let eof_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind eof mock");
+        let eof_addr = eof_listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let (eof_socket, _) = eof_listener.accept().await.expect("accept #1");
+            drop(eof_socket);
+            let (healthy_socket, _) = eof_listener.accept().await.expect("accept #2");
+            let _ws = tokio_tungstenite::accept_async(healthy_socket)
+                .await
+                .expect("ws upgrade #2");
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        });
+
+        let eof_creds = VolcengineCredentials {
+            endpoint: format!("ws://{eof_addr}"),
+            api_key: "retry-eof-token".into(),
+            app_id: String::new(),
+            access_token: String::new(),
+            resource_id: VolcengineCredentials::default_resource_id().into(),
+        };
+        let (_cid2, _ws2) = connect_volcengine_ws_with_budget(&eof_creds, Duration::from_millis(300))
+            .await
+            .expect("second attempt must recover immediately from EOF on first socket");
+    }
+
+    #[tokio::test]
+    async fn warm_ws_pool_retains_active_window_up_to_24s_and_evicts_expired() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind warm pool mock");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((sock, _)) = listener.accept().await {
+                    let _ = tokio_tungstenite::accept_async(sock).await;
+                }
+            }
+        });
+
+        let creds = VolcengineCredentials {
+            endpoint: format!("ws://{addr}"),
+            api_key: "warm-window-token".into(),
+            app_id: String::new(),
+            access_token: String::new(),
+            resource_id: VolcengineCredentials::default_resource_id().into(),
+        };
+        let fp = creds.warm_pool_fingerprint();
+
+        // 19s old (< 24s WARM_WS_MAX_AGE, bridging the 18s active keep-warm interval) -> HIT
+        let (cid1, ws1) = connect_volcengine_ws_once(&creds).await.expect("connect #1");
+        *WARM_VOLC_WS_SLOT.lock() = Some(WarmVolcWsEntry {
+            fingerprint: fp,
+            connect_id: cid1.clone(),
+            ws: ws1,
+            created_at: Instant::now() - Duration::from_secs(19),
+        });
+        let hit = take_warm_volcengine_ws(&creds);
+        assert!(hit.is_some(), "19s warm WS inside 24s window must hit");
+        assert_eq!(hit.unwrap().0, cid1);
+
+        // 26s old (> 24s WARM_WS_MAX_AGE) -> EVICTED
+        let (cid2, ws2) = connect_volcengine_ws_once(&creds).await.expect("connect #2");
+        *WARM_VOLC_WS_SLOT.lock() = Some(WarmVolcWsEntry {
+            fingerprint: fp,
+            connect_id: cid2,
+            ws: ws2,
+            created_at: Instant::now() - Duration::from_secs(26),
+        });
+        assert!(
+            take_warm_volcengine_ws(&creds).is_none(),
+            "26s stale warm WS must be evicted cleanly"
+        );
     }
 }
