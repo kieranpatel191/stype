@@ -735,10 +735,17 @@ impl VolcengineStreamingASR {
             Err(_) => return true,
         };
         let has_final = parsed.is_final();
-        log::info!(
-            "[asr] server response {}",
-            asr_response_log_summary(&json, has_final)
-        );
+        if has_final {
+            log::info!(
+                "[asr] server response {}",
+                asr_response_log_summary(&json, true)
+            );
+        } else {
+            log::debug!(
+                "[asr] server response {}",
+                asr_response_log_summary(&json, false)
+            );
+        }
         let Some(result) = normalized_result(&json) else {
             return true;
         };
@@ -769,7 +776,13 @@ impl VolcengineStreamingASR {
         if !has_final && !full_text.is_empty() {
             let mut state = self.state.lock();
             if state.first_partial_ms.is_none() {
-                state.first_partial_ms = state.start.map(|s| s.elapsed().as_millis() as u64);
+                let first_ms = state.start.map(|s| s.elapsed().as_millis() as u64);
+                state.first_partial_ms = first_ms;
+                log::info!(
+                    "[asr] first partial received at {:?}ms {}",
+                    first_ms,
+                    asr_response_log_summary(&json, false)
+                );
             }
             state.last_partial_text = full_text.clone();
             if let Some(callback) = self.partial_callback.lock().clone() {

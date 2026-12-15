@@ -2069,7 +2069,7 @@ fn set_translation_modifier_seen(inner: &Arc<Inner>) {
             .is_empty()
     {
         *inner.translation_modifier_pending_at.lock() = Some(Instant::now());
-        log::info!("[coord] translation modifier pending before next session");
+        log::debug!("[coord] translation modifier pending before next session");
     }
 }
 
@@ -2097,10 +2097,10 @@ fn toggle_translation_modifier_seen(inner: &Arc<Inner>) {
             .unwrap_or(false);
         if pending_is_fresh {
             *pending_at = None;
-            log::info!("[coord] translation modifier pending cancelled before next session");
+            log::debug!("[coord] translation modifier pending cancelled before next session");
         } else {
             *pending_at = Some(Instant::now());
-            log::info!("[coord] translation modifier pending before next session");
+            log::debug!("[coord] translation modifier pending before next session");
         }
     }
 }

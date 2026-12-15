@@ -1102,6 +1102,7 @@ async fn run_buffered_streaming_polish(
 #[allow(clippy::too_many_arguments)]
 async fn run_streaming_polish(
     inner: &Arc<Inner>,
+    session_id: SessionId,
     raw: &RawTranscript,
     mode: PolishMode,
     hotwords: &[String],
@@ -1228,6 +1229,7 @@ async fn run_streaming_polish(
     let first_token_ms = Arc::new(AtomicU64::new(0));
     let first_token_for_delta = Arc::clone(&first_token_ms);
     let first_token_for_watchdog = Arc::clone(&first_token_ms);
+    let first_token_for_esc = Arc::clone(&first_token_ms);
     let enforce_ttft_watchdog = mode == PolishMode::Light;
     let stream_fut = super::polish_or_passthrough_streaming(
         raw,
@@ -1260,8 +1262,27 @@ async fn run_streaming_polish(
         },
         should_cancel,
     );
+    let esc_skip_fut = async {
+        loop {
+            if should_keep_raw_after_processing_esc(inner, session_id)
+                && first_token_for_esc.load(Ordering::SeqCst) == 0
+            {
+                return;
+            }
+            inner.skip_cloud_wait_notify.notified().await;
+            if should_keep_raw_after_processing_esc(inner, session_id)
+                && first_token_for_esc.load(Ordering::SeqCst) == 0
+            {
+                return;
+            }
+        }
+    };
     let outcome = tokio::select! {
         biased;
+        _ = esc_skip_fut => {
+            log::info!("[coord] streaming_insert Esc pressed before first token; preserving raw transcript");
+            super::StreamingPolishOutcome::Failed("escSkipCloudPolish".into())
+        }
         _ = async {
             if enforce_ttft_watchdog {
                 tokio::time::sleep(std::time::Duration::from_millis(DICTATION_RECTIFY_TTFT_BUDGET_MS)).await;
@@ -1363,7 +1384,7 @@ async fn run_streaming_polish(
             log::info!(
                 "[coord] streaming_insert: dispatch reported unsupported, fall back to one-shot"
             );
-            let (p, e) = polish_or_passthrough(
+            let unary_fut = polish_or_passthrough(
                 raw,
                 mode,
                 hotwords,
@@ -1374,9 +1395,32 @@ async fn run_streaming_polish(
                 llm_thinking_enabled,
                 front_app,
                 prior_turns,
-            )
-            .await;
-            (p, e, false, None)
+            );
+            if enforce_ttft_watchdog {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(DICTATION_RECTIFY_TOTAL_BUDGET_MS),
+                    unary_fut,
+                )
+                .await
+                {
+                    Ok((p, e)) => (p, e, false, None),
+                    Err(_) => {
+                        log::warn!(
+                            "[coord] streaming_insert unary fallback exceeded {}ms watchdog; preserving raw transcript",
+                            DICTATION_RECTIFY_TOTAL_BUDGET_MS
+                        );
+                        (
+                            raw.text.clone(),
+                            Some("rectifyTotalWatchdog".into()),
+                            false,
+                            None,
+                        )
+                    }
+                }
+            } else {
+                let (p, e) = unary_fut.await;
+                (p, e, false, None)
+            }
         }
         super::StreamingPolishOutcome::Failed(reason) => {
             log::warn!(
@@ -4029,6 +4073,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         };
         run_streaming_polish(
             inner,
+            current_session_id,
             &raw,
             mode,
             &hotword_strs,
