@@ -404,7 +404,7 @@ let mockSettings: UserPreferences = {
   workspaceSymbolRadarEnabled: true,
   autoSendEnterApps: [],
   privacyAirGap: {
-    enabled: false,
+    enabled: true,
     protectedAppPatterns: ['com.1password', '1password', 'com.bitwarden', 'bitwarden', 'com.apple.keychainaccess', 'keepassxc'],
     blockCloudAsr: true,
     blockCloudLlm: true,

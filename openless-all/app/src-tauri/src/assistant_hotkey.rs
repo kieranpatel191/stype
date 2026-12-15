@@ -94,6 +94,14 @@ impl AssistantHotkeyMonitor {
         })
     }
 
+    pub fn matches_binding(&self, binding: &ShortcutBinding) -> bool {
+        self.inner
+            .state
+            .lock()
+            .as_ref()
+            .is_some_and(|st| same_effective_binding(st.binding(), binding))
+    }
+
     pub fn update_binding(&self, binding: ShortcutBinding) -> Result<(), AssistantHotkeyError> {
         let mut current = self.inner.state.lock();
         if current

@@ -101,7 +101,61 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
     volcengineConfigured: false,
     arkConfigured: false,
   });
-  const { prefs } = useHotkeySettings();
+  const { prefs, updatePrefs } = useHotkeySettings();
+  const [autostartLoaded, setAutostartLoaded] = useState(false);
+  const [autostartEnabled, setAutostartEnabled] = useState(true);
+  const [autostartEnabling, setAutostartEnabling] = useState(false);
+  const [autostartBannerDismissed, setAutostartBannerDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem('stype.overview.autostartBannerDismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!isTauri || autostartBannerDismissed) return undefined;
+    let cancelled = false;
+    (async () => {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const enabled = await invoke<boolean>('plugin:autostart|is_enabled');
+      if (!cancelled) {
+        setAutostartEnabled(Boolean(enabled));
+        setAutostartLoaded(true);
+      }
+    })().catch(() => {
+      if (!cancelled) setAutostartLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [autostartBannerDismissed]);
+
+  const handleEnableSilentAutostart = useCallback(async () => {
+    if (!isTauri || autostartEnabling) return;
+    setAutostartEnabling(true);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('plugin:autostart|enable');
+      if (prefs && !prefs.startMinimized) {
+        await updatePrefs({ ...prefs, startMinimized: true });
+      }
+      setAutostartEnabled(true);
+    } catch (error) {
+      console.error('[overview] enable autostart failed', error);
+    } finally {
+      setAutostartEnabling(false);
+    }
+  }, [autostartEnabling, prefs, updatePrefs]);
+
+  const handleDismissAutostartBanner = useCallback(() => {
+    setAutostartBannerDismissed(true);
+    try {
+      window.localStorage.setItem('stype.overview.autostartBannerDismissed', '1');
+    } catch {
+      // ignore storage failure in private contexts
+    }
+  }, []);
 
   const refreshHistory = useCallback(() => {
     setHistoryError(false);
@@ -310,6 +364,68 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
     </>
   );
 
+  const autostartBanner = isTauri && autostartLoaded && !autostartEnabled && !autostartBannerDismissed ? (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        marginBottom: 12,
+        padding: '8px 12px 8px 14px',
+        borderRadius: 9,
+        background: 'var(--ol-surface)',
+        border: '0.5px solid var(--ol-line-strong)',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, fontSize: 12, color: 'var(--ol-ink-2)' }}>
+        <span
+          aria-hidden
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: '#1D9E75',
+            flexShrink: 0,
+          }}
+        />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {t('overview.autostartBannerText')}
+        </span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <Btn
+          size="sm"
+          variant="primary"
+          disabled={autostartEnabling}
+          onClick={() => void handleEnableSilentAutostart()}
+        >
+          {t('overview.autostartBannerAction')}
+        </Btn>
+        <button
+          type="button"
+          aria-label={t('overview.autostartBannerDismiss')}
+          title={t('overview.autostartBannerDismiss')}
+          onClick={handleDismissAutostartBanner}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 22,
+            height: 22,
+            borderRadius: 6,
+            fontSize: 14,
+            lineHeight: 1,
+            color: 'var(--ol-ink-4)',
+            cursor: 'pointer',
+          }}
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (minimalHome) {
     // 极简首页:Apple Pure Daylight 问候 + 语言即世界 Slogan + 一体式细线状态条 + 全宽 TODAY 双栏卡 + 底部键帽条。
     return (
@@ -320,6 +436,8 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
           trigger={triggerLabel}
           onOpenOmniHub={() => onNavigate?.('omniHub')}
         />
+
+        {autostartBanner}
 
         <div
           style={{
@@ -409,6 +527,8 @@ export function Overview({ onOpenHistory, onOpenSettings, onNavigate }: Overview
         trigger={triggerLabel}
         onOpenOmniHub={() => onNavigate?.('omniHub')}
       />
+
+      {autostartBanner}
 
       <div
         style={{

@@ -262,7 +262,12 @@ fn run_audio_thread(
         log::warn!("[recorder] cpal Stream pause before drop failed: {err}");
     }
     drop(stream);
-    log::info!("[recorder] cpal Stream dropped (mic released)");
+    let total_callbacks = state.callback_count.load(Ordering::Relaxed);
+    let pk_in = state.peak_input_rms_milli.load(Ordering::Relaxed) as f32 / 1000.0;
+    let pk_out = state.peak_output_rms_milli.load(Ordering::Relaxed) as f32 / 1000.0;
+    log::info!(
+        "[recorder] cpal Stream dropped (mic released; callbacks={total_callbacks} peakIn={pk_in:.5} peakOut={pk_out:.5})"
+    );
 
     // 等待 watchdog 线程退出
     if let Some(handle) = watchdog_handle {
@@ -519,10 +524,22 @@ fn process_callback(
     let count = state.callback_count.fetch_add(1, Ordering::Relaxed) + 1;
     update_peak(&state.peak_input_rms_milli, input_rms);
     update_peak(&state.peak_output_rms_milli, output_rms);
-    if count == 1 || count % LOG_EVERY_N_CALLBACKS == 0 {
+    if count == 1 {
         let pk_in = state.peak_input_rms_milli.load(Ordering::Relaxed) as f32 / 1000.0;
         let pk_out = state.peak_output_rms_milli.load(Ordering::Relaxed) as f32 / 1000.0;
         log::info!(
+            "[recorder] cb#1 inLen={} outLen={} inRMS={:.5} outRMS={:.5} peakIn={:.5} peakOut={:.5}",
+            mono.len(),
+            resampled.len(),
+            input_rms,
+            output_rms,
+            pk_in,
+            pk_out
+        );
+    } else if count % LOG_EVERY_N_CALLBACKS == 0 {
+        let pk_in = state.peak_input_rms_milli.load(Ordering::Relaxed) as f32 / 1000.0;
+        let pk_out = state.peak_output_rms_milli.load(Ordering::Relaxed) as f32 / 1000.0;
+        log::debug!(
             "[recorder] cb#{count} inLen={} outLen={} inRMS={:.5} outRMS={:.5} peakIn={:.5} peakOut={:.5}",
             mono.len(),
             resampled.len(),

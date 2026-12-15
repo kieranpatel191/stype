@@ -492,22 +492,7 @@ const SEGMENT_TARGET_CHARS: usize = 280;
 /// 首段目标长度:故意切小,让第一声尽快出来(后续段由预取无缝衔接)。
 const FIRST_SEGMENT_TARGET_CHARS: usize = 80;
 
-/// 本地神经模型是否可用(文件存在即视为可用;真实初始化仍是懒加载)。
-/// 启动时后台预热本地引擎(懒加载首次 ~1.2s,预热后首次朗读即刻出声)。
-pub fn prewarm_local_engine() {
-    #[cfg(target_os = "macos")]
-    {
-        std::thread::Builder::new()
-            .name("openless-tts-prewarm".into())
-            .spawn(|| {
-                let out = std::env::temp_dir().join("openless-tts-prewarm.wav");
-                let _ = local_tts::synth_to_wav("你好", 1.0, &out);
-                let _ = std::fs::remove_file(&out);
-            })
-            .ok();
-    }
-}
-
+/// 本地神经模型是否可用(文件存在即视为可用;真实初始化在首次朗读时按需懒加载)。
 pub fn local_model_ready() -> bool {
     #[cfg(target_os = "macos")]
     {

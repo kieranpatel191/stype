@@ -18,7 +18,7 @@ const fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivacyAirGapConfig {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_air_gap_patterns")]
     pub protected_app_patterns: Vec<String>,
@@ -31,7 +31,7 @@ pub struct PrivacyAirGapConfig {
 impl Default for PrivacyAirGapConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             protected_app_patterns: default_air_gap_patterns(),
             block_cloud_asr: true,
             block_cloud_llm: true,
@@ -87,8 +87,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disabled_air_gap_never_enforces() {
+    fn default_air_gap_protects_password_managers_out_of_the_box() {
         let cfg = PrivacyAirGapConfig::default();
+        assert!(cfg.enabled);
+        let eval = evaluate_privacy_air_gap(&cfg, Some("1Password"), Some("com.1password.1password"));
+        assert!(eval.enforced);
+        assert!(eval.block_cloud_asr);
+        assert!(eval.block_cloud_llm);
+    }
+
+    #[test]
+    fn disabled_air_gap_never_enforces() {
+        let cfg = PrivacyAirGapConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let eval = evaluate_privacy_air_gap(&cfg, Some("1Password"), Some("com.1password.1password"));
         assert!(!eval.enforced);
     }

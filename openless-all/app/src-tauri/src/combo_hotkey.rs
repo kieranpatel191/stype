@@ -114,6 +114,14 @@ impl ComboHotkeyMonitor {
         })
     }
 
+    pub fn matches_binding(&self, binding: &ShortcutBinding) -> bool {
+        self.inner
+            .state
+            .lock()
+            .as_ref()
+            .is_some_and(|st| same_effective_binding(st.binding(), binding))
+    }
+
     /// 替换当前注册的组合键（用户在设置里改了组合键时）。
     pub fn update_binding(&self, binding: ShortcutBinding) -> Result<(), ComboHotkeyError> {
         validate_binding(&binding)?;

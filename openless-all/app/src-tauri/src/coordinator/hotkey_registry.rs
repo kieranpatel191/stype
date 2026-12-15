@@ -115,6 +115,10 @@ impl HotkeyRegistryControl {
         self.enabled_mask.fetch_and(!mask, Ordering::SeqCst);
         self.signal.notify_all();
     }
+
+    pub(super) fn is_enabled(&self, mask: u32) -> bool {
+        (self.enabled_mask.load(Ordering::SeqCst) & mask) != 0
+    }
 }
 
 // ─────────────────────────── modifier hotkey supervisor ───────────────────────────

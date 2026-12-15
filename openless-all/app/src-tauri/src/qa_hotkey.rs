@@ -118,6 +118,14 @@ impl QaHotkeyMonitor {
         })
     }
 
+    pub fn matches_binding(&self, binding: &ShortcutBinding) -> bool {
+        self.inner
+            .state
+            .lock()
+            .as_ref()
+            .is_some_and(|st| same_effective_binding(st.binding(), binding))
+    }
+
     /// 替换当前注册的 hotkey（用户在设置里改了组合键时）。
     pub fn update_binding(&self, binding: ShortcutBinding) -> Result<(), QaHotkeyError> {
         let mut current = self.inner.state.lock();

@@ -819,6 +819,20 @@ impl Coordinator {
             log::info!("[coord] combo hotkey 已关闭（无绑定）");
             return;
         };
+        {
+            let guard = self.inner.combo_hotkey.lock();
+            if let Some(monitor) = guard.as_ref() {
+                if monitor.matches_binding(&binding) {
+                    return;
+                }
+            } else {
+                drop(guard);
+                if self.inner.hotkey_registry.is_enabled(HOTKEY_MASK_COMBO) {
+                    self.inner.hotkey_registry.signal.notify_all();
+                }
+                return;
+            }
+        }
         let app = self.inner.app.lock().clone();
         let Some(app) = app else {
             log::warn!("[coord] update combo hotkey binding: AppHandle 未 bind，跳过");
@@ -828,25 +842,7 @@ impl Coordinator {
         let binding_for_main = binding.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(monitor) = inner_clone.combo_hotkey.lock().as_ref() {
-                if let Err(e) = monitor.update_binding(binding_for_main.clone()) {
-                    log::warn!("[coord] update combo hotkey binding 失败: {e}");
-                }
-                return;
-            }
-            let (tx, rx) = mpsc::channel::<ComboHotkeyEvent>();
-            match ComboHotkeyMonitor::start(binding_for_main, tx) {
-                Ok(monitor) => {
-                    *inner_clone.combo_hotkey.lock() = Some(monitor);
-                    log::info!(
-                        "[coord] combo hotkey listener installed on main thread (via update)"
-                    );
-                    let bridge_inner = Arc::clone(&inner_clone);
-                    std::thread::Builder::new()
-                        .name("openless-combo-hotkey-bridge".into())
-                        .spawn(move || combo_hotkey_bridge_loop(bridge_inner, rx))
-                        .ok();
-                }
-                Err(e) => {
+                if let Err(e) = monitor.update_binding(binding_for_main) {
                     log::warn!("[coord] update combo hotkey binding 失败: {e}");
                 }
             }
@@ -854,43 +850,41 @@ impl Coordinator {
     }
 
     /// 用户在设置里改了 QA 组合键时调用。先持久化（由 prefs.set 完成），
-    /// 然后通知活着的 monitor 重新注册；monitor 不存在时 supervisor 会自然
-    /// 在下一次循环里读到新的 prefs。
+    /// 然后通知活着的 monitor 重新注册；monitor 不存在时唤醒统一 registry 安装。
     pub fn update_qa_hotkey_binding(&self) {
         let prefs = self.inner.prefs.get();
         let Some(binding) = prefs.qa_hotkey.clone() else {
-            // 用户把功能关了 → 直接 drop monitor。drop 也得在主线程，否则 Carbon
-            // unregister 会失败/UB。
-            let app = self.inner.app.lock().clone();
-            if let Some(app) = app {
-                let inner_clone = Arc::clone(&self.inner);
-                let _ = app.run_on_main_thread(move || {
-                    inner_clone.qa_hotkey.lock().take();
-                });
-            } else {
-                self.inner.qa_hotkey.lock().take();
-            }
+            take_qa_hotkey_on_main_thread(&self.inner);
             log::info!("[coord] QA hotkey 已关闭");
             self.update_modifier_shortcut_bindings();
             return;
         };
+        if is_unconfigured_shortcut(&binding) {
+            take_qa_hotkey_on_main_thread(&self.inner);
+            self.update_modifier_shortcut_bindings();
+            return;
+        }
         if crate::shortcut_binding::legacy_modifier_trigger(&binding).is_some() {
-            let app = self.inner.app.lock().clone();
-            if let Some(app) = app {
-                let inner_clone = Arc::clone(&self.inner);
-                let _ = app.run_on_main_thread(move || {
-                    inner_clone.qa_hotkey.lock().take();
-                });
-            } else {
-                self.inner.qa_hotkey.lock().take();
-            }
+            take_qa_hotkey_on_main_thread(&self.inner);
             self.update_modifier_shortcut_bindings();
             log::info!("[coord] QA hotkey uses modifier-only listener");
             return;
         }
         self.update_modifier_shortcut_bindings();
-        // global-hotkey crate 的 manager.register/unregister 必须主线程跑。
-        // 没在主线程会让 Carbon 句柄注册看似成功但事件不派发。
+        {
+            let guard = self.inner.qa_hotkey.lock();
+            if let Some(monitor) = guard.as_ref() {
+                if monitor.matches_binding(&binding) {
+                    return;
+                }
+            } else {
+                drop(guard);
+                if self.inner.hotkey_registry.is_enabled(HOTKEY_MASK_QA) {
+                    self.inner.hotkey_registry.signal.notify_all();
+                }
+                return;
+            }
+        }
         let app = self.inner.app.lock().clone();
         let Some(app) = app else {
             log::warn!("[coord] update QA hotkey binding: AppHandle 未 bind，跳过");
@@ -899,27 +893,8 @@ impl Coordinator {
         let inner_clone = Arc::clone(&self.inner);
         let binding_for_main = binding.clone();
         let _ = app.run_on_main_thread(move || {
-            // 路径 1：当前已有 monitor → 在主线程换绑定。
             if let Some(monitor) = inner_clone.qa_hotkey.lock().as_ref() {
-                if let Err(e) = monitor.update_binding(binding_for_main.clone()) {
-                    log::warn!("[coord] update QA hotkey binding 失败: {e}");
-                }
-                return;
-            }
-            // 路径 2：之前还没装上 → 主线程上重装一次（supervisor 也会重试，
-            // 但用户体感更快：set_qa_hotkey 命令一返回，hotkey 立即生效）。
-            let (tx, rx) = mpsc::channel::<QaHotkeyEvent>();
-            match QaHotkeyMonitor::start(binding_for_main, tx) {
-                Ok(monitor) => {
-                    *inner_clone.qa_hotkey.lock() = Some(monitor);
-                    log::info!("[coord] QA hotkey listener installed on main thread (via update)");
-                    let bridge_inner = Arc::clone(&inner_clone);
-                    std::thread::Builder::new()
-                        .name("openless-qa-hotkey-bridge".into())
-                        .spawn(move || qa_hotkey_bridge_loop(bridge_inner, rx))
-                        .ok();
-                }
-                Err(e) => {
+                if let Err(e) = monitor.update_binding(binding_for_main) {
                     log::warn!("[coord] update QA hotkey binding 失败: {e}");
                 }
             }
@@ -936,13 +911,23 @@ impl Coordinator {
         let prefs = self.inner.prefs.get();
         if is_builtin_translation_shift(&prefs.translation_hotkey)
             || crate::shortcut_binding::legacy_modifier_trigger(&prefs.translation_hotkey).is_some()
+            || is_unconfigured_shortcut(&prefs.translation_hotkey)
         {
             take_translation_hotkey_on_main_thread(&self.inner);
             self.update_modifier_shortcut_bindings();
-            log::info!("[coord] translation hotkey uses modifier-only listener");
+            log::info!("[coord] translation hotkey uses modifier-only or unconfigured listener");
             return Ok(());
         }
         self.update_modifier_shortcut_bindings();
+        if self
+            .inner
+            .translation_hotkey
+            .lock()
+            .as_ref()
+            .is_some_and(|m| m.matches_binding(&prefs.translation_hotkey))
+        {
+            return Ok(());
+        }
         let app = self.inner.app.lock().clone();
         let Some(app) = app else {
             return Err("AppHandle 未 bind，无法注册翻译快捷键".into());
@@ -1011,10 +996,28 @@ impl Coordinator {
                 return;
             }
         };
+        if is_unconfigured_shortcut(&binding) {
+            take_assistant_hotkey_on_main_thread(&self.inner);
+            return;
+        }
         if is_modifier_only_shortcut(&binding) {
             take_assistant_hotkey_on_main_thread(&self.inner);
             log::warn!("[coord] assistant hotkey 使用了不支持的 modifier-only 绑定，已关闭");
             return;
+        }
+        {
+            let guard = self.inner.assistant_hotkey.lock();
+            if let Some(monitor) = guard.as_ref() {
+                if monitor.matches_binding(&binding) {
+                    return;
+                }
+            } else {
+                drop(guard);
+                if self.inner.hotkey_registry.is_enabled(HOTKEY_MASK_ASSISTANT) {
+                    self.inner.hotkey_registry.signal.notify_all();
+                }
+                return;
+            }
         }
         let app = self.inner.app.lock().clone();
         let Some(app) = app else {
@@ -1024,22 +1027,7 @@ impl Coordinator {
         let inner_clone = Arc::clone(&self.inner);
         let _ = app.run_on_main_thread(move || {
             if let Some(monitor) = inner_clone.assistant_hotkey.lock().as_ref() {
-                if let Err(e) = monitor.update_binding(binding.clone()) {
-                    log::warn!("[coord] update assistant hotkey binding 失败: {e}");
-                }
-                return;
-            }
-            let (tx, rx) = mpsc::channel::<AssistantHotkeyEvent>();
-            match AssistantHotkeyMonitor::start(binding, tx) {
-                Ok(monitor) => {
-                    *inner_clone.assistant_hotkey.lock() = Some(monitor);
-                    let bridge_inner = Arc::clone(&inner_clone);
-                    std::thread::Builder::new()
-                        .name("openless-assistant-hotkey-bridge".into())
-                        .spawn(move || assistant_hotkey_bridge_loop(bridge_inner, rx))
-                        .ok();
-                }
-                Err(e) => {
+                if let Err(e) = monitor.update_binding(binding) {
                     log::warn!("[coord] update assistant hotkey binding 失败: {e}");
                 }
             }
@@ -1053,10 +1041,32 @@ impl Coordinator {
 
     fn update_action_hotkey_binding(&self, kind: ActionHotkeyKind) {
         let binding = action_hotkey_binding(&self.inner, kind);
+        if is_unconfigured_shortcut(&binding) {
+            take_action_hotkey_on_main_thread(&self.inner, kind);
+            return;
+        }
         if is_modifier_only_shortcut(&binding) {
             take_action_hotkey_on_main_thread(&self.inner, kind);
             log::warn!("[coord] action hotkey {kind:?} 使用了不支持的 modifier-only 绑定，已关闭");
             return;
+        }
+        {
+            let guard = action_hotkey_slot(&self.inner, kind).lock();
+            if let Some(monitor) = guard.as_ref() {
+                if monitor.matches_binding(&binding) {
+                    return;
+                }
+            } else {
+                drop(guard);
+                if self
+                    .inner
+                    .hotkey_registry
+                    .is_enabled(action_hotkey_mask(kind))
+                {
+                    self.inner.hotkey_registry.signal.notify_all();
+                }
+                return;
+            }
         }
 
         let app = self.inner.app.lock().clone();
@@ -1067,22 +1077,9 @@ impl Coordinator {
         let inner_clone = Arc::clone(&self.inner);
         let _ = app.run_on_main_thread(move || {
             if let Some(monitor) = action_hotkey_slot(&inner_clone, kind).lock().as_ref() {
-                if let Err(e) = monitor.update_binding(binding.clone()) {
+                if let Err(e) = monitor.update_binding(binding) {
                     log::warn!("[coord] update action hotkey {kind:?} binding 失败: {e}");
                 }
-                return;
-            }
-            let (tx, rx) = mpsc::channel::<ComboHotkeyEvent>();
-            match ComboHotkeyMonitor::start(binding, tx) {
-                Ok(monitor) => {
-                    *action_hotkey_slot(&inner_clone, kind).lock() = Some(monitor);
-                    let bridge_inner = Arc::clone(&inner_clone);
-                    std::thread::Builder::new()
-                        .name(action_hotkey_bridge_thread_name(kind).into())
-                        .spawn(move || action_hotkey_bridge_loop(bridge_inner, rx, kind))
-                        .ok();
-                }
-                Err(e) => log::warn!("[coord] update action hotkey {kind:?} binding 失败: {e}"),
             }
         });
     }

@@ -58,7 +58,7 @@ export function PrivacyAirGapSection() {
   if (!prefs) return null;
 
   const airGap: PrivacyAirGapConfig = prefs.privacyAirGap ?? {
-    enabled: false,
+    enabled: true,
     protectedAppPatterns: DEFAULT_PROTECTED_PATTERNS,
     blockCloudAsr: true,
     blockCloudLlm: true,

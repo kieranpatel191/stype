@@ -226,7 +226,7 @@ export function OmniCommandHub({ onOpenSettings, onNavigate }: OmniCommandHubPro
     window.setTimeout(() => setVaultToast(null), 2600);
   };
 
-  const airGapEnabled = Boolean(prefs.privacyAirGap?.enabled);
+  const airGapEnabled = prefs.privacyAirGap?.enabled ?? true;
   const protectedPatterns = prefs.privacyAirGap?.protectedAppPatterns ?? [
     'com.1password',
     'com.bitwarden',

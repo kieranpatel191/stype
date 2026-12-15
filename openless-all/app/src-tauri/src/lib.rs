@@ -115,6 +115,12 @@ pub fn run() {
                 dispatch_cli_intent(app, intent);
                 return;
             }
+            if argv.iter().skip(1).any(|arg| arg == "--autostart") {
+                log::info!(
+                    "[single-instance] duplicate --autostart launch ignored quietly"
+                );
+                return;
+            }
             log::info!(
                 "[single-instance] another instance launched, focusing existing main window"
             );
@@ -126,9 +132,10 @@ pub fn run() {
         // 跨平台开机自启：mac 写 LaunchAgent plist，linux 写 ~/.config/autostart/*.desktop，
         // windows 写 HKCU\Software\Microsoft\Windows\CurrentVersion\Run。前端 toggle 直接
         // 调插件 isEnabled / enable / disable，不维持本地 prefs，让 OS 当唯一真相。issue #194。
+        // 传入 `--autostart` 让登录自启永远静默驻留菜单栏，不弹窗打扰。
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec!["--autostart"]),
         ))
         .manage(commands::MicrophoneMonitorState::new(None))
         .manage(commands::TrayMicrophoneMenuState::new(Vec::new()))
@@ -225,11 +232,17 @@ pub fn run() {
                 // 登录都被主窗口打扰。OPENLESS_SHOW_MAIN_ON_START=1 仍保留
                 // 老的强制 show 路径（手动 dispatch 测试 / dev 用），优先级高
                 // 于 prefs。
+                let is_autostart_launch =
+                    std::env::args().skip(1).any(|arg| arg == "--autostart");
                 let force_show =
                     std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
-                let suppress_show = !force_show && coordinator.prefs().get().start_minimized;
+                let suppress_show = !force_show
+                    && (is_autostart_launch || coordinator.prefs().get().start_minimized);
                 if suppress_show {
-                    log::info!("[main] start_minimized=true → 跳过初始 show，等用户点托盘");
+                    log::info!(
+                        "[main] silent menu-bar launch (autostart={is_autostart_launch}, start_minimized={}) → 跳过初始 show",
+                        coordinator.prefs().get().start_minimized
+                    );
                 } else if let Err(e) = main.show() {
                     log::warn!("[main] initial show failed: {e}");
                 }
@@ -631,7 +644,7 @@ pub fn run() {
                 coordinator.start_read_aloud_hotkey_listener();
                 coordinator.start_assistant_hotkey_listener();
                 coordinator.start_screenshot_hotkey_listeners();
-                crate::speech::prewarm_local_engine();
+                // 本地 182MB MeloTTS 保持严格按需懒加载（首次点击朗读时初始化），不再启动无条件预热占驻 ~350MB RSS。
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main_window(app),
