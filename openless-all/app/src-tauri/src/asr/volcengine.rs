@@ -33,7 +33,9 @@ const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
 /// 16 kHz · 16-bit · mono = 32 000 bytes/sec → 32 bytes/ms.
 const BYTES_PER_MS: f64 = 32.0;
 const HOTWORD_CAP: usize = 80;
-const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
+/// 正常 P95 `asrFinalMs` 为 ~1.55s；超过 2.2s 未收到负序号终帧即判定连接尾包停滞，
+/// 立即优先无损回收已流式 `last_partial_text`（若为空则秒级转交本机离线 SenseVoice），彻底根除 12s 假死。
+const FINAL_RESULT_TIMEOUT: Duration = Duration::from_millis(2_200);
 const WARM_WS_MAX_AGE: Duration = Duration::from_millis(8_500);
 
 #[derive(Clone, Debug)]
@@ -530,19 +532,58 @@ impl VolcengineStreamingASR {
     ) -> Result<RawTranscript, VolcengineASRError> {
         let rx = self.final_rx.lock().take();
         let Some(rx) = rx else {
+            if let Some(rescued) = self.rescue_streamed_partial_or_cancel() {
+                return Ok(rescued);
+            }
             return Err(VolcengineASRError::NoFinalResult);
         };
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(VolcengineASRError::NoFinalResult),
+            Ok(Err(_)) => {
+                if let Some(rescued) = self.rescue_streamed_partial_or_cancel() {
+                    return Ok(rescued);
+                }
+                Err(VolcengineASRError::NoFinalResult)
+            }
             Err(_) => {
+                if let Some(rescued) = self.rescue_streamed_partial_or_cancel() {
+                    log::warn!(
+                        "[asr] final result timed out after {} ms; rescued streamed partial ({} chars)",
+                        timeout.as_millis(),
+                        rescued.text.chars().count()
+                    );
+                    return Ok(rescued);
+                }
                 log::error!(
-                    "[asr] final result timed out after {} ms",
+                    "[asr] final result timed out after {} ms (no partial buffered)",
                     timeout.as_millis()
                 );
-                self.cancel();
                 Err(VolcengineASRError::FinalResultTimeout)
             }
+        }
+    }
+
+    /// 主动中断尾帧等待并无损回收当前已收到的最新流式转写（供尾包超时或用户停录后按 Esc 跳过等待使用）。
+    pub fn rescue_streamed_partial_or_cancel(&self) -> Option<RawTranscript> {
+        let (partial, duration_ms, asr_first_partial_ms) = {
+            let st = self.state.lock();
+            (
+                st.last_partial_text.trim().to_string(),
+                st.start
+                    .map(|s| s.elapsed().as_millis() as u64)
+                    .unwrap_or(0),
+                st.first_partial_ms,
+            )
+        };
+        self.cancel();
+        if partial.is_empty() {
+            None
+        } else {
+            Some(RawTranscript {
+                text: partial,
+                duration_ms,
+                asr_first_partial_ms,
+            })
         }
     }
 
@@ -1167,5 +1208,35 @@ mod tests {
             result,
             Err(VolcengineASRError::FinalResultTimeout)
         ));
+    }
+
+    #[tokio::test]
+    async fn await_final_result_rescues_streamed_partial_when_final_frame_stalls() {
+        let asr = VolcengineStreamingASR::new(
+            VolcengineCredentials {
+                endpoint: String::new(),
+                api_key: String::new(),
+                app_id: "app".into(),
+                access_token: "token".into(),
+                resource_id: VolcengineCredentials::default_resource_id().into(),
+            },
+            Vec::new(),
+        );
+        let (_tx, rx) = oneshot::channel();
+        // Keep `_tx` alive to simulate a dead/stalled WebSocket that never sends negative-seq final frame
+        {
+            let mut st = asr.state.lock();
+            st.start = Some(Instant::now());
+            st.first_partial_ms = Some(180);
+            st.last_partial_text = "已经流式识别出的六十八个字长句绝不丢失".into();
+        }
+        *asr.final_rx.lock() = Some(rx);
+
+        let rescued = asr
+            .await_final_result_with_timeout(std::time::Duration::from_millis(15))
+            .await
+            .expect("must rescue streamed partial on final-frame stall");
+        assert_eq!(rescued.text, "已经流式识别出的六十八个字长句绝不丢失");
+        assert_eq!(rescued.asr_first_partial_ms, Some(180));
     }
 }

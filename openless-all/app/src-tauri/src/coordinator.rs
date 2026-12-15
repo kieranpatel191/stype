@@ -168,6 +168,9 @@ struct Inner {
     active_live_cursor_enabled: AtomicBool,
     live_cursor: Mutex<Option<live_cursor::LiveCursorHandle>>,
     active_preceding_field_tail: Mutex<Option<(SessionId, String)>>,
+    active_voiced_frames: std::sync::atomic::AtomicU32,
+    skip_cloud_wait_keep_raw_session: Mutex<Option<SessionId>>,
+    skip_cloud_wait_notify: tokio::sync::Notify,
     active_live_clipboard_attached: AtomicBool,
     active_live_clipboard_image_attached: AtomicBool,
     active_air_gap_enforced: AtomicBool,
@@ -391,6 +394,9 @@ impl Coordinator {
                     active_live_cursor_enabled: AtomicBool::new(false),
                     live_cursor: Mutex::new(None),
                     active_preceding_field_tail: Mutex::new(None),
+                    active_voiced_frames: std::sync::atomic::AtomicU32::new(0),
+                    skip_cloud_wait_keep_raw_session: Mutex::new(None),
+                    skip_cloud_wait_notify: tokio::sync::Notify::new(),
                     active_live_clipboard_attached: AtomicBool::new(false),
                     active_live_clipboard_image_attached: AtomicBool::new(false),
                     active_air_gap_enforced: AtomicBool::new(false),
@@ -495,6 +501,9 @@ impl Coordinator {
                 active_live_cursor_enabled: AtomicBool::new(false),
                 live_cursor: Mutex::new(None),
                 active_preceding_field_tail: Mutex::new(None),
+                active_voiced_frames: std::sync::atomic::AtomicU32::new(0),
+                skip_cloud_wait_keep_raw_session: Mutex::new(None),
+                skip_cloud_wait_notify: tokio::sync::Notify::new(),
                 active_live_clipboard_attached: AtomicBool::new(false),
                 active_live_clipboard_image_attached: AtomicBool::new(false),
                 active_air_gap_enforced: AtomicBool::new(false),
@@ -3197,32 +3206,61 @@ mod tests {
 
     #[test]
     fn cancel_session_state_machine_is_table_driven() {
+        let coordinator = Coordinator::new();
         let cases = [
-            (SessionPhase::Idle, SessionPhase::Idle, false),
-            (SessionPhase::Starting, SessionPhase::Idle, true),
-            (SessionPhase::Listening, SessionPhase::Idle, true),
-            (SessionPhase::Processing, SessionPhase::Processing, true),
-            (SessionPhase::Inserting, SessionPhase::Inserting, false),
+            // (initial_phase, command_mode, expected_phase, expected_cancelled, expected_keep_raw)
+            (SessionPhase::Idle, false, SessionPhase::Idle, false, false),
+            (SessionPhase::Starting, false, SessionPhase::Idle, true, false),
+            (SessionPhase::Listening, false, SessionPhase::Idle, true, false),
+            // D1 contract: Esc during normal dictation Processing preserves raw speech & focus_target
+            (SessionPhase::Processing, false, SessionPhase::Processing, false, true),
+            // AI Command mode in Processing still cancels full generation cleanly
+            (SessionPhase::Processing, true, SessionPhase::Processing, true, false),
+            (SessionPhase::Inserting, false, SessionPhase::Inserting, false, false),
         ];
 
-        for (initial, expected_phase, expected_cancelled) in cases {
-            let coordinator = Coordinator::new();
+        for (idx, (initial, cmd_mode, expected_phase, expected_cancelled, expected_keep_raw)) in
+            cases.into_iter().enumerate()
+        {
+            let sid = session_id((idx + 100) as u128);
+            coordinator
+                .inner
+                .command_modifier_seen
+                .store(cmd_mode, Ordering::SeqCst);
+            *coordinator.inner.skip_cloud_wait_keep_raw_session.lock() = None;
             {
                 let mut state = coordinator.inner.state.lock();
+                state.session_id = sid;
                 state.phase = initial;
                 state.cancelled = false;
+                state.cancel_token.store(false, Ordering::SeqCst);
                 state.focus_target = Some(1);
             }
 
             coordinator.cancel_dictation();
 
             let state = coordinator.inner.state.lock();
-            assert_eq!(state.phase, expected_phase, "initial={initial:?}");
-            assert_eq!(state.cancelled, expected_cancelled, "initial={initial:?}");
-            if matches!(initial, SessionPhase::Starting | SessionPhase::Listening) {
-                assert!(state.focus_target.is_none(), "initial={initial:?}");
+            assert_eq!(state.phase, expected_phase, "initial={initial:?} cmd={cmd_mode}");
+            assert_eq!(
+                state.cancelled, expected_cancelled,
+                "initial={initial:?} cmd={cmd_mode}"
+            );
+            assert_eq!(
+                *coordinator.inner.skip_cloud_wait_keep_raw_session.lock() == Some(sid),
+                expected_keep_raw,
+                "initial={initial:?} cmd={cmd_mode}"
+            );
+            if expected_keep_raw {
+                assert!(state.cancel_token.load(Ordering::SeqCst));
+                assert_eq!(state.focus_target, Some(1));
+            } else if matches!(initial, SessionPhase::Starting | SessionPhase::Listening) {
+                assert!(state.focus_target.is_none(), "initial={initial:?} cmd={cmd_mode}");
             }
         }
+        coordinator
+            .inner
+            .command_modifier_seen
+            .store(false, Ordering::SeqCst);
     }
 
     #[test]

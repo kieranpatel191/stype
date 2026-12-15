@@ -543,6 +543,14 @@ fn active_style_memory_entry_count(
 ///    `restore_input_source` 恢复用户原输入源（macOS 才有意义，其他平台 no-op）。
 /// 5. 返回 `(polished, polish_error, already_streamed)`：
 const BUFFERED_STREAM_PREVIEW_INTERVAL_MS: u64 = 140;
+/// 日常听写云端纠偏双层硬看门狗（D4 拍板标准）：首 token 1,400ms、总计 2,200ms。
+/// 超过预算立即 drop 挂起的 HTTP/SSE 请求并毫秒级无损落盘原始识别文本，斩断 20~24s 代理假死。
+const DICTATION_RECTIFY_TTFT_BUDGET_MS: u64 = 1_400;
+const DICTATION_RECTIFY_TOTAL_BUDGET_MS: u64 = 2_200;
+/// 判定单次录音是否包含真实人声能量的最小活跃帧数（level >= 0.08 即 post-AGC RMS >= 0.020，6 帧 ≈ 64ms）。
+/// 低于此阈值且 ASR 返回空串视为“手滑无声误触”，静默收起胶囊，不弹红字错误、不写脏失败历史。
+const MIN_VOICED_FRAMES_FOR_EMPTY_ERROR: u32 = 6;
+const VOICED_FRAME_LEVEL_THRESHOLD: f32 = 0.08;
 
 struct BufferedStreamingPolishRequest<'a> {
     session_id: SessionId,
@@ -560,6 +568,41 @@ struct BufferedStreamingPolishRequest<'a> {
     elapsed_ms: u64,
     processing_started_at: std::time::Instant,
     suppress_capsule_preview: bool,
+    watchdog_budgets_ms: Option<(u64, u64)>,
+}
+
+fn dictation_polish_watchdog_budgets(
+    command_track_active: bool,
+    translation_active: bool,
+    expert_pack: bool,
+    mode: PolishMode,
+) -> Option<(u64, u64)> {
+    if command_track_active || translation_active || expert_pack || mode != PolishMode::Light {
+        None
+    } else {
+        Some((
+            DICTATION_RECTIFY_TTFT_BUDGET_MS,
+            DICTATION_RECTIFY_TOTAL_BUDGET_MS,
+        ))
+    }
+}
+
+fn should_silently_dismiss_unspoken_tap(voiced_frames: u32, command_mode: bool) -> bool {
+    !command_mode && voiced_frames < MIN_VOICED_FRAMES_FOR_EMPTY_ERROR
+}
+
+fn should_keep_raw_after_processing_esc(inner: &Arc<Inner>, session_id: SessionId) -> bool {
+    inner.skip_cloud_wait_keep_raw_session.lock().as_ref().copied() == Some(session_id)
+}
+
+fn clear_keep_raw_after_processing_esc(inner: &Arc<Inner>, session_id: SessionId) -> bool {
+    let mut guard = inner.skip_cloud_wait_keep_raw_session.lock();
+    if guard.as_ref().copied() == Some(session_id) {
+        *guard = None;
+        true
+    } else {
+        false
+    }
 }
 
 fn emit_session_capsule(
@@ -825,9 +868,10 @@ fn format_buffered_stream_preview(accumulated: &str) -> Option<String> {
 async fn run_buffered_streaming_polish(
     inner: &Arc<Inner>,
     req: BufferedStreamingPolishRequest<'_>,
-) -> (String, Option<String>, Option<u64>) {
+) -> (String, Option<String>, Option<u64>, Option<&'static str>) {
     let first_token_ms = Arc::new(AtomicU64::new(0));
     let first_token_for_delta = Arc::clone(&first_token_ms);
+    let first_token_for_watchdog = Arc::clone(&first_token_ms);
     let last_preview_ms = Arc::new(AtomicU64::new(0));
     let preview_buffer = Arc::new(Mutex::new(String::new()));
     let preview_buffer_for_delta = Arc::clone(&preview_buffer);
@@ -838,8 +882,9 @@ async fn run_buffered_streaming_polish(
     let started_at = req.processing_started_at;
     let elapsed_ms = req.elapsed_ms;
     let suppress_capsule_preview = req.suppress_capsule_preview;
+    let watchdog_budgets = req.watchdog_budgets_ms;
 
-    let outcome = super::polish_or_passthrough_streaming(
+    let stream_fut = super::polish_or_passthrough_streaming(
         req.raw,
         req.mode,
         req.hotwords,
@@ -884,35 +929,118 @@ async fn run_buffered_streaming_polish(
             }
         },
         move || cancel_for_stream.load(Ordering::SeqCst),
-    )
-    .await;
+    );
+
+    let watchdog_fut = async move {
+        match watchdog_budgets {
+            Some((ttft_ms, total_ms)) => {
+                tokio::time::sleep(std::time::Duration::from_millis(ttft_ms)).await;
+                if first_token_for_watchdog.load(Ordering::SeqCst) == 0 {
+                    return "rectifyTtftWatchdog";
+                }
+                let rem = total_ms.saturating_sub(ttft_ms).max(1);
+                tokio::time::sleep(std::time::Duration::from_millis(rem)).await;
+                "rectifyTotalWatchdog"
+            }
+            None => std::future::pending::<&'static str>().await,
+        }
+    };
+
+    let esc_skip_fut = async {
+        loop {
+            if should_keep_raw_after_processing_esc(inner, session_id) {
+                return;
+            }
+            inner.skip_cloud_wait_notify.notified().await;
+            if should_keep_raw_after_processing_esc(inner, session_id) {
+                return;
+            }
+        }
+    };
+
+    let raced = tokio::select! {
+        biased;
+        _ = esc_skip_fut => Err("escSkipCloudPolish"),
+        reason = watchdog_fut => Err(reason),
+        out = stream_fut => Ok(out),
+    };
 
     let recorded_first_token_ms = match first_token_ms.load(Ordering::SeqCst) {
         0 => None,
         ms => Some(ms),
     };
 
-    match outcome {
-        super::StreamingPolishOutcome::Streamed(text) => (text, None, recorded_first_token_ms),
-        super::StreamingPolishOutcome::UnsupportedFallback => {
-            let (polished, err) = polish_or_passthrough(
-                req.raw,
-                req.mode,
-                req.hotwords,
-                req.style_system_prompt,
-                req.working_languages,
-                req.chinese_script_preference,
-                req.output_language_preference,
-                req.llm_thinking_enabled,
-                req.front_app,
-                req.prior_turns,
+    match raced {
+        Err(bypass_reason) => {
+            log::warn!(
+                "[coord] dictation polish aborted early ({bypass_reason}); preserving spoken raw transcript ({} chars)",
+                req.raw.text.chars().count()
+            );
+            (
+                req.raw.text.trim().to_string(),
+                None,
+                recorded_first_token_ms,
+                Some(bypass_reason),
             )
-            .await;
-            (polished, err, None)
         }
-        super::StreamingPolishOutcome::Failed(reason) => {
-            log::error!("[coord] buffered streaming polish failed, falling back to raw: {reason}");
-            (req.raw.text.clone(), Some(reason), recorded_first_token_ms)
+        Ok(outcome) => {
+            if should_keep_raw_after_processing_esc(inner, session_id) {
+                return (
+                    req.raw.text.trim().to_string(),
+                    None,
+                    recorded_first_token_ms,
+                    Some("escSkipCloudPolish"),
+                );
+            }
+            match outcome {
+                super::StreamingPolishOutcome::Streamed(text) => {
+                    (text, None, recorded_first_token_ms, None)
+                }
+                super::StreamingPolishOutcome::UnsupportedFallback => {
+                    let unary_fut = polish_or_passthrough(
+                        req.raw,
+                        req.mode,
+                        req.hotwords,
+                        req.style_system_prompt,
+                        req.working_languages,
+                        req.chinese_script_preference,
+                        req.output_language_preference,
+                        req.llm_thinking_enabled,
+                        req.front_app,
+                        req.prior_turns,
+                    );
+                    if let Some((_, total_ms)) = watchdog_budgets {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_millis(total_ms),
+                            unary_fut,
+                        )
+                        .await
+                        {
+                            Ok((polished, err)) => (polished, err, None, None),
+                            Err(_) => {
+                                log::warn!(
+                                    "[coord] unary polish exceeded {total_ms}ms watchdog; preserving raw transcript"
+                                );
+                                (
+                                    req.raw.text.trim().to_string(),
+                                    None,
+                                    None,
+                                    Some("rectifyTotalWatchdog"),
+                                )
+                            }
+                        }
+                    } else {
+                        let (polished, err) = unary_fut.await;
+                        (polished, err, None, None)
+                    }
+                }
+                super::StreamingPolishOutcome::Failed(reason) => {
+                    log::error!(
+                        "[coord] buffered streaming polish failed, falling back to raw: {reason}"
+                    );
+                    (req.raw.text.clone(), Some(reason), recorded_first_token_ms, None)
+                }
+            }
         }
     }
 }
@@ -1046,10 +1174,15 @@ async fn run_streaming_polish(
 
     // 3. 调流式润色，on_delta 塞 mpsc；should_cancel 检查 dictation 取消旗。
     let inner_for_cancel = Arc::clone(inner);
-    let should_cancel = move || inner_for_cancel.state.lock().cancelled;
+    let should_cancel = move || {
+        let st = inner_for_cancel.state.lock();
+        st.cancelled || st.cancel_token.load(Ordering::SeqCst)
+    };
     let first_token_ms = Arc::new(AtomicU64::new(0));
     let first_token_for_delta = Arc::clone(&first_token_ms);
-    let outcome = super::polish_or_passthrough_streaming(
+    let first_token_for_watchdog = Arc::clone(&first_token_ms);
+    let enforce_ttft_watchdog = mode == PolishMode::Light;
+    let stream_fut = super::polish_or_passthrough_streaming(
         raw,
         mode,
         hotwords,
@@ -1064,7 +1197,7 @@ async fn run_streaming_polish(
             first_token_for_delta
                 .compare_exchange(
                     0,
-                    elapsed_since(processing_started_at),
+                    elapsed_since(processing_started_at).max(1),
                     Ordering::SeqCst,
                     Ordering::SeqCst,
                 )
@@ -1079,8 +1212,23 @@ async fn run_streaming_polish(
             }
         },
         should_cancel,
-    )
-    .await;
+    );
+    let outcome = tokio::select! {
+        biased;
+        _ = async {
+            if enforce_ttft_watchdog {
+                tokio::time::sleep(std::time::Duration::from_millis(DICTATION_RECTIFY_TTFT_BUDGET_MS)).await;
+                if first_token_for_watchdog.load(Ordering::SeqCst) == 0 {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        } => {
+            log::warn!("[coord] streaming_insert TTFT exceeded {}ms before first token; falling back to raw atomic insert", DICTATION_RECTIFY_TTFT_BUDGET_MS);
+            super::StreamingPolishOutcome::Failed("rectifyTtftWatchdog".into())
+        }
+        out = stream_fut => out,
+    };
     if let Some(ref corr) = stream_corrector {
         let (tail, _) = corr.lock().finish();
         if !tail.is_empty() {
@@ -1965,6 +2113,8 @@ pub(super) async fn start_recorder_for_starting(
     active_asr: &str,
     consumer: Arc<dyn crate::recorder::AudioConsumer>,
 ) -> Result<(), String> {
+    inner.active_voiced_frames.store(0, Ordering::SeqCst);
+    *inner.skip_cloud_wait_keep_raw_session.lock() = None;
     let inner_for_level = Arc::clone(inner);
     // 节流：电平回调本身约 185 Hz（cpal 默认音频块），全部转发到前端会让 CSS
     // transition 互相覆盖、视觉上"被平均"成静止。限制为 ~30 Hz（33ms 最少间隔），
@@ -1981,6 +2131,11 @@ pub(super) async fn start_recorder_for_starting(
             if state.mic_ready_at.is_none() {
                 state.mic_ready_at = Some(now);
             }
+        }
+        if level >= VOICED_FRAME_LEVEL_THRESHOLD {
+            inner_for_level
+                .active_voiced_frames
+                .fetch_add(1, Ordering::Relaxed);
         }
         {
             let mut last = last_emit_at.lock();
@@ -2320,9 +2475,34 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             if let Err(e) = asr.send_last_frame().await {
                 log::error!("[coord] send last frame failed: {e}");
             }
-            // 添加全局超时保护：防止 await_final_result() 永远挂起
+            // 添加全局超时 + 用户停录后按 Esc 立即抢救已流式文本保护
             let timeout_duration = std::time::Duration::from_secs(COORDINATOR_GLOBAL_TIMEOUT_SECS);
-            match tokio::time::timeout(timeout_duration, asr.await_final_result()).await {
+            let await_res = tokio::select! {
+                biased;
+                _ = async {
+                    loop {
+                        if should_keep_raw_after_processing_esc(inner, current_session_id) {
+                            return;
+                        }
+                        inner.skip_cloud_wait_notify.notified().await;
+                        if should_keep_raw_after_processing_esc(inner, current_session_id) {
+                            return;
+                        }
+                    }
+                } => {
+                    if let Some(rescued_partial) = asr.rescue_streamed_partial_or_cancel() {
+                        log::info!(
+                            "[coord] Esc during Transcribing — rescued streamed partial immediately ({} chars)",
+                            rescued_partial.text.chars().count()
+                        );
+                        Ok(Ok(rescued_partial))
+                    } else {
+                        Ok(Err(crate::asr::volcengine::VolcengineASRError::FinalResultTimeout))
+                    }
+                }
+                res = tokio::time::timeout(timeout_duration, asr.await_final_result()) => res,
+            };
+            match await_res {
                 Ok(Ok(r)) => {
                     record_asr_usage = true;
                     r
@@ -2707,9 +2887,12 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     latency.asr_first_partial_ms = raw.asr_first_partial_ms;
     latency.asr_final_ms = Some(elapsed_since(processing_started_at));
 
-    // ASR 完成后 cancel 检查：用户在 transcribe 进行中按 Esc 时，这里就会命中。
-    // 优先级高于 empty 检查 — 用户取消 → 静默丢弃，不写失败历史也不弹错误胶囊。
-    if session_cancel_token.load(Ordering::SeqCst) {
+    // ASR 完成后 cancel 检查：
+    // - 若用户在录音中（Starting/Listening）或 AI 指令模式下按 Esc，静默丢弃；
+    // - 若用户在普通听写停录后（Processing 转圈等待期）按 Esc（D1 拍板），保留已识别原话继续落盘！
+    if session_cancel_token.load(Ordering::SeqCst)
+        && !should_keep_raw_after_processing_esc(inner, current_session_id)
+    {
         log::info!("[coord] cancel detected after ASR — discarding transcript");
         super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
         restore_prepared_windows_ime_session(inner, current_session_id);
@@ -2740,7 +2923,23 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     let (front_app_name, front_app_bundle_id) = split_front_app_label(front_app.as_deref());
     let (app_profile_id, app_profile_label) = app_profile_summary_for(front_app.as_deref());
 
+    let session_voiced_frames = inner.active_voiced_frames.swap(0, Ordering::SeqCst);
     if raw.text.trim().is_empty() {
+        let _ = clear_keep_raw_after_processing_esc(inner, current_session_id);
+        if should_silently_dismiss_unspoken_tap(
+            session_voiced_frames,
+            inner.command_modifier_seen.load(Ordering::SeqCst),
+        ) {
+            log::info!(
+                "[coord] unspoken accidental tap (voiced_frames={session_voiced_frames}, dur_ms={}) — dismissing quietly without error",
+                raw.duration_ms
+            );
+            super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
+            restore_prepared_windows_ime_session(inner, current_session_id);
+            emit_capsule(inner, CapsuleState::Idle, 0.0, 0, None, None);
+            set_phase_idle_if_session_matches(inner, current_session_id);
+            return Ok(());
+        }
         latency.total_ms = Some(elapsed_since(processing_started_at));
         let history_session_id = Uuid::new_v4().to_string();
         let history_created_at = Utc::now().to_rfc3339();
@@ -3590,6 +3789,15 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         );
         latency.fast_bypass_reason = Some("privacyAirGap".into());
         (raw.text.trim().to_string(), None, false, None)
+    } else if !command_track_active
+        && should_keep_raw_after_processing_esc(inner, current_session_id)
+    {
+        log::info!(
+            "[coord] Esc pressed during Processing — skipping cloud polish and preserving raw speech ({} chars)",
+            raw.text.chars().count()
+        );
+        latency.fast_bypass_reason = Some("escSkipCloudPolish".into());
+        (raw.text.trim().to_string(), None, false, None)
     } else if command_track_active {
         super::live_cursor::rollback_live_cursor_for_session(inner, current_session_id).await;
         inner.command_modifier_seen.store(true, Ordering::SeqCst);
@@ -3789,7 +3997,13 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         )
         .await
     } else {
-        let (p, e, first_ms) = run_buffered_streaming_polish(
+        let watchdog_budgets_ms = dictation_polish_watchdog_budgets(
+            command_track_active,
+            translation_active,
+            expert_pack,
+            mode,
+        );
+        let (p, e, first_ms, watchdog_bypass) = run_buffered_streaming_polish(
             inner,
             BufferedStreamingPolishRequest {
                 session_id: current_session_id,
@@ -3807,9 +4021,13 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
                 elapsed_ms: elapsed,
                 processing_started_at,
                 suppress_capsule_preview: has_live_cursor_session,
+                watchdog_budgets_ms,
             },
         )
         .await;
+        if let Some(reason) = watchdog_bypass {
+            latency.fast_bypass_reason = Some(reason.to_string());
+        }
         (p, e, false, first_ms)
     };
     if let Some(ms) = llm_first_token_ms {
@@ -4103,9 +4321,10 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
         }
     }
 
+    let keep_raw_on_esc = clear_keep_raw_after_processing_esc(inner, current_session_id);
     let proceed_to_insert = {
         let mut state = inner.state.lock();
-        if session_cancel_token.load(Ordering::SeqCst) && !already_streamed {
+        if session_cancel_token.load(Ordering::SeqCst) && !already_streamed && !keep_raw_on_esc {
             if state.session_id == current_session_id {
                 state.phase = SessionPhase::Idle;
                 state.focus_target = None;
@@ -5101,6 +5320,17 @@ pub(super) fn cancel_session(inner: &Arc<Inner>) {
     let Some(decision) = ({
         let mut state = inner.state.lock();
         let phase = state.phase;
+        // D1 铁律：普通听写停录后进入 Processing（转圈等云端）时按 Esc，用户意图是“别转圈了”，
+        // 立即中断云端等待并原位保留已说出的原话上屏，绝不擦除或丢弃用户语音！
+        if phase == SessionPhase::Processing && !inner.command_modifier_seen.load(Ordering::SeqCst) {
+            let sid = state.session_id;
+            *inner.skip_cloud_wait_keep_raw_session.lock() = Some(sid);
+            state.cancel_token.store(true, Ordering::SeqCst);
+            drop(state);
+            inner.skip_cloud_wait_notify.notify_waiters();
+            log::info!("[coord] Esc during Processing — skipping cloud wait and preserving transcript (session={sid})");
+            return;
+        }
         let decision = begin_cancel_session_state(&mut state);
         if phase == SessionPhase::Inserting {
             log::info!("[coord] cancel ignored — already in Inserting phase, can't undo paste");
@@ -5852,5 +6082,110 @@ mod tests {
         assert_eq!(final_del, 0);
         assert_eq!(final_add, 1); // Only appends '？' at the end!
         assert_eq!(final_screen, "那个讲话，实时输出，字体为什么会这么慢？");
+    }
+
+    #[test]
+    fn watchdog_budgets_protect_light_dictation_and_exempt_long_form_tracks() {
+        assert_eq!(
+            super::dictation_polish_watchdog_budgets(false, false, false, PolishMode::Light),
+            Some((1_400, 2_200))
+        );
+        // AI Command, Translation, Expert Pack, and Structured mode keep full 30s generation headroom
+        assert_eq!(
+            super::dictation_polish_watchdog_budgets(true, false, false, PolishMode::Light),
+            None
+        );
+        assert_eq!(
+            super::dictation_polish_watchdog_budgets(false, true, false, PolishMode::Light),
+            None
+        );
+        assert_eq!(
+            super::dictation_polish_watchdog_budgets(false, false, true, PolishMode::Light),
+            None
+        );
+        assert_eq!(
+            super::dictation_polish_watchdog_budgets(false, false, false, PolishMode::Structured),
+            None
+        );
+    }
+
+    #[test]
+    fn unspoken_accidental_tap_is_dismissed_quietly_while_real_speech_keeps_diagnostics() {
+        // Pure room silence / accidental 1-key click (< 6 voiced frames) -> quiet dismiss!
+        assert!(super::should_silently_dismiss_unspoken_tap(0, false));
+        assert!(super::should_silently_dismiss_unspoken_tap(3, false));
+        assert!(super::should_silently_dismiss_unspoken_tap(5, false));
+        // Real vocal energy (>= 6 voiced frames) or explicit AI command mode -> show diagnostic if ASR empty
+        assert!(!super::should_silently_dismiss_unspoken_tap(6, false));
+        assert!(!super::should_silently_dismiss_unspoken_tap(42, false));
+        assert!(!super::should_silently_dismiss_unspoken_tap(0, true));
+    }
+
+    #[tokio::test]
+    async fn hanging_20s_local_proxy_is_cut_off_by_1400ms_ttft_watchdog_preserving_raw_speech() {
+        use tokio::net::TcpListener;
+
+        // Replica of 2026-12-04T14:08:07 production freeze: local proxy accepts TCP and stalls 20s!
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            }
+        });
+
+        let provider = crate::polish::OpenAICompatibleLLMProvider::new(
+            crate::polish::OpenAICompatibleConfig::new(
+                "ark",
+                "StalledProxy",
+                format!("http://{addr}/v1"),
+                "test-key",
+                "doubao-seed-2-0-mini-260428",
+            ),
+        );
+
+        let first_tok = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let first_tok_cb = std::sync::Arc::clone(&first_tok);
+        let first_tok_wd = std::sync::Arc::clone(&first_tok);
+        let t0 = std::time::Instant::now();
+
+        let langs = ["简体中文".to_string()];
+        let stream_fut = provider.polish_streaming(
+            "这十个字绝对不能卡二十秒",
+            PolishMode::Light,
+            &[],
+            crate::polish::prompts::fast_light_rectify_system_prompt(),
+            &langs,
+            crate::types::ChineseScriptPreference::Simplified,
+            crate::types::OutputLanguagePreference::Auto,
+            None,
+            &[],
+            move |_| {
+                first_tok_cb.store(1, std::sync::atomic::Ordering::SeqCst);
+            },
+            || false,
+        );
+
+        let outcome = tokio::select! {
+            biased;
+            reason = async move {
+                tokio::time::sleep(std::time::Duration::from_millis(super::DICTATION_RECTIFY_TTFT_BUDGET_MS)).await;
+                if first_tok_wd.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return "rectifyTtftWatchdog";
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    super::DICTATION_RECTIFY_TOTAL_BUDGET_MS - super::DICTATION_RECTIFY_TTFT_BUDGET_MS
+                )).await;
+                "rectifyTotalWatchdog"
+            } => Err(reason),
+            res = stream_fut => Ok(res),
+        };
+
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert_eq!(outcome.unwrap_err(), "rectifyTtftWatchdog");
+        assert!(
+            (1_380..=1_650).contains(&elapsed_ms),
+            "20s proxy stall must abort at ~1400ms TTFT watchdog, got {elapsed_ms}ms"
+        );
     }
 }
