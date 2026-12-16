@@ -367,6 +367,9 @@ cmd_publish() {
   fi
 
   local existing_local_sums="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}/release/SHA256SUMS.txt"
+  if [ ! -f "$existing_local_sums" ] && [ -f "${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}/SHA256SUMS.txt" ]; then
+    existing_local_sums="${HOME}/.local/share/appops/releases/${SLUG}/stable/${version}/SHA256SUMS.txt"
+  fi
   local existing_job
   existing_job="$(find_active_appops_job_for_slug)"
 
