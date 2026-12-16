@@ -66,6 +66,7 @@ pub fn audit_truth_lock_and_diff(
         if !final_norm_numbers.contains(&norm_val)
             && !final_output.contains(&raw_tok)
             && !is_token_replaced_by_phonetic_translit(&raw_tok, &diff_segments)
+            && !is_retracted_by_spoken_self_correction(raw_input, &raw_tok, &final_norm_numbers)
         {
             missing_numbers.push(raw_tok);
         }
@@ -174,12 +175,128 @@ fn has_phonetic_negation_replacement(diff_segments: &[DiffSegment]) -> bool {
     false
 }
 
-fn extract_raw_and_normalized_numbers(text: &str) -> Vec<(String, String)> {
+fn number_regex() -> &'static Regex {
     static NUM_RE: OnceLock<Regex> = OnceLock::new();
-    let re = NUM_RE.get_or_init(|| {
-        Regex::new(r"\d+(?:\.\d+)?%?|[零一二两三四五六七八九十百千万]{1,8}点半?|[零一二两三四五六七八九十百千万]{2,8}")
-            .expect("valid number regex")
-    });
+    NUM_RE.get_or_init(|| {
+        Regex::new(
+            r"\d+(?:\.\d+)?%?|[零一二两三四五六七八九十百千万]{1,8}点半?|[零一二两三四五六七八九十百千万]{2,8}",
+        )
+        .expect("valid number regex")
+    })
+}
+
+/// Recognizes when an earlier number/time in `raw_input` was explicitly retracted by the speaker
+/// (e.g. `"两点呃不对三点半"`, `"200万，不对，应该是300万"`, `"不是5个表，而是8个表"`) and replaced
+/// by a surviving number in `final_norm_numbers`.
+///
+/// Guards against false exemptions:
+/// - Requires at least one surviving replacement number in `final_norm_numbers`.
+/// - Rejects predicate clauses like `"那5个表的数据不对，保留前3天"` (`'的'` before `"不对"` and
+///   non-bridge verbs after `"不对"`).
+fn is_retracted_by_spoken_self_correction(
+    raw_input: &str,
+    raw_tok: &str,
+    final_norm_numbers: &[String],
+) -> bool {
+    if final_norm_numbers.is_empty() || raw_tok.is_empty() {
+        return false;
+    }
+    const RETRACTION_CUES: &[&str] = &[
+        "不对不对",
+        "不是不是",
+        "说错了",
+        "不对",
+        "不是",
+        "说错",
+        "口误",
+        "改成",
+        "改为",
+        "更正",
+        "算了换",
+    ];
+    let re = number_regex();
+
+    for (tok_start, _) in raw_input.match_indices(raw_tok) {
+        let tok_end = tok_start + raw_tok.len();
+        let tail = &raw_input[tok_end..];
+        let window: String = tail.chars().take(18).collect();
+
+        for cue in RETRACTION_CUES {
+            if let Some(cue_pos) = window.find(cue) {
+                let before_cue = &window[..cue_pos];
+                let valid_gap_before = before_cue.chars().count() <= 6
+                    && !before_cue.contains('的')
+                    && !before_cue.chars().any(|c| {
+                        matches!(c, '。' | '！' | '？' | '；' | '\n' | '.' | '!' | '?')
+                    });
+                if !valid_gap_before {
+                    continue;
+                }
+                let after_cue = &tail[cue_pos + cue.len()..];
+                if let Some(m) = re.find(after_cue) {
+                    let bridge = &after_cue[..m.start()];
+                    let valid_bridge = bridge.chars().count() <= 6
+                        && bridge.chars().all(|c| {
+                            matches!(
+                                c,
+                                '，' | ','
+                                    | ' '
+                                    | '、'
+                                    | '呃'
+                                    | '额'
+                                    | '啊'
+                                    | '哦'
+                                    | '唔'
+                                    | '是'
+                                    | '应'
+                                    | '该'
+                                    | '改'
+                                    | '成'
+                                    | '为'
+                                    | '换'
+                                    | '要'
+                            )
+                        });
+                    if valid_bridge
+                        && normalize_number_token(m.as_str())
+                            .is_some_and(|rep_norm| final_norm_numbers.contains(&rep_norm))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Prefix contrast form: "不是两点，是三点半" / "不是5个表，而是8个表"
+        let prefix_tail: String = raw_input[..tok_start]
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if prefix_tail.ends_with("不是") || prefix_tail.ends_with("并非") {
+            if let Some(m) = re.find(tail) {
+                let between = &tail[..m.start()];
+                if between.chars().count() <= 8
+                    && (between.contains("而是") || between.contains('是'))
+                    && !between
+                        .chars()
+                        .any(|c| matches!(c, '。' | '！' | '？' | '；' | '\n'))
+                    && normalize_number_token(m.as_str())
+                        .is_some_and(|rep_norm| final_norm_numbers.contains(&rep_norm))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_raw_and_normalized_numbers(text: &str) -> Vec<(String, String)> {
+    let re = number_regex();
     // Idioms / common non-numeric words containing Chinese numerals that must NOT be treated as data numbers:
     const IDIOM_SKIP: &[&str] = &[
         "一定", "一起", "一下", "一些", "一点", "一般", "一直", "一样", "一旦", "一会", "一会儿",
@@ -457,5 +574,36 @@ mod tests {
         let warn_res = audit_truth_lock_and_diff(raw_num, dropped_num, &[], false);
         assert_eq!(warn_res.status, TruthLockSummaryStatus::Warning);
         assert!(warn_res.missing_numbers.contains(&"5".to_string()));
+    }
+
+    #[test]
+    fn truth_lock_allows_explicit_spoken_number_self_correction_without_weakening_predicates() {
+        let raw_self_fix = "我们明天下午两点呃不对三点半在飞书开评审会";
+        let polished_self_fix = "我们明天下午三点半在飞书开评审会。";
+        let ok = audit_truth_lock_and_diff(raw_self_fix, polished_self_fix, &[], false);
+        assert_eq!(ok.status, TruthLockSummaryStatus::Verified);
+        assert!(ok.missing_numbers.is_empty());
+
+        let raw_budget = "预算200万，不对，应该是300万";
+        let polished_budget = "预算 300 万。";
+        let ok_budget = audit_truth_lock_and_diff(raw_budget, polished_budget, &[], false);
+        assert_eq!(ok_budget.status, TruthLockSummaryStatus::Verified);
+
+        let raw_contrast = "不是5个表，而是8个表";
+        let polished_contrast = "是 8 个表。";
+        let ok_contrast = audit_truth_lock_and_diff(raw_contrast, polished_contrast, &[], false);
+        assert_eq!(ok_contrast.status, TruthLockSummaryStatus::Verified);
+
+        // Predicate "数据不对" is NOT a spoken retraction of "5", so dropping "5" MUST warn!
+        let raw_predicate = "那5个表的数据不对，保留前3天的备份";
+        let bad_predicate = "那几个表的数据不对，保留前3天的备份";
+        let warn_pred = audit_truth_lock_and_diff(raw_predicate, bad_predicate, &[], false);
+        assert_eq!(warn_pred.status, TruthLockSummaryStatus::Warning);
+        assert!(warn_pred.missing_numbers.contains(&"5".to_string()));
+
+        // Dropping BOTH numbers in a self-correction MUST still warn!
+        let dropped_all = "我们明天下午在飞书开评审会。";
+        let warn_all = audit_truth_lock_and_diff(raw_self_fix, dropped_all, &[], false);
+        assert_eq!(warn_all.status, TruthLockSummaryStatus::Warning);
     }
 }

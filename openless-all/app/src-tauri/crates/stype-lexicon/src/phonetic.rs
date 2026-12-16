@@ -61,6 +61,10 @@ const CODING_HOST_HOTWORDS: &[&str] = &[
     "喂给",
     "提示词",
     "代码仓",
+    "无限画布",
+    "剪映",
+    "滑杆",
+    "叭哥说",
 ];
 
 const GENERAL_CREATOR_HOST_HOTWORDS: &[&str] = &[
