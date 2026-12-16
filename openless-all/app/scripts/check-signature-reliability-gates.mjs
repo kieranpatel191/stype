@@ -137,6 +137,47 @@ if (overviewTsx) {
   ]);
 }
 
+// 8. Unified Accuracy Architecture (AppCatalog host hotwords + AcLLM live entities + TruthLock phonetic synergy + Post-Insert auto-learn)
+const phoneticPath = 'openless-all/app/src-tauri/crates/stype-lexicon/src/phonetic.rs';
+const phoneticRs = readRepoFile(phoneticPath);
+if (phoneticRs) {
+  assertIncludes(phoneticPath, phoneticRs, [
+    'pub fn host_domain_hotwords_for_app',
+    'pub fn extract_contextual_bias_entities',
+    'pub fn are_phonetically_or_translit_akin',
+  ]);
+}
+
+const truthLockPath = 'openless-all/app/src-tauri/crates/stype-intent/src/truth_lock.rs';
+const truthLockRs = readRepoFile(truthLockPath);
+if (truthLockRs) {
+  assertIncludes(truthLockPath, truthLockRs, [
+    'is_token_replaced_by_phonetic_translit',
+    'has_phonetic_negation_replacement',
+  ]);
+}
+
+const correctionPath = 'openless-all/app/src-tauri/src/correction.rs';
+const correctionRs = readRepoFile(correctionPath);
+if (correctionRs) {
+  assertIncludes(correctionPath, correctionRs, ['replace_ascii_case_insensitive_bounded']);
+}
+
+const providersPath = 'openless-all/app/src-tauri/src/coordinator/providers.rs';
+const providersRs = readRepoFile(providersPath);
+if (providersRs) {
+  assertIncludes(providersPath, providersRs, [
+    'append_correction_rule_target_phrases',
+    'append_recent_learned_edit_phrases',
+    'append_live_contextual_bias_phrases',
+    'append_host_domain_asr_guidance',
+  ]);
+}
+
+if (coordRs) {
+  assertIncludes(coordPath, coordRs, ['upsert_learned_term']);
+}
+
 if (errors.length > 0) {
   for (const err of errors) {
     console.error(`signature reliability gate failed: ${err}`);

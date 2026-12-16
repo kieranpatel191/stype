@@ -2674,6 +2674,90 @@ impl DictionaryStore {
         Ok(entry)
     }
 
+    /// 无感原位改字学习与胶囊采纳共用的幂等入词库入口：
+    /// - 若目标词条已存在且已被用户手动禁用（`enabled == false`），严格尊重用户意图绝不静默复活；
+    /// - 若目标词条已存在且启用，将新的误识词合并进 `wrong_transcripts`；
+    /// - 若不存在，则新建带 `"改字自动学习"` 标记的词条并同步镜像至 v2 存储。
+    pub fn upsert_learned_term(
+        &self,
+        phrase: String,
+        wrong_transcript: Option<String>,
+        scope_app: Option<&str>,
+    ) -> Result<DictionaryEntry> {
+        let clean_phrase = phrase.trim().to_string();
+        if clean_phrase.is_empty() {
+            return Err(anyhow!("dictionary phrase cannot be empty"));
+        }
+        let clean_wrong = wrong_transcript
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case(&clean_phrase));
+        let clean_app = scope_app
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let _guard = self.lock.lock();
+        let mut entries = self.read_locked()?;
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|e| e.phrase.trim().eq_ignore_ascii_case(&clean_phrase))
+        {
+            if !existing.enabled {
+                return Ok(existing.clone());
+            }
+            let mut mutated = false;
+            if let Some(ref w) = clean_wrong {
+                if !existing
+                    .wrong_transcripts
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(w))
+                {
+                    existing.wrong_transcripts.push(w.clone());
+                    mutated = true;
+                }
+            }
+            if let Some(ref app) = clean_app {
+                if !existing.app_matchers.is_empty()
+                    && !existing
+                        .app_matchers
+                        .iter()
+                        .any(|m| m == "*" || m.eq_ignore_ascii_case(app))
+                {
+                    existing.app_matchers.push(app.clone());
+                    mutated = true;
+                }
+            }
+            let out = existing.clone();
+            if mutated {
+                self.write_locked(&entries)?;
+            }
+            return Ok(out);
+        }
+
+        let wrong_vec = clean_wrong.into_iter().collect::<Vec<_>>();
+        let app_vec = clean_app.into_iter().collect::<Vec<_>>();
+        let priority = if app_vec.is_empty() {
+            TermPriority::Normal
+        } else {
+            TermPriority::High
+        };
+        let entry = DictionaryEntry {
+            id: Uuid::new_v4().to_string(),
+            phrase: clean_phrase,
+            note: Some("改字自动学习".into()),
+            enabled: true,
+            hits: 0,
+            created_at: Utc::now().to_rfc3339(),
+            pronunciation_aliases: Vec::new(),
+            wrong_transcripts: clean_dictionary_values(wrong_vec),
+            app_matchers: clean_dictionary_values(app_vec),
+            priority,
+        };
+        entries.insert(0, entry.clone());
+        self.write_locked(&entries)?;
+        Ok(entry)
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         let _guard = self.lock.lock();
         let mut entries = self.read_locked()?;

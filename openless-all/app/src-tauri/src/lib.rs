@@ -103,6 +103,14 @@ pub fn run() {
         return;
     }
 
+    if std::env::args().skip(1).any(|arg| arg == "--eval-accuracy") {
+        let code = coordinator::run_cli_accuracy_benchmark();
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
+
     tauri::Builder::default()
         // 单实例锁：第二个进程启动时立即退出，激活信号转给已运行实例的主窗口。
         // 注意：必须在 `.setup()` 内（即 single-instance 锁获取成功后）再构造 Coordinator，

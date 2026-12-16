@@ -4496,10 +4496,63 @@ fn flush_active_post_insert_observation(
         crate::style_diff_learner::analyze_user_edit_diff,
     );
     if added > 0 {
-        log::info!("[post-insert-learn] detected {added} in-app edit learning candidate(s)");
-        // 静默同步给工作台记忆中心，不再在用户继续打字时突然唤醒悬浮胶囊打断思路
+        let mut auto_promoted_ids: Vec<String> = Vec::new();
+        if inner.prefs.get().post_insert_edit_learning_enabled {
+            let snapshot = inner.post_insert_learning.lock().list();
+            for item in snapshot.into_iter().take(added) {
+                if item.candidate.kind == crate::types::StyleEditLearningKind::Replacement {
+                    let wrong = item.candidate.wrong.as_deref().unwrap_or("").trim();
+                    let right = item.candidate.right.as_deref().unwrap_or("").trim();
+                    if !wrong.is_empty()
+                        && !right.is_empty()
+                        && wrong.chars().count() <= 10
+                        && right.chars().count() <= 16
+                        && stype_lexicon::are_phonetically_or_translit_akin(wrong, right)
+                    {
+                        if inner
+                            .vocab
+                            .upsert_learned_term(
+                                right.to_string(),
+                                Some(wrong.to_string()),
+                                item.candidate.scope_app.as_deref().or(item.app_name.as_deref()),
+                            )
+                            .is_ok()
+                        {
+                            auto_promoted_ids.push(item.id);
+                        }
+                    }
+                }
+            }
+        }
+        if !auto_promoted_ids.is_empty() {
+            {
+                let mut learner = inner.post_insert_learning.lock();
+                for id in &auto_promoted_ids {
+                    let _ = learner.dismiss(id);
+                }
+            }
+            log::info!(
+                "[post-insert-learn] auto-promoted {} high-confidence phonetic edit(s) into dictionary.json",
+                auto_promoted_ids.len()
+            );
+            if let Some(app) = inner.app.lock().clone() {
+                let _ = app.emit("vocab:updated", ());
+            }
+        }
+        let remaining = added.saturating_sub(auto_promoted_ids.len());
+        if remaining > 0 {
+            log::info!(
+                "[post-insert-learn] queued {remaining} style/habit edit candidate(s) for review"
+            );
+        }
         emit_style_learning_updated(inner);
     }
+}
+
+/// 离线+在线黄金准确率基准评测（供已签名 `/Applications/Stype.app/Contents/MacOS/openless --eval-accuracy` 调用，
+/// 复用本机缓存凭据而不触发额外系统弹窗，且零敏感密钥输出）。
+pub fn run_cli_accuracy_benchmark() -> i32 {
+    providers::run_golden_accuracy_benchmark_cli()
 }
 
 fn schedule_post_insert_observation(

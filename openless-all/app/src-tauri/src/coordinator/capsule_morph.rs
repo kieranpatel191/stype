@@ -727,27 +727,14 @@ impl Coordinator {
                 if !wrong.is_empty() && wrong != right {
                     let _ = self.inner.correction_rules.add(wrong.clone(), right.clone());
                 }
-                let wrong_vec = if wrong.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![wrong]
-                };
-                let app_vec = cand
-                    .scope_app
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| vec![s.to_string()])
-                    .unwrap_or_default();
-                // Ignore duplicate error if already in dictionary; correction rule still applies
-                let _ = self.inner.vocab.add(
+                let _ = self.inner.vocab.upsert_learned_term(
                     right.clone(),
-                    Some("改字自动学习".into()),
-                    Vec::new(),
-                    wrong_vec,
-                    app_vec,
-                    crate::types::TermPriority::Normal,
+                    (!wrong.is_empty()).then_some(wrong),
+                    cand.scope_app.as_deref(),
                 );
+                if let Some(app) = self.inner.app.lock().clone() {
+                    let _ = app.emit("vocab:updated", ());
+                }
                 format!("✓ 已记入词库：{right}")
             }
             crate::types::StyleEditLearningKind::BlockedExpression => {

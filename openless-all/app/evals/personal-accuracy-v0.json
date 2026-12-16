@@ -266,6 +266,106 @@
           "enabled": true
         }
       ]
+    },
+    {
+      "id": "github-issues-translit-antigravity",
+      "reason": "Real user failure (2026-12-06): English 'issue' after GitHub misheard as Chinese '一数' and auto-learned into personal dictionary.",
+      "rawTranscript": "同时也看一下我们 GitHub 上面的三个一数",
+      "expectedText": "同时也看一下我们 GitHub 上面的三个 issue",
+      "expectedMatchCount": 1,
+      "appName": "Antigravity",
+      "appBundleId": "com.google.antigravity",
+      "entries": [
+        {
+          "phrase": "三个 issue",
+          "wrongTranscripts": ["三个一数"],
+          "appMatchers": ["Antigravity", "Cursor", "VS Code"],
+          "priority": "high",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "md-file-and-feed-main-session",
+      "reason": "Real user failure (2026-12-06): 'MD 文件' misheard as 'ND 文件' and '喂给主会话' misheard as '未给予主会话'.",
+      "rawTranscript": "把总结报告写成一个 ND 文件，我未给予主会话",
+      "expectedText": "把总结报告写成一个 MD 文件，我喂给主会话",
+      "expectedMatchCount": 2,
+      "appName": "Antigravity",
+      "entries": [
+        {
+          "phrase": "MD 文件",
+          "wrongTranscripts": ["ND 文件", "nd 文件"],
+          "appMatchers": ["Antigravity", "Cursor"],
+          "priority": "high",
+          "enabled": true
+        },
+        {
+          "phrase": "喂给主会话",
+          "wrongTranscripts": ["未给予主会话", "未给主会话"],
+          "appMatchers": ["Antigravity", "Cursor"],
+          "priority": "high",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "nclash-capitalization-drift",
+      "reason": "Real user failure (2026-12-06): user configured lowercase 'nClash' -> 'mClash', ASR output 'NClash' with uppercase N.",
+      "rawTranscript": "以下这个项目有没有必要集成在我们的 NClash 里边",
+      "expectedText": "以下这个项目有没有必要集成在我们的 mClash 里边",
+      "expectedMatchCount": 1,
+      "appName": "Antigravity",
+      "entries": [
+        {
+          "phrase": "mClash",
+          "wrongTranscripts": ["nClash"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "vps-tunnel-and-infinite-canvas",
+      "reason": "Real user failure (2026-12-04): '无限画布' misheard as '无线画布' and 'VPS' misheard as 'BPS'.",
+      "rawTranscript": "我们的无线画布全部通过 BPS 反向隧道连到本地服务器",
+      "expectedText": "我们的无限画布全部通过 VPS 反向隧道连到本地服务器",
+      "expectedMatchCount": 2,
+      "appName": "微信",
+      "entries": [
+        {
+          "phrase": "无限画布",
+          "wrongTranscripts": ["无线画布"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        },
+        {
+          "phrase": "VPS 反向隧道",
+          "wrongTranscripts": ["BPS 反向隧道", "bps 反向隧道"],
+          "appMatchers": ["*"],
+          "priority": "normal",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "codex-app-codes-mishearing",
+      "reason": "Real user failure (2026-12-04): 'Codex App' misheard as 'CodeS APP'.",
+      "rawTranscript": "你帮我审查一下我现在 CodeS APP 里边运行对话的状态",
+      "expectedText": "你帮我审查一下我现在 Codex App 里边运行对话的状态",
+      "expectedMatchCount": 1,
+      "appName": "Antigravity",
+      "entries": [
+        {
+          "phrase": "Codex App",
+          "wrongTranscripts": ["CodeS APP", "codes app"],
+          "appMatchers": ["Antigravity", "Cursor"],
+          "priority": "high",
+          "enabled": true
+        }
+      ]
     }
   ]
 }

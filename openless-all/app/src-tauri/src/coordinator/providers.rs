@@ -970,7 +970,7 @@ pub(super) fn append_live_contextual_bias_phrases(
         return;
     }
     let mut context_slices: Vec<String> = Vec::new();
-    if let Some(tail) = inner.active_preceding_field_tail.lock().clone() {
+    if let Some((_, tail)) = inner.active_preceding_field_tail.lock().clone() {
         context_slices.push(tail);
     }
     if let Ok(recent_hist) = inner.history.list() {
@@ -1197,4 +1197,407 @@ pub(super) fn resolve_ark_endpoint_with_policy(
     }
     Ok(endpoint
         .unwrap_or_else(|| "https://ark.cn-beijing.volces.com/api/v3/chat/completions".to_string()))
+}
+
+pub(super) fn run_golden_accuracy_benchmark_cli() -> i32 {
+    struct Case {
+        id: &'static str,
+        app: &'static str,
+        raw: &'static str,
+        groups: &'static [&'static [&'static str]],
+        forbid: &'static [&'static str],
+    }
+
+    const CASES: &[Case] = &[
+        Case {
+            id: "gh-issues",
+            app: "Antigravity",
+            raw: "同时也看一下我们 GitHub 上面的。三个一数。",
+            groups: &[&["三个 issue", "3 个 issue", "三个issue", "3个issue"]],
+            forbid: &["一数"],
+        },
+        Case {
+            id: "md-feed",
+            app: "Antigravity",
+            raw: "你把你的这个看法和总的报告写成一个 ND 文件，我未给予主会话。",
+            groups: &[&["MD 文件", "MD文件", ".md"], &["喂给主会话"]],
+            forbid: &["ND", "未给予"],
+        },
+        Case {
+            id: "jianying",
+            app: "Antigravity",
+            raw: "可以调节的那些滑杆参数还是要足够的，而且要比剪剪映的效果要更多。更优质。",
+            groups: &[&["剪映"], &["滑杆"]],
+            forbid: &["剪剪映"],
+        },
+        Case {
+            id: "clash-cfg",
+            app: "Antigravity",
+            raw: "以下这个项目有没有必要集成在我们的 NClash 里边？我们与和我们原有的配置规则有什么冲突吗？",
+            groups: &[&["mClash", "Clash"]],
+            forbid: &["NClash", "我们与和我们"],
+        },
+        Case {
+            id: "speed-acc",
+            app: "Antigravity",
+            raw: "初字速度好像村的比肩要快了，但是整体的视觉得准确率好低啊",
+            groups: &[
+                &["出字速度"],
+                &["真的比之前"],
+                &["识别准确率", "识别的准确率"],
+            ],
+            forbid: &["初字", "村的比肩"],
+        },
+        Case {
+            id: "bageshuo",
+            app: "Antigravity",
+            raw: "确定已经把对标的品牌的优势都吸收了吗？尤其是腾讯和把哥说",
+            groups: &[&["叭哥说"]],
+            forbid: &["把哥说"],
+        },
+        Case {
+            id: "pr-branch",
+            app: "Cursor",
+            raw: "帮我提一个皮尔到主分支，顺便跑一下单测",
+            groups: &[&["PR"]],
+            forbid: &["皮尔"],
+        },
+        Case {
+            id: "readme-doc",
+            app: "Cursor",
+            raw: "顺便把瑞德米文档更新一下，里面的安装步骤写错了",
+            groups: &[&["README"]],
+            forbid: &["瑞德米"],
+        },
+        Case {
+            id: "token-cache",
+            app: "Antigravity",
+            raw: "检查一下前缀缓存有没有命中，别每次都烧偷肯",
+            groups: &[&["token", "Token"]],
+            forbid: &["偷肯"],
+        },
+        Case {
+            id: "vps-canvas",
+            app: "微信",
+            raw: "我们的无线画布也是接了这些模型的，全部都是通过 BPS 反向隧道到我本地跑6000的服务器",
+            groups: &[&["无限画布"], &["VPS"], &["6000"]],
+            forbid: &["无线画布", "BPS"],
+        },
+        Case {
+            id: "codex-app",
+            app: "Antigravity",
+            raw: "你帮我审查一下，我现在 CodeS APP 里边运行对话的状态正常吗？",
+            groups: &[&["Codex"]],
+            forbid: &["CodeS"],
+        },
+        Case {
+            id: "proxy-tizi",
+            app: "Antigravity",
+            raw: "我希望以后就默认用NClash去作为我的主要的代理梯址",
+            groups: &[&["mClash", "Clash"], &["代理梯子"]],
+            forbid: &["梯址", "NClash"],
+        },
+        Case {
+            id: "commit-rollback",
+            app: "Cursor",
+            raw: "先看下代码仓最近三次可密特记录再回滚",
+            groups: &[&["commit"]],
+            forbid: &["可密特"],
+        },
+        Case {
+            id: "self-correct-time",
+            app: "微信",
+            raw: "我们明天下午两点呃不对三点半在飞书开评审会",
+            groups: &[&["三点半", "3点半", "3:30"]],
+            forbid: &["两点"],
+        },
+        Case {
+            id: "truth-numbers",
+            app: "微信",
+            raw: "千万不要删那5个表，保留前3天的备份就行",
+            groups: &[&["不要"], &["5"], &["3", "三"]],
+            forbid: &[],
+        },
+        Case {
+            id: "filler-repeat",
+            app: "Antigravity",
+            raw: "这个是语义语义的一个理解，不对吗？",
+            groups: &[&["语义"]],
+            forbid: &["语义语义"],
+        },
+    ];
+
+    const LEGACY_PROMPT: &str = "# 角色\n你是桌面语音输入法的极速语境同音纠偏与轻度顺滑器（对标微信输入法高精度语音输入）。\n\n# 当前任务\n对 `<raw_transcript>` 中的语音识别草稿做语境同音字纠偏与轻度口语顺滑，直接输出最终文本正文。\n\n# 核心规则\n1. 语境同音与近音纠偏（最高优先级）：结合整句语法语义、输入框紧邻前文、当前应用与专名热词，精准修正 ASR 同音错字、平翘舌（z/c/s↔zh/ch/sh）、前后鼻音（in/en↔ing/eng）、送气/不送气及分词粘连误听（例如「初字速度/兔子速度/数字速度」→「出字速度」，「视觉得准确率」→「识别的准确率」，「村的比肩」→「真的比之前」）。\n2. 轻度顺滑：剔除无意义口癖（呃、嗯、那个啥）与口误重说（中途改口以最终意思为准），补齐自然标点。\n3. 忠实克制：原句已通顺准确处保持原词原意，严格保留数字、否定词与英文术语；严禁扩写、严禁回答提问、严禁加引号或解释前缀。\n\n# 示例\n输入：<raw_transcript>\n初字速度好像村的比肩要快了，但是整体的视觉得准确率好低啊\n</raw_transcript>\n输出：出字速度好像真的比之前要快了，但是整体的识别准确率好低啊。";
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to init tokio runtime: {e}");
+            return 1;
+        }
+    };
+
+    let active_asr = CredentialsVault::get_active_asr();
+    let volc_res = read_volc_credentials().resource_id;
+    let active_llm = CredentialsVault::get_active_llm();
+    let configured_model = CredentialsVault::get(CredentialAccount::ArkModelId)
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ARK_DEFAULT_LLM_MODEL.to_string());
+    println!(
+        "=== STYPE GOLDEN ACCURACY BENCHMARK (active_asr={active_asr} resource_id={volc_res} active_llm={active_llm} configured_model={configured_model}) ==="
+    );
+
+    let rules = crate::persistence::CorrectionRuleStore::new()
+        .and_then(|s| s.list())
+        .unwrap_or_default();
+    let base_vocab: Vec<String> = crate::persistence::DictionaryStore::new()
+        .and_then(|s| s.list())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.enabled)
+        .map(|e| e.phrase)
+        .collect();
+
+    let api_key = CredentialsVault::get(CredentialAccount::ArkApiKey)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let endpoint = match resolve_ark_endpoint(&api_key) {
+        Ok(ep) => ep,
+        Err(e) => {
+            eprintln!("LLM endpoint unavailable: {e}");
+            return 1;
+        }
+    };
+    let base_url = endpoint
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches('/')
+        .to_string();
+
+    let mut candidate_models = vec![configured_model.clone()];
+    if active_llm == "ark" {
+        for extra in [
+            "doubao-1-5-lite-32k-250115",
+            "doubao-seed-2-0-lite-260215",
+            "doubao-1-5-pro-32k-250115",
+        ] {
+            if !candidate_models.iter().any(|m| m == extra) {
+                candidate_models.push(extra.to_string());
+            }
+        }
+    }
+
+    rt.block_on(async move {
+        let langs = vec!["简体中文".to_string()];
+
+        // 1. Run LEGACY BASELINE on configured_model (old prompt, 4 base hotwords, old case-sensitive replace)
+        let legacy_provider = OpenAICompatibleLLMProvider::new(
+            OpenAICompatibleConfig::new(
+                active_llm.clone(),
+                "Benchmark Legacy",
+                base_url.clone(),
+                api_key.clone(),
+                configured_model.clone(),
+            )
+            .with_thinking_enabled(false),
+        );
+        let mut legacy_pass = 0usize;
+        let mut legacy_ms = Vec::new();
+        println!("\n--- [TRACK A] LEGACY BASELINE ({configured_model} + legacy prompt + {}-word bare vocab) ---", base_vocab.len());
+        for c in CASES {
+            let t0 = std::time::Instant::now();
+            let first_ms_cell = std::sync::atomic::AtomicU64::new(0);
+            let res = legacy_provider
+                .polish_streaming(
+                    c.raw,
+                    PolishMode::Light,
+                    &base_vocab,
+                    LEGACY_PROMPT,
+                    &langs,
+                    ChineseScriptPreference::Simplified,
+                    OutputLanguagePreference::Auto,
+                    Some(c.app),
+                    &[],
+                    |_| {
+                        let _ = first_ms_cell.compare_exchange(
+                            0,
+                            (t0.elapsed().as_millis() as u64).max(1),
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                        );
+                    },
+                    || false,
+                )
+                .await;
+            let first_ms = first_ms_cell.load(std::sync::atomic::Ordering::SeqCst);
+            let total = t0.elapsed().as_millis() as u64;
+            match res {
+                Ok(mut out) => {
+                    for r in rules.iter().filter(|r| r.enabled) {
+                        out = out.replace(&r.pattern, &r.replacement);
+                    }
+                    legacy_ms.push((first_ms, total));
+                    let ok = c.groups.iter().all(|g| g.iter().any(|needle| out.contains(needle)))
+                        && c.forbid.iter().all(|bad| !out.contains(bad));
+                    if ok {
+                        legacy_pass += 1;
+                    }
+                    println!(
+                        "[{}] {:18} ttft={:4}ms total={:4}ms -> {}",
+                        if ok { "PASS" } else { "FAIL" },
+                        c.id,
+                        first_ms,
+                        total,
+                        out
+                    );
+                }
+                Err(e) => println!("[ERR ] {:18} -> {e}", c.id),
+            }
+        }
+        legacy_ms.sort_by_key(|x| x.1);
+        let leg_p50 = legacy_ms.get(legacy_ms.len() / 2).copied().unwrap_or((0, 0));
+        let leg_p95 = legacy_ms
+            .get((legacy_ms.len() * 95 / 100).min(legacy_ms.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or((0, 0));
+        println!(
+            "LEGACY SUMMARY: {}/{} ({:.1}%) | P50 ttft={}ms total={}ms | P95 ttft={}ms total={}ms",
+            legacy_pass,
+            CASES.len(),
+            legacy_pass as f64 * 100.0 / CASES.len() as f64,
+            leg_p50.0,
+            leg_p50.1,
+            leg_p95.0,
+            leg_p95.1
+        );
+
+        // 2. Run UNIFIED UPGRADED PIPELINE across candidate_models
+        for model_id in &candidate_models {
+            let provider = OpenAICompatibleLLMProvider::new(
+                OpenAICompatibleConfig::new(
+                    active_llm.clone(),
+                    "Benchmark Unified",
+                    base_url.clone(),
+                    api_key.clone(),
+                    model_id.clone(),
+                )
+                .with_thinking_enabled(false),
+            );
+            // Quick 1-probe availability check for extra candidate models
+            if model_id != &configured_model {
+                let probe = provider
+                    .polish_streaming(
+                        "测试",
+                        PolishMode::Light,
+                        &[],
+                        crate::polish::prompts::fast_light_rectify_system_prompt(),
+                        &langs,
+                        ChineseScriptPreference::Simplified,
+                        OutputLanguagePreference::Auto,
+                        None,
+                        &[],
+                        |_| {},
+                        || false,
+                    )
+                    .await;
+                if let Err(err) = probe {
+                    println!("\n--- [SKIP CANDIDATE {model_id}] unavailable on account: {err} ---");
+                    continue;
+                }
+            }
+
+            println!("\n--- [TRACK B] UNIFIED ARCHITECTURE ({model_id} + AppCatalog hotwords + PhoneticLexicon + Case-Insensitive Rules + TruthLock Synergy) ---");
+            let mut pass = 0usize;
+            let mut times = Vec::new();
+            for c in CASES {
+                let mut hw = base_vocab.clone();
+                for r in rules.iter().filter(|r| r.enabled) {
+                    if !hw.iter().any(|x| x.eq_ignore_ascii_case(&r.replacement)) {
+                        hw.push(r.replacement.clone());
+                    }
+                }
+                for term in stype_lexicon::host_domain_hotwords_for_app(Some(c.app), None) {
+                    if !hw.iter().any(|x| x.eq_ignore_ascii_case(term)) {
+                        hw.push((*term).to_string());
+                    }
+                }
+                let (pre_lex, _) = stype_lexicon::apply_phonetic_lexicon_pass(c.raw, &hw);
+                let pre_ruled = crate::correction::apply_correction_rules(&pre_lex, &rules);
+
+                let t0 = std::time::Instant::now();
+                let first_ms_cell = std::sync::atomic::AtomicU64::new(0);
+                let res = provider
+                    .polish_streaming(
+                        &pre_ruled,
+                        PolishMode::Light,
+                        &hw,
+                        crate::polish::prompts::fast_light_rectify_system_prompt(),
+                        &langs,
+                        ChineseScriptPreference::Simplified,
+                        OutputLanguagePreference::Auto,
+                        Some(c.app),
+                        &[],
+                        |_| {
+                            let _ = first_ms_cell.compare_exchange(
+                                0,
+                                (t0.elapsed().as_millis() as u64).max(1),
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                            );
+                        },
+                        || false,
+                    )
+                    .await;
+                let first_ms = first_ms_cell.load(std::sync::atomic::Ordering::SeqCst);
+                let total = t0.elapsed().as_millis() as u64;
+                match res {
+                    Ok(streamed) => {
+                        let mut final_out = crate::correction::apply_correction_rules(&streamed, &rules);
+                        let audit = stype_intent::audit_truth_lock_and_diff(c.raw, &final_out, &[], false);
+                        if audit.status == stype_domain::TruthLockSummaryStatus::Warning {
+                            final_out = pre_ruled.clone();
+                        }
+                        times.push((first_ms, total));
+                        let ok = c.groups.iter().all(|g| g.iter().any(|needle| final_out.contains(needle)))
+                            && c.forbid.iter().all(|bad| !final_out.contains(bad));
+                        if ok {
+                            pass += 1;
+                        }
+                        println!(
+                            "[{}] {:18} ttft={:4}ms total={:4}ms truth={:?} -> {}",
+                            if ok { "PASS" } else { "FAIL" },
+                            c.id,
+                            first_ms,
+                            total,
+                            audit.status,
+                            final_out
+                        );
+                    }
+                    Err(e) => println!("[ERR ] {:18} -> {e}", c.id),
+                }
+            }
+            times.sort_by_key(|x| x.1);
+            let p50 = times.get(times.len() / 2).copied().unwrap_or((0, 0));
+            let p95 = times
+                .get((times.len() * 95 / 100).min(times.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or((0, 0));
+            println!(
+                "UNIFIED SUMMARY ({model_id}): {}/{} ({:.1}%) | P50 ttft={}ms total={}ms | P95 ttft={}ms total={}ms",
+                pass,
+                CASES.len(),
+                pass as f64 * 100.0 / CASES.len() as f64,
+                p50.0,
+                p50.1,
+                p95.0,
+                p95.1
+            );
+        }
+    });
+    0
 }
