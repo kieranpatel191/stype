@@ -30,7 +30,125 @@ const BUILTIN_TECH_HOMOPHONES: &[(&str, &[&str])] = &[
     ("sqlite", &["sql lite", "sequel lite"]),
     ("tailwind", &["tail wind"]),
     ("volcengine", &["火山引擎"]),
+    ("readme", &["瑞德米"]),
+    ("commit", &["可密特"]),
+    ("markdown", &["马克当"]),
+    ("langgraph", &["lang graph"]),
+    ("剪映", &["剪剪映"]),
+    ("叭哥说", &["把哥说"]),
 ];
+
+const CODING_HOST_HOTWORDS: &[&str] = &[
+    "GitHub",
+    "issue",
+    "PR",
+    "commit",
+    "Markdown",
+    "MD",
+    "README",
+    "Codex",
+    "Claude",
+    "DeepSeek",
+    "LangGraph",
+    "Agent",
+    "MCP",
+    "Prompt",
+    "token",
+    "VPS",
+    "Clash",
+    "API",
+    "主会话",
+    "喂给",
+    "提示词",
+    "代码仓",
+];
+
+const GENERAL_CREATOR_HOST_HOTWORDS: &[&str] = &[
+    "Markdown",
+    "MD",
+    "AI",
+    "Agent",
+    "Prompt",
+    "VPS",
+    "Clash",
+    "DeepSeek",
+    "Claude",
+    "剪映",
+    "无限画布",
+    "滑杆",
+    "提示词",
+    "主会话",
+    "喂给",
+    "叭哥说",
+];
+
+/// Returns high-signal bilingual acoustic hotwords aligned with `AppCatalog` host categories,
+/// completely independent of Expert Brief format rewriting (`sceneRecognition`).
+pub fn host_domain_hotwords_for_app(
+    app_name: Option<&str>,
+    bundle_id: Option<&str>,
+) -> &'static [&'static str] {
+    if crate::WorkspaceSymbolRadar::is_coding_app(app_name, bundle_id) {
+        CODING_HOST_HOTWORDS
+    } else {
+        let name = app_name.unwrap_or_default().to_ascii_lowercase();
+        let bundle = bundle_id.unwrap_or_default().to_ascii_lowercase();
+        if ["workbuddy", "codex", "claude", "github", "gitlab"]
+            .iter()
+            .any(|kw| name.contains(kw) || bundle.contains(kw))
+        {
+            CODING_HOST_HOTWORDS
+        } else {
+            GENERAL_CREATOR_HOST_HOTWORDS
+        }
+    }
+}
+
+/// Extracts high-signal technical/product identifiers (CamelCase, acronyms, dotted file names,
+/// mixed tokens like `mClash`, `SVLOG`, `Minimax`, `Cargo.toml`) from cursor context, window
+/// titles, and recent turns so Volcengine SAUC V3 receives live conversational biasing.
+pub fn extract_contextual_bias_entities(texts: &[&str], max_entities: usize) -> Vec<String> {
+    if max_entities == 0 {
+        return Vec::new();
+    }
+    const STOPWORDS: &[&str] = &[
+        "the", "and", "for", "with", "this", "that", "from", "into", "have", "has", "are", "was",
+        "were", "will", "can", "not", "you", "your", "http", "https", "www", "com", "org", "net",
+        "file", "true", "false", "null", "none",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for text in texts {
+        for raw_tok in text.split(|c: char| {
+            !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        }) {
+            let clean = raw_tok.trim_matches(|c: char| c == '.' || c == '-' || c == '_');
+            if clean.len() < 2 || clean.len() > 28 {
+                continue;
+            }
+            if !clean.chars().any(|c| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            let lower = clean.to_ascii_lowercase();
+            if STOPWORDS.contains(&lower.as_str()) {
+                continue;
+            }
+            let has_upper = clean.chars().any(|c| c.is_ascii_uppercase());
+            let has_digit_or_sep = clean
+                .chars()
+                .any(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '_');
+            if !has_upper && !has_digit_or_sep && clean.len() < 4 {
+                continue;
+            }
+            if !out.iter().any(|existing| existing.eq_ignore_ascii_case(clean)) {
+                out.push(clean.to_string());
+                if out.len() >= max_entities {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
 
 /// Applies Aho-Corasick multi-alias matching plus English phonetic skeleton and 20,892-Hanzi
 /// Pinyin homophone matching (with Southern/Northern Mandarin fuzzy Pinyin enabled by default).
@@ -268,6 +386,8 @@ fn normalize_fuzzy_syllable(syl: &str) -> String {
         format!("c{rest}")
     } else if let Some(rest) = syl.strip_prefix("sh") {
         format!("s{rest}")
+    } else if let Some(rest) = syl.strip_prefix('l') {
+        format!("n{rest}")
     } else {
         syl.to_string()
     };
@@ -279,6 +399,254 @@ fn normalize_fuzzy_syllable(syl: &str) -> String {
         s = format!("{stem}an");
     }
     s
+}
+
+fn phonetic_latin_stream(phrase: &str) -> String {
+    let mut out = String::new();
+    for ch in phrase.chars() {
+        if is_cjk_char(ch) {
+            if let Some(py) = cjk_char_pinyin(ch) {
+                let mut norm = normalize_fuzzy_syllable(py);
+                if let Some(rest) = norm.strip_prefix("yi") {
+                    norm = format!("i{rest}");
+                } else if let Some(rest) = norm.strip_prefix("wu") {
+                    norm = format!("u{rest}");
+                }
+                out.push_str(&norm);
+            }
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn translit_english_norm(text: &str) -> String {
+    let lower: String = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    lower
+        .replace("ssue", "su")
+        .replace("sh", "s")
+        .replace("ch", "c")
+        .replace("ph", "f")
+        .replace("ck", "k")
+        .replace("qu", "k")
+        .replace('x', "ks")
+        .replace('v', "b")
+        .replace("ee", "i")
+        .replace("ea", "i")
+        .replace("oo", "u")
+        .replace("ou", "o")
+}
+
+fn strip_common_affixes<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    let mut p = 0usize;
+    while p < av.len() && p < bv.len() && av[p] == bv[p] {
+        p += 1;
+    }
+    let mut sa = av.len();
+    let mut sb = bv.len();
+    while sa > p && sb > p && av[sa - 1] == bv[sb - 1] {
+        sa -= 1;
+        sb -= 1;
+    }
+    let core_a: String = av[p..sa].iter().collect();
+    let core_b: String = bv[p..sb].iter().collect();
+    let a_start: usize = av[..p].iter().map(|c| c.len_utf8()).sum();
+    let a_end = a_start + core_a.len();
+    let b_start: usize = bv[..p].iter().map(|c| c.len_utf8()).sum();
+    let b_end = b_start + core_b.len();
+    (&a[a_start..a_end], &b[b_start..b_end])
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    let mut dp = vec![vec![0usize; bv.len() + 1]; av.len() + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=bv.len() {
+        dp[0][j] = j;
+    }
+    for i in 1..=av.len() {
+        for j in 1..=bv.len() {
+            let cost = usize::from(av[i - 1] != bv[j - 1]);
+            dp[i][j] = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+        }
+    }
+    dp[av.len()][bv.len()]
+}
+
+/// Pure deterministic linguistic check (`< 0.01ms`, zero LLM) deciding whether replacing
+/// `wrong` with `right` is a genuine phonetic homophone, near-sound acronym, stutter deduplication,
+/// or Mandarin-to-English transliteration correction (used by both `post_insert_learner` auto-promotion
+/// and `SemanticTruthLock` false-positive exemption).
+pub fn are_phonetically_or_translit_akin(wrong: &str, right: &str) -> bool {
+    let w_trim = wrong.trim();
+    let r_trim = right.trim();
+    if w_trim.is_empty() || r_trim.is_empty() || w_trim == r_trim {
+        return false;
+    }
+    let (w_core, r_core) = strip_common_affixes(w_trim, r_trim);
+    let w = if w_core.trim().is_empty() {
+        w_trim
+    } else {
+        w_core.trim()
+    };
+    let r = if r_core.trim().is_empty() {
+        r_trim
+    } else {
+        r_core.trim()
+    };
+    let w_chars = w.chars().count();
+    let r_chars = r.chars().count();
+    if w_chars == 0 || r_chars == 0 || w_chars > 12 || r_chars > 16 {
+        return false;
+    }
+    if w.eq_ignore_ascii_case(r) {
+        return true;
+    }
+    // Never treat pure digit substitutions ("5" -> "3") as phonetic similarity!
+    if w.chars().all(|c| c.is_ascii_digit()) || r.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+
+    // Stutter deduplication (e.g. "剪剪映" -> "剪映", "语义语义" -> "语义")
+    if w_trim.contains(r_trim) && w_trim.chars().count() <= r_trim.chars().count() * 2 {
+        return true;
+    }
+
+    let w_all_cjk = w.chars().all(is_cjk_char);
+    let r_all_cjk = r.chars().all(is_cjk_char);
+
+    // 1. CJK <-> CJK homophone / near-homophone (e.g. 无线<->无限, 梯址<->梯子, 未给予<->喂给, 视觉得<->识别的)
+    if w_all_cjk && r_all_cjk {
+        if w_chars.abs_diff(r_chars) > 1 {
+            return false;
+        }
+        let pw = phonetic_latin_stream(w);
+        let pr = phonetic_latin_stream(r);
+        if pw.is_empty() || pr.is_empty() {
+            return false;
+        }
+        if pw == pr {
+            return true;
+        }
+        let dist = edit_distance(&pw, &pr);
+        let max_len = pw.len().max(pr.len());
+        return (max_len >= 4 && dist <= 2) || (max_len >= 7 && dist <= 3);
+    }
+
+    let w_all_ascii = w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let r_all_ascii = r.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+
+    // 2. ASCII <-> ASCII acronym / near-sound (e.g. ND<->MD, BPS<->VPS, nClash<->mClash, CodeS<->Codex)
+    if w_all_ascii && r_all_ascii {
+        let wl: String = w
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let rl: String = r
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if wl.is_empty() || rl.is_empty() {
+            return false;
+        }
+        if wl.len() <= 4 && rl.len() == wl.len() {
+            let diffs: Vec<(char, char)> = wl
+                .chars()
+                .zip(rl.chars())
+                .filter(|(a, b)| a != b)
+                .collect();
+            if diffs.len() == 1 {
+                let (a, b) = diffs[0];
+                let confusable_groups = ["mn", "bpv", "dt", "sxz", "ckgq", "fh", "lr"];
+                if confusable_groups
+                    .iter()
+                    .any(|g| g.contains(a) && g.contains(b))
+                {
+                    return true;
+                }
+            }
+        }
+        let sw = english_phonetic_skeleton(&wl);
+        let sr = english_phonetic_skeleton(&rl);
+        if !sw.is_empty() && sw == sr && edit_distance(&wl, &rl) <= 2 {
+            return true;
+        }
+        let nw = translit_english_norm(&wl);
+        let nr = translit_english_norm(&rl);
+        let max_len = nw.len().max(nr.len());
+        return (max_len >= 4 && edit_distance(&nw, &nr) <= 1)
+            || (max_len >= 6 && edit_distance(&nw, &nr) <= 2);
+    }
+
+    // 3. CJK/Mixed <-> English transliteration (e.g. 一数<->issue, 皮尔<->PR, 瑞德米<->README, 偷肯<->token, a准<->ag)
+    let w_has_cjk = w.chars().any(is_cjk_char);
+    let r_has_ascii = r.chars().any(|c| c.is_ascii_alphabetic());
+    if w_has_cjk && r_has_ascii {
+        let pw = phonetic_latin_stream(w);
+        let nr = translit_english_norm(r);
+        if pw.is_empty() || nr.is_empty() {
+            return false;
+        }
+        if pw == nr {
+            return true;
+        }
+        let sk_w = english_phonetic_skeleton(&pw);
+        let sk_r = english_phonetic_skeleton(&nr);
+        if !sk_w.is_empty() && sk_w == sk_r {
+            return true;
+        }
+        // Short acronym / prefix phonetic match (e.g. "azun" -> "ag" where first letter 'a' matches + single CJK tail, or "pier" -> "pr")
+        let cons_w: String = pw
+            .chars()
+            .filter(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'))
+            .collect();
+        let cons_r: String = nr
+            .chars()
+            .filter(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'))
+            .collect();
+        if !cons_r.is_empty() && cons_w == cons_r {
+            return true;
+        }
+        let max_len = pw.len().max(nr.len());
+        if (max_len >= 3 && edit_distance(&pw, &nr) <= 1)
+            || (max_len >= 5 && edit_distance(&pw, &nr) <= 2)
+        {
+            return true;
+        }
+        // Mixed single-letter + single-syllable ASR glitch -> 2-3 letter acronym (e.g. "a准" -> "ag", "P二" -> "PR")
+        let r_trim_ascii = r_trim.chars().all(|c| c.is_ascii_alphanumeric());
+        let w_trim_chars = w_trim.chars().count();
+        if r_trim.len() <= 3
+            && r_trim_ascii
+            && (2..=3).contains(&w_trim_chars)
+            && w_trim
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && r_trim
+                .chars()
+                .next()
+                .is_some_and(|rc| rc.eq_ignore_ascii_case(&w_trim.chars().next().unwrap()))
+        {
+            return true;
+        }
+    }
+
+    false
 }
 
 fn cjk_phrase_pinyin_key(phrase: &str, fuzzy: bool) -> Option<String> {
@@ -391,5 +759,66 @@ mod tests {
         let (resolved, hits) = apply_phonetic_lexicon_pass_with_fuzzy(raw, &dict, true);
         assert_eq!(resolved, "我们用火山方舟测试陈晓东写的微内核模块");
         assert_eq!(hits.len(), 3);
+    }
+
+    #[test]
+    fn phonetic_and_transliteration_similarity_identifies_real_dictation_confusions() {
+        let positive_pairs = [
+            ("一数", "issue"),
+            ("三个一数", "三个 issue"),
+            ("ND", "MD"),
+            ("ND 文件", "MD 文件"),
+            ("BPS", "VPS"),
+            ("CodeS", "Codex"),
+            ("nClash", "mClash"),
+            ("皮尔", "PR"),
+            ("瑞德米", "README"),
+            ("偷肯", "token"),
+            ("可密特", "commit"),
+            ("无线画布", "无限画布"),
+            ("代理梯址", "代理梯子"),
+            ("未给予", "喂给"),
+            ("未给予主会话", "喂给主会话"),
+            ("剪剪映", "剪映"),
+            ("把哥说", "叭哥说"),
+            ("a准", "ag"),
+        ];
+        for (wrong, right) in positive_pairs {
+            assert!(
+                are_phonetically_or_translit_akin(wrong, right),
+                "expected `{wrong}` -> `{right}` to be recognized as phonetically/translit akin"
+            );
+        }
+
+        let negative_pairs = [
+            ("赋能", "支持"),
+            ("5", "3"),
+            ("5个表", "3个表"),
+            ("不要删", "立即删"),
+            ("今天下午", "明天上午"),
+        ];
+        for (wrong, right) in negative_pairs {
+            assert!(
+                !are_phonetically_or_translit_akin(wrong, right),
+                "expected `{wrong}` -> `{right}` NOT to match phonetically"
+            );
+        }
+    }
+
+    #[test]
+    fn host_hotwords_and_contextual_entity_extractor_prioritize_domain_terms() {
+        let coding_hw = host_domain_hotwords_for_app(Some("Antigravity"), Some("com.google.antigravity"));
+        assert!(coding_hw.contains(&"issue"));
+        assert!(coding_hw.contains(&"MD"));
+        assert!(coding_hw.contains(&"喂给"));
+
+        let entities = extract_contextual_bias_entities(
+            &["看看 mClash 和 MorphDeck 在 Cargo.toml 里的 SVLOG 配置"],
+            8,
+        );
+        assert!(entities.contains(&"mClash".to_string()));
+        assert!(entities.contains(&"MorphDeck".to_string()));
+        assert!(entities.contains(&"Cargo.toml".to_string()));
+        assert!(entities.contains(&"SVLOG".to_string()));
     }
 }

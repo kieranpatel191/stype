@@ -32,7 +32,9 @@ const ENDPOINT: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_asyn
 const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
 /// 16 kHz · 16-bit · mono = 32 000 bytes/sec → 32 bytes/ms.
 const BYTES_PER_MS: f64 = 32.0;
-const HOTWORD_CAP: usize = 80;
+/// Keep Volcengine SAUC V3 hotwords inside the official ~200-token sweet spot so high-priority
+/// user dictionary + live cursor entities + host bilingual terms are never tail-truncated.
+const HOTWORD_CAP: usize = 52;
 /// 正常 P95 `asrFinalMs` 为 ~1.55s；超过 2.2s 未收到负序号终帧即判定连接尾包停滞，
 /// 立即优先无损回收已流式 `last_partial_text`（若为空则秒级转交本机离线 SenseVoice），彻底根除 12s 假死。
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_millis(2_200);

@@ -3535,6 +3535,9 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
     }
     let style_pack_snapshot = StylePackSessionSnapshot::from_pack(&pack);
     let mut hotword_strs = enabled_phrases(inner);
+    super::providers::append_correction_rule_target_phrases(inner, &mut hotword_strs);
+    super::providers::append_recent_learned_edit_phrases(inner, &mut hotword_strs);
+    super::providers::append_live_contextual_bias_phrases(inner, &mut hotword_strs);
     let mut workspace_symbols_injected = 0usize;
     if prefs.workspace_symbol_radar_enabled
         && (stype_lexicon::WorkspaceSymbolRadar::is_coding_app(
@@ -3547,7 +3550,7 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             front_app_name.as_deref(),
             front_app_bundle_id.as_deref(),
         );
-        for sym in symbols.into_iter().take(24) {
+        for sym in symbols.into_iter().take(16) {
             if !hotword_strs.iter().any(|h| h.eq_ignore_ascii_case(&sym)) {
                 hotword_strs.push(sym);
                 workspace_symbols_injected += 1;
@@ -3561,6 +3564,8 @@ pub(super) async fn end_session(inner: &Arc<Inner>) -> Result<(), String> {
             );
         }
     }
+    super::providers::append_host_domain_asr_guidance(inner, &mut hotword_strs);
+    hotword_strs.truncate(52);
     let working_languages = prefs.working_languages.clone();
     let chinese_script_preference = prefs.chinese_script_preference;
     let output_language_preference = prefs.output_language_preference;

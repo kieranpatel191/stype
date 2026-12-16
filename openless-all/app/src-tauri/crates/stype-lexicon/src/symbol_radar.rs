@@ -293,6 +293,46 @@ pub fn resolve_workspace_root_from_hints(
         }
     }
 
+    // Fallback for AI Coding Hubs (e.g. Antigravity Agent Manager) whose window title is a
+    // conversation title rather than a folder name: pick the most recently modified git project
+    // among direct children of `~/Desktop/myappcode` or `~/Developer` (bounded non-recursive stat).
+    if let Some(home) = home_dir {
+        let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+        for base in [
+            home.join("Desktop/myappcode"),
+            home.join("Developer"),
+            home.join("Projects"),
+        ] {
+            let Ok(entries) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            for entry in entries.flatten().take(30) {
+                let candidate = entry.path();
+                if !candidate.is_dir() || is_unbounded_system_dir(&candidate, home_dir) {
+                    continue;
+                }
+                if !PROJECT_ROOT_MARKERS
+                    .iter()
+                    .any(|m| candidate.join(m).exists())
+                {
+                    continue;
+                }
+                let mtime = candidate
+                    .join(".git")
+                    .metadata()
+                    .or_else(|_| entry.metadata())
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
+                    newest = Some((mtime, candidate));
+                }
+            }
+        }
+        if let Some((_, best_dir)) = newest {
+            return Some(best_dir);
+        }
+    }
+
     None
 }
 

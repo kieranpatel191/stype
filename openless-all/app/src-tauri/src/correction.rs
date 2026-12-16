@@ -29,12 +29,79 @@ fn apply_rule(text: &str, pattern: &str, replacement: &str) -> String {
         if replacement.contains(NUM_TOKEN) {
             return text.to_string();
         }
+        if pattern.chars().any(|c| c.is_ascii_alphabetic()) {
+            return replace_ascii_case_insensitive_bounded(text, pattern, replacement);
+        }
         return text.replace(pattern, replacement);
     }
     if token_count != 1 {
         return text.to_string();
     }
     apply_num_rule(text, pattern, replacement)
+}
+
+fn replace_ascii_case_insensitive_bounded(text: &str, pattern: &str, replacement: &str) -> String {
+    if pattern.is_empty() || text.is_empty() {
+        return text.to_string();
+    }
+    let starts_ascii_alnum = pattern
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
+    let ends_ascii_alnum = pattern
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
+
+    let mut out = String::with_capacity(text.len());
+    let mut last_end = 0usize;
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        if let Some(match_len) = ascii_ci_prefix_len(&text[cursor..], pattern) {
+            let match_end = cursor + match_len;
+            let left_ok = !starts_ascii_alnum
+                || text[..cursor]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let right_ok = !ends_ascii_alnum
+                || text[match_end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if left_ok && right_ok {
+                out.push_str(&text[last_end..cursor]);
+                out.push_str(replacement);
+                cursor = match_end;
+                last_end = cursor;
+                continue;
+            }
+        }
+        cursor = next_char_boundary(text, cursor);
+    }
+    if last_end == 0 {
+        return text.to_string();
+    }
+    out.push_str(&text[last_end..]);
+    out
+}
+
+fn ascii_ci_prefix_len(slice: &str, pattern: &str) -> Option<usize> {
+    let mut chars = slice.char_indices();
+    let mut end = 0usize;
+    for expected in pattern.chars() {
+        let (off, actual) = chars.next()?;
+        let eq = if expected.is_ascii_alphabetic() && actual.is_ascii_alphabetic() {
+            expected.eq_ignore_ascii_case(&actual)
+        } else {
+            actual == expected
+        };
+        if !eq {
+            return None;
+        }
+        end = off + actual.len_utf8();
+    }
+    Some(end)
 }
 
 fn apply_num_rule(text: &str, pattern: &str, replacement: &str) -> String {
@@ -199,5 +266,21 @@ mod tests {
     fn applies_rules_sequentially() {
         let rules = vec![rule("{num}粒", "{num}例"), rule("样本", "样品")];
         assert_eq!(apply_correction_rules("10粒样本", &rules), "10例样品");
+    }
+
+    #[test]
+    fn applies_ascii_rules_case_insensitively_with_word_boundaries() {
+        let rules = vec![rule("nClash", "mClash"), rule("a准", "ag")];
+        assert_eq!(
+            apply_correction_rules(
+                "以下这个项目有没有必要集成在我们的 NClash 里边？默认用nclash且A准测试",
+                &rules
+            ),
+            "以下这个项目有没有必要集成在我们的 mClash 里边？默认用mClash且ag测试"
+        );
+        assert_eq!(
+            apply_correction_rules("检查 openclash_config 变量", &rules),
+            "检查 openclash_config 变量"
+        );
     }
 }

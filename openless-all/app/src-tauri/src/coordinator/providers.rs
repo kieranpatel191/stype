@@ -918,9 +918,87 @@ pub(super) fn enabled_dictation_hotwords(inner: &Arc<Inner>) -> Vec<DictionaryHo
 
 pub(super) fn asr_guidance_phrases(inner: &Arc<Inner>) -> Vec<String> {
     let mut phrases = enabled_phrases(inner);
+    append_correction_rule_target_phrases(inner, &mut phrases);
+    append_recent_learned_edit_phrases(inner, &mut phrases);
+    append_live_contextual_bias_phrases(inner, &mut phrases);
     append_scene_recognition_asr_guidance(inner, &mut phrases);
     append_workspace_symbol_asr_guidance(inner, &mut phrases);
+    append_host_domain_asr_guidance(inner, &mut phrases);
     phrases
+}
+
+fn push_unique_guidance_phrase(phrases: &mut Vec<String>, candidate: &str) {
+    let clean = candidate.trim();
+    if clean.is_empty() || clean.chars().count() > 28 {
+        return;
+    }
+    if !phrases.iter().any(|p| p.eq_ignore_ascii_case(clean)) {
+        phrases.push(clean.to_string());
+    }
+}
+
+pub(super) fn append_correction_rule_target_phrases(
+    inner: &Arc<Inner>,
+    phrases: &mut Vec<String>,
+) {
+    for rule in inner.correction_rules.list().unwrap_or_default() {
+        if rule.enabled && !rule.replacement.contains("{num}") {
+            push_unique_guidance_phrase(phrases, &rule.replacement);
+        }
+    }
+}
+
+pub(super) fn append_recent_learned_edit_phrases(
+    inner: &Arc<Inner>,
+    phrases: &mut Vec<String>,
+) {
+    for item in inner.post_insert_learning.lock().list().into_iter().take(10) {
+        if let Some(right) = item.candidate.right.as_deref() {
+            push_unique_guidance_phrase(phrases, right);
+        }
+    }
+}
+
+pub(super) fn append_live_contextual_bias_phrases(
+    inner: &Arc<Inner>,
+    phrases: &mut Vec<String>,
+) {
+    if inner
+        .active_air_gap_enforced
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let mut context_slices: Vec<String> = Vec::new();
+    if let Some(tail) = inner.active_preceding_field_tail.lock().clone() {
+        context_slices.push(tail);
+    }
+    if let Ok(recent_hist) = inner.history.list() {
+        for entry in recent_hist.into_iter().take(2) {
+            if !entry.final_text.trim().is_empty() {
+                context_slices.push(entry.final_text);
+            }
+        }
+    }
+    let refs: Vec<&str> = context_slices.iter().map(String::as_str).collect();
+    for entity in stype_lexicon::extract_contextual_bias_entities(&refs, 12) {
+        push_unique_guidance_phrase(phrases, &entity);
+    }
+}
+
+pub(super) fn append_host_domain_asr_guidance(inner: &Arc<Inner>, phrases: &mut Vec<String>) {
+    if !inner.prefs.get().ambient_host_adaptation_enabled {
+        return;
+    }
+    let front_label = inner.state.lock().front_app.clone();
+    let (front_name, front_bundle) =
+        super::dictation::split_front_app_label(front_label.as_deref());
+    for term in stype_lexicon::host_domain_hotwords_for_app(
+        front_name.as_deref(),
+        front_bundle.as_deref(),
+    ) {
+        push_unique_guidance_phrase(phrases, term);
+    }
 }
 
 pub(super) fn append_workspace_symbol_asr_guidance(inner: &Arc<Inner>, phrases: &mut Vec<String>) {
