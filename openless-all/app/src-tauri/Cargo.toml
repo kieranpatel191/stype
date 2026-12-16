@@ -1,6 +1,6 @@
 [package]
 name = "openless"
-version = "1.5.0"
+version = "1.6.0"
 description = "OpenLess — local voice input that types where your cursor is"
 authors = ["OpenLess"]
 edition = "2021"

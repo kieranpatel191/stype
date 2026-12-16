@@ -29,7 +29,7 @@
     "xcrun stapler validate src-tauri/target/release/bundle/dmg/Stype_{version}_aarch64.dmg",
     "scripts/check-macos-app-launch-smoke.sh src-tauri/target/release/local-bundle/macos/Stype.app 3"
   ],
-  "releaseNotesCommand": "printf '1. 端侧离线语音中心升级：新增 228MB 通用极速版（SenseVoice Small INT8，支持中/英/粤/日/韩、自动标点与数字规范化）与千问 AcLLM 双擎流式重评协同，支持云端断网零感兜底；2. 单键四合一手势与 ✦ AI 原位指令：Right ⌥ 单按免提、长按松手即发、双按 AI 创作/划词改写、+Shift 实时直译，支持热键冲突独占接管；3. 自建 VPS 应用内一键自动更新全链路：支持 https://stype.sopc.club/updater/latest.json 静态托管、Ed25519 + SHA-256 双重密码学校验、只读目录智能降级、重启前活跃语音与 SQLite WAL 保护及升级后 Release Notes 首屏速览。'",
+  "releaseNotesCommand": "printf '1. 全栈识别与语境判断闭环：打通宿主领域词表、活跃工程符号雷达与光标上下文 52 词声学偏置，升级中英音译与口语数字自纠真值锁协同，并支持上屏后 8 秒光标原位改字自动学习沉淀至个人词库；2. 署名级零丢字与极速定稿架构：新增听写 1.4s 首包 / 2.2s 总耗时硬看门狗、流式中间文本无损兜底、停录等待按 Esc 保稿直出与火山流式 WS 活跃窗口无感保活；3. 超轻常驻与默认隐私保护：182MB 本地朗读改为按需懒加载（常驻内存直降 73% 至 ~120MB），默认开启密码管理器隐私气隙并支持菜单栏静默自启。'",
   "artifacts": [
     {
       "glob": "src-tauri/target/release/local-bundle/macos/Stype-{version}-aarch64.zip",

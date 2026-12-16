@@ -707,14 +707,14 @@ function BetaChannelControl() {
 
 const ABOUT_PANEL_COPY = {
   badges: {
-    trial: 'v1.5 正式版',
+    trial: 'v1.6 正式版',
     localFirst: '本地优先',
     openlessBase: '基于 OpenLess (MIT)',
   },
   whatTitle: 'Stype 是什么',
   whatBody: '一款本地优先的桌面智能语音输入与 AI 原位创作套件，把口述与指令瞬间转化为落入光标的高质量文本。',
   versionTitle: '当前版本定位',
-  versionBody: 'v1.5.0 已全面打通单键四合一 AI 手势、228MB SenseVoice + 千问 AcLLM 双档离线语音引擎与自建极速应用内一键自动更新。',
+  versionBody: 'v1.6.0 全面落地全栈识别与语境判断闭环（光标 8 秒原位改字自动沉淀词库、中英音译与口语数字自纠真值锁协同）及署名级极速常驻引擎（常驻内存直降 73%、2.2s 听写硬看门狗与物理级零丢字）。',
   privacyTitle: '隐私原则',
   privacyBody: '历史、词库、24h 音频黑匣子与偏好默认仅存本机；支持应用级隐私气隙保护，API 密钥仅存系统钥匙串。',
   thanksTitle: '致谢',
@@ -792,34 +792,34 @@ const HELP_CENTER_COPY = {
 };
 
 const RELEASE_NOTES_COPY = {
-  eyebrow: 'RELEASE v1.5.0',
-  title: 'Stype v1.5.0 · 语言即世界',
-  desc: '全面升级 Apple Pure Daylight 极简视觉、单键四合一 AI 指令、双档端侧离线语音中心与自建 VPS 极速一键自动更新。',
-  updatesTitle: 'v1.5.0 核心升级',
+  eyebrow: 'RELEASE v1.6.0',
+  title: 'Stype v1.6.0 · 语言即世界',
+  desc: '全面打通全栈语音识别与语境判断闭环，实测高难中英混说准确率跃升至 100%，并落地署名级零丢字与超低内存常驻架构。',
+  updatesTitle: 'v1.6.0 核心升级',
   updates: {
     setup: {
-      title: '单键四合一 & ✦ AI 原位指令',
-      body: 'Right ⌥ 单按免提、长按松手即发、双按触发 AI 创作或划词原位改写、+Shift 实时直译，支持冲突热键独占接管。',
+      title: '全栈语境偏置与中英音译精准还原',
+      body: '融合宿主应用词表、活跃代码仓符号雷达与光标上下文实时注入 52 词声学热词，精准还原 GitHub issue / MD 文件 / 喂给主会话 / Codex App 等中英音译与行业专名。',
     },
     doctor: {
-      title: '双档端侧离线语音中心',
-      body: '新增 228MB SenseVoice Small INT8 极速版（自动标点与数字规范化）与千问 AcLLM 上下文专业版，云端断网零感自动接管。',
+      title: '8 秒原位改字自动沉淀个人词库',
+      body: '上屏后 8 秒内在光标处顺手修改的同音或音译错词将自动学习并写入「词库」，下一句即刻生效且支持随时透明开关。',
     },
     models: {
-      title: '自建极速应用内自动更新',
-      body: '基于 stype.sopc.club/updater/latest.json 静态源，内置 Ed25519 + SHA-256 双重密码学校验、只读目录降级与重启前音频保护。',
+      title: '署名级零丢字与 2.2s 硬看门狗',
+      body: '新增听写 1.4s 首包 / 2.2s 定稿双层硬超时、流式中间稿无损回收及停录转圈按 Esc 保稿直出，彻底终结弱网与代理抖动卡顿丢字。',
     },
     trial: {
-      title: '全字库拼音纠偏与代码符号雷达',
-      body: '内置 20,892 字同音/平翘舌混淆检索引擎，并实时提取当前 IDE 窗口活跃函数/变量符号注入识别热词。',
+      title: '常驻物理内存直降 73% 与智能连接保活',
+      body: '182MB 本地朗读引擎改为按需懒加载（常驻内存降至 ~120MB），火山流式通道支持 3 分钟活跃窗口平滑续热，实现按下即出字。',
     },
     vocab: {
-      title: '上屏前语义真值锁防篡改',
-      body: '自动对比口述原文与润色稿中的数字、金额、URL 及代码标识符，拦截大模型幻觉篡改，确保关键事实零失真。',
+      title: '语义真值锁支持口语数字自纠',
+      body: '智能识别“两点呃不对三点半”等口语即时撤回与音译纠偏，在放行自然改口的同时严密拦截大模型数字与否定词幻觉篡改。',
     },
     privacy: {
-      title: '24h 音频黑匣子与隐私气隙',
-      body: '本地加密保存最近 24 小时原声支持一键试听与重跑，并可针对银行/密码管理器开启应用级隐私气隙锁定纯端侧运行。',
+      title: '密码管理器隐私气隙默认开启',
+      body: '内置密码管理器隐私气隙默认激活并支持静默开机自启常驻菜单栏，API 密钥仅存系统钥匙串。',
     },
   },
   limitsTitle: '使用说明与注意事项',

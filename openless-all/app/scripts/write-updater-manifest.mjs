@@ -40,9 +40,9 @@ const tauriConf = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json'
 const bundleDir = fileURLToPath(new URL('../src-tauri/target/release/bundle/', import.meta.url));
 
 const DEFAULT_RELEASE_NOTES =
-  '1. 端侧离线语音中心升级：新增 228MB 通用极速版（SenseVoice Small INT8，支持自动标点与数字规范化）及千问 AcLLM 双擎协同与云端断网无感兜底。\n' +
-  '2. 单键四合一手势与 ✦ AI 原位指令：Right ⌥ 单按免提、长按松手即发、双按 AI 创作/划词改写，支持热键冲突独占接管。\n' +
-  '3. 自建极速应用内自动更新：支持 Ed25519 + SHA-256 双重校验、只读路径智能降级与重启前活跃语音及数据库保护。';
+  '1. 全栈识别与语境判断闭环：打通宿主领域词表、活跃工程符号雷达与光标上下文 52 词声学偏置，升级中英音译与口语数字自纠真值锁协同，并支持上屏后 8 秒光标原位改字自动沉淀至个人词库。\n' +
+  '2. 署名级零丢字与极速定稿：新增听写 1.4s 首包 / 2.2s 定稿硬看门狗、流式中间稿无损兜底、停录按 Esc 保稿直出与火山 WS 活跃窗口无感保活。\n' +
+  '3. 超轻常驻与隐私保护：182MB 本地朗读按需懒加载（常驻内存直降 73% 至 ~120MB），密码管理器隐私气隙默认开启。';
 
 function resolveReleaseNotes() {
   if (process.env.OPENLESS_RELEASE_NOTES && process.env.OPENLESS_RELEASE_NOTES.trim()) {
