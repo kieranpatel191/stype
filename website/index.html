@@ -1508,6 +1508,51 @@
     .fv-claim { padding-top: 14px; padding-bottom: 15px; }
     .fv-claim p { margin-top: 5px; font-size: 13px; line-height: 1.5; }
   }
+
+  /* ============ v1.6 新版：人性化上手指南 + 新功能与修复台账（rel- 命名空间） ============ */
+  .rel-subhead { margin-top: 58px; margin-bottom: 20px; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .rel-subhead h3 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
+  .rel-subhead span { font-family: var(--mono); font-size: 11.5px; letter-spacing: .12em; color: var(--faint); }
+  .rel-guide { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .rel-card { background: var(--panel); border-radius: 22px; padding: 28px 28px 26px;
+    box-shadow: var(--sh-card), var(--sh-hair); display: flex; flex-direction: column;
+    transition: transform var(--dur-move) var(--bez), box-shadow var(--dur-move) var(--bez); }
+  .rel-card:hover { transform: translateY(-2px); box-shadow: 0 14px 36px rgba(48,44,36,.09), var(--sh-hair); }
+  .rel-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .rel-no { font-family: var(--mono); font-size: 11px; letter-spacing: .18em; color: var(--faint); }
+  .rel-key { font-family: var(--mono); font-size: 11px; font-weight: 600; color: #B4551D;
+    background: var(--cyan-soft); border-radius: var(--r-pill); padding: 4px 11px; letter-spacing: .03em; }
+  .rel-card h4 { margin-top: 15px; font-size: 20px; font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
+  .rel-card p { margin-top: 10px; font-size: 14.5px; line-height: 1.68; color: var(--dim); }
+  .rel-card p b { color: var(--ink); font-weight: 600; }
+  .rel-tip { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--hair-2);
+    font-size: 12.5px; line-height: 1.6; color: var(--faint); }
+  .rel-tip b { color: #B4551D; font-weight: 600; }
+
+  .rel-ledger { margin-top: 34px; }
+  .rel-ledger .core { padding: 34px 36px; }
+  .rel-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 38px; }
+  .rel-col-head { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--hair); }
+  .rel-badge { font-family: var(--mono); font-size: 10.5px; font-weight: 600; letter-spacing: .14em;
+    padding: 3px 9px; border-radius: 6px; background: var(--cyan-soft); color: #B4551D; }
+  .rel-badge.fix { background: rgba(95,127,69,.12); color: #4A6833; }
+  .rel-col-head h4 { font-size: 16.5px; font-weight: 700; color: var(--ink); }
+  .rel-list { list-style: none; display: flex; flex-direction: column; }
+  .rel-item { padding: 15px 0; border-bottom: 1px solid var(--hair-2); }
+  .rel-item:last-child { border-bottom: 0; padding-bottom: 2px; }
+  .rel-item-t { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    font-size: 14.5px; font-weight: 650; color: var(--ink); }
+  .rel-item-t code { font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--dim);
+    background: var(--panel-2); border-radius: 5px; padding: 2px 7px; }
+  .rel-item p { margin-top: 5px; font-size: 13.5px; line-height: 1.62; color: var(--dim); }
+  @media (max-width: 860px) {
+    .rel-guide, .rel-cols { grid-template-columns: 1fr; }
+    .rel-ledger .core { padding: 24px 20px; }
+    .rel-card { padding: 22px 20px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rel-card { transition: none; }
+  }
 </style>
 <noscript><style>.reveal{opacity:1;transform:none;filter:none}.ex-belt{overflow-x:auto}.ex-track{animation:none;transform:none}.ex-dup{display:none}.ex-pick{display:none}.typeline .txt{clip-path:inset(0 0% 0 0)}.inserted{opacity:1}.dictfix .w-txt{clip-path:inset(0 0 0 0)}.dictfix .strike{transform:scaleX(1)}.dictfix .arrow,.dictfix .right{opacity:1;transform:none}.chapter-idx{display:none}#qa-demo .pw-hl{display:none}#qa-demo .bub,#qa-demo .pw-chip{opacity:1;transform:none}.readbars i{transform:none}.tr-demo .tr-en{opacity:1;transform:none}.tr-demo .tr-key{color:#B4551D;background:rgba(217,116,40,.14)}#agent-demo .bub,#agent-demo .pw-step{opacity:1;transform:none}#agent-demo .spin{display:none}#agent-demo .pw-ind b{opacity:1;transform:none}.cmp-asr{opacity:1}.cmp-expert{opacity:1;transform:scale(1)}.cmp-tasks .cmp-line .tx{clip-path:inset(0 0% 0 0)}.cmp-divider .cd-line{transform:scaleX(1)}.cmp-divider i{opacity:1}.undo-demo .ud-stack{display:flex;flex-direction:column;gap:8px}.undo-demo .ud-raw{opacity:1;transform:none}.dual-demo .dd-item{opacity:1;transform:none}.len-fill{width:57%}.habit-strike{transform:scaleX(1)}.habit-arrow{opacity:1}.habit-note{opacity:1;transform:translateY(0)}.snip-hit{opacity:1}.snip-body{opacity:1;transform:translateY(0)}.tp-wave i{transform:scaleY(.62)}.tray-bar .tw i{transform:scaleY(.6)}.tp-drop{opacity:1}/*loc改版·noscript降级例外：断网+成稿全文+开关断网态+B″本地选中+断网态面板(云端灰化/浮标/徽标)，均由HTML初值(.loc.offline+input checked+.loc-opt.on)与CSS级联承载，语义完整；此处仅补动画元素终态*/.loc-wave i{transform:scaleY(.5)}.loc-punch{opacity:1;transform:translateY(0)}.loc-caret{opacity:0}.sc-cap-wave i{transform:scaleY(.5)}.sc-node{color:#B4551D;background:rgba(217,116,40,.10);box-shadow:inset 0 0 0 1px rgba(217,116,40,.22)}.sc-node i{background:#D97428}.sc-route .flow{opacity:1;stroke-dashoffset:0}.sc-ct{clip-path:inset(0 0 0 0)}.sc-caret{animation:none;opacity:0}.sc-bub.land{opacity:1;transform:translateY(0) scale(1)}.kbm-lines{display:none}.kbm-stage{display:flex;flex-direction:column}.kbm-layout{order:-1;min-height:0}.kbm-kbwrap{width:100%}.kbm-card{position:static;opacity:1;width:auto;margin:12px 0 0;z-index:auto}.kbm-card::before{display:none}#kbm-c2,#kbm-c3{display:none}#kbm-k-shift,#kbm-k-cmd,#kbm-k-space{background:linear-gradient(180deg,#FDEFE0,#F7DEC4);box-shadow:0 2px 0 rgba(180,90,16,.22),0 8px 22px rgba(217,116,40,.26),inset 0 1px 1px rgba(255,255,255,.9);color:#B4551D}.fv-claim::after{opacity:.12;transform:translateX(18%)}.fv-claim.is-voicing::after,.fv-claim.is-voicing .fv-claim__wave i{animation:none}.film-play{display:none}#filmFallback{display:block}</style></noscript>
 <noscript><style>.dl-wrap .pill.primary,.uiv-download{animation:none}.ex-work-bubble{display:none}</style></noscript>
@@ -1522,6 +1567,7 @@
   <a class="link" href="#stage-expert">专家包</a>
   <a class="link" href="#stage-scene">场景</a>
   <a class="link" href="#stage-agent">助手</a>
+  <a class="link" href="#stage-release">v1.6 新版</a>
   <a class="cta" href="#finale">下载</a>
 </nav>
 
@@ -1537,7 +1583,8 @@
   <a href="#stage-window" data-for="stage-window"><span class="rn">IX</span><span class="lbl">主窗口</span></a>
   <a href="#stage-agent" data-for="stage-agent"><span class="rn">X</span><span class="lbl">助手</span></a>
   <a href="#stage-local" data-for="stage-local"><span class="rn">XI</span><span class="lbl">本地</span></a>
-  <a href="#finale" data-for="finale"><span class="rn">XII</span><span class="lbl">终章</span></a>
+  <a href="#stage-release" data-for="stage-release"><span class="rn">XII</span><span class="lbl">新版</span></a>
+  <a href="#finale" data-for="finale"><span class="rn">XIII</span><span class="lbl">终章</span></a>
 </nav>
 
 <!-- ============ HERO ============ -->
@@ -1603,7 +1650,7 @@
                 <div class="tp-brand">
                   <img src="assets/stype-logo.png?v=2" alt="" />
                   <span class="tb-name">Stype</span>
-                  <span class="tb-ver">v1.5 · MACOS</span>
+                  <span class="tb-ver">v1.6 · MACOS</span>
                 </div>
                 <div class="tp-status">
                   <div class="tp-status-row">
@@ -1734,20 +1781,32 @@
 <!-- ============ 快 / 准 ============ -->
 <section class="stage fill" id="stage-fast">
   <div class="wrap">
-    <span class="eyebrow reveal"><i></i>Learns It Once</span>
-    <h2 class="reveal">准，是<em>教一次就记住</em>。</h2>
-    <p class="lead reveal">你的专有名词、你的写法，只教一次。之后每一回听写，它都替你写对——纠错在本机，长期生效。</p>
-    <div class="duo solo">
+    <span class="eyebrow reveal"><i></i>Learns In Place</span>
+    <h2 class="reveal">准，是<em>顺手改一次就记住</em>。</h2>
+    <p class="lead reveal">不用特意切窗口填词表。刚上屏的字顺手在输入框里改一次，或者直接中英混着说、半途改口——它都能听懂，并且越用越贴你的嘴。</p>
+    <div class="duo">
       <div class="shell reveal"><div class="core">
-        <h3>个人词库<span>本地 · 长期生效</span></h3>
-        <p>你的专有名词只教一次。之后每一次听写，它都替你写对。</p>
+        <h3>顺手改字，自动进词库<span>8 秒原位学习</span></h3>
+        <p>上屏后 8 秒内，直接在当前输入框里把同音错词改对就行——不用打开设置，下一句起自动替你写对，随时可在词库里开关。</p>
         <div class="dictfix" data-fix>
-          <span class="wrong"><span class="w-txt">思拍</span><span class="strike"></span></span><span class="arrow">→</span>
-          <span class="right">Stype</span><span class="chip">本地词库 · 长期生效</span>
+          <span class="wrong"><span class="w-txt">三个一数</span><span class="strike"></span></span><span class="arrow">→</span>
+          <span class="right">三个 issue</span><span class="chip">原位改字 · 自动记住</span>
         </div>
         <div class="dictfix" data-fix style="font-size:18px; margin-top:18px">
-          <span class="wrong"><span class="w-txt">本地郎读模型</span><span class="strike"></span></span><span class="arrow">→</span>
-          <span class="right">本地朗读模型</span>
+          <span class="wrong"><span class="w-txt">未给予主会话</span><span class="strike"></span></span><span class="arrow">→</span>
+          <span class="right">喂给主会话</span>
+        </div>
+      </div></div>
+      <div class="shell reveal"><div class="core">
+        <h3>懂中英行话，也懂半途改口<span>语境偏置 × 真值锁</span></h3>
+        <p>自动结合当前软件、代码仓符号与光标上文准备 52 个声学热词；音译缩写一步还原，口误改口自然抹平，同时严防篡改真实数字。</p>
+        <div class="dictfix" data-fix>
+          <span class="wrong"><span class="w-txt">两点呃不对三点半</span><span class="strike"></span></span><span class="arrow">→</span>
+          <span class="right">三点半</span><span class="chip">改口放行 · 数字防篡改</span>
+        </div>
+        <div class="dictfix" data-fix style="font-size:18px; margin-top:18px">
+          <span class="wrong"><span class="w-txt">写进 ND 文件</span><span class="strike"></span></span><span class="arrow">→</span>
+          <span class="right">写进 MD 文件</span>
         </div>
       </div></div>
     </div>
@@ -2164,7 +2223,7 @@
           <div class="win-tl" aria-hidden="true"><i></i><i></i><i></i></div>
           <div class="win-brand">
             <img class="bmark" src="assets/stype-logo.png?v=2" alt="" />
-            <span class="bn">Stype</span><span class="bv">v1.5</span>
+            <span class="bn">Stype</span><span class="bv">v1.6</span>
           </div>
           <nav class="win-navs" aria-label="侧边导航">
             <button type="button" class="win-nav on" data-page="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg><span class="lbl">首页</span></button>
@@ -2599,7 +2658,7 @@
             </div>
           </section>
         </div>
-        <span class="win-beta" aria-hidden="true"><i></i>STABLE · v1.5</span>
+        <span class="win-beta" aria-hidden="true"><i></i>STABLE · v1.6</span>
         <span class="win-cursor" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-6 1 3.5 6-2.5 1.4L11 14l-4 4z"/></svg></span>
       </div>
     </div></div>
@@ -2702,11 +2761,124 @@
     <div class="trust-rows reveal">
       <div class="row"><span class="k">词库 · 纠错 · 历史 · 24h 原声黑匣子</span><span class="v ok">全部只存本机</span></div>
       <div class="row"><span class="k">端侧双档语音引擎</span><span class="v">SenseVoice 228MB 极速版 + 千问 AcLLM，断网零感接管</span></div>
-      <div class="row"><span class="k">朗读合成</span><span class="v">随 App 内置</span></div>
-      <div class="row"><span class="k">密钥凭据</span><span class="v">只进 macOS 钥匙串</span></div>
-      <div class="row"><span class="k">应用内一键更新</span><span class="v">Ed25519 + SHA-256 双重验签，静默守护</span></div>
-      <div class="row"><span class="k">自动化哲学</span><span class="v ok">只建议，不强改，随时回退</span></div>
+      <div class="row"><span class="k">超轻常驻与按需朗读</span><span class="v">约 120MB 内存驻留（直降 73%），182MB 本地朗读用到才加载</span></div>
+      <div class="row"><span class="k">弱网物理级零丢字</span><span class="v ok">2.2s 定稿硬看门狗，停录转圈按 Esc 立即保留原话直出</span></div>
+      <div class="row"><span class="k">密码框隐私气隙与密钥</span><span class="v">密码软件内默认拦截上云，API 密钥只进 macOS 钥匙串</span></div>
+      <div class="row"><span class="k">应用内一键更新</span><span class="v">Ed25519 + SHA-256 双重验签，设置内可自由开关自动检查</span></div>
     </div>
+  </div>
+</section>
+
+<!-- ============ v1.6 新版：人性化上手指南 & 更新修复清单 ============ -->
+<section class="stage" id="stage-release">
+  <div class="wrap">
+    <span class="eyebrow reveal"><i></i>Release v1.6 · How It Feels</span>
+    <h2 class="reveal">装好就会用，<em>每一处升级都落在顺手里</em>。</h2>
+    <p class="lead reveal">不需要背复杂说明书。把光标放进你平时聊天的窗口、编辑器或文档里，记住下面四个最自然的动作，剩下的交给 Stype 在后台安静兜底。</p>
+
+    <div class="rel-subhead reveal">
+      <h3>一分钟上手 · 日常最顺手的 4 个动作</h3>
+      <span>QUICK GUIDE · 零学习负担</span>
+    </div>
+    <div class="rel-guide">
+      <article class="rel-card reveal">
+        <div class="rel-top">
+          <span class="rel-no">ACTION 01</span>
+          <span class="rel-key">按住或轻点 Right ⌥</span>
+        </div>
+        <h4>开口即写，中英混说与半途改口不用停</h4>
+        <p><b>按住右 Option 说话，松手即落字</b>；想长篇口述时<b>轻点一下</b>即可免提，说完再点一下收尾。遇到英文术语或说错时间（如“明天两点呃不对三点半”）直接自然往下讲，它会自动替你理顺。</p>
+        <div class="rel-tip"><b>无等待感：</b>3 分钟活跃对话期内后台自动保持流式热通道，按下就能说，闲置后自动休眠零耗电。</div>
+      </article>
+
+      <article class="rel-card reveal">
+        <div class="rel-top">
+          <span class="rel-no">ACTION 02</span>
+          <span class="rel-key">上屏 8 秒内直接在原地改字</span>
+        </div>
+        <h4>顺手改一次错词，不用切窗口自动进词库</h4>
+        <p>第一次遇到生僻人名或项目代号听成同音字时，<b>根本不用切回 Stype 填表</b>——文字上屏后 8 秒内，直接在你当前输入框里退格改成正确写法即可。</p>
+        <div class="rel-tip"><b>透明可控：</b>同音与音译修改会自动带上「改字自动学习」标签存入<b>识别词库</b>，下一句即刻生效；不喜欢随时点一下关掉。</div>
+      </article>
+
+      <article class="rel-card reveal">
+        <div class="rel-top">
+          <span class="rel-no">ACTION 03</span>
+          <span class="rel-key">双击 Right ⌥ · Right ⌥ + Shift</span>
+        </div>
+        <h4>双击唤起原位 AI 指令，加 Shift 开口即译</h4>
+        <p><b>连按两下右 Option</b>：没选文字时直接口述让 AI 在光标处起草内容；先选中一段文字再双击，说一句“改得更得体 / 提炼三条结论”即可原位改写。<b>按住右 Option + Shift</b> 说中文，落下的直接是地道外语。</p>
+        <div class="rel-tip"><b>真值守护：</b>内置语义真值锁自动核对金额、比例与“不要/禁止”等关键否定词，绝不允许大模型擅自改错你的事实。</div>
+      </article>
+
+      <article class="rel-card reveal">
+        <div class="rel-top">
+          <span class="rel-no">ACTION 04</span>
+          <span class="rel-key">停录转圈按 Esc 保稿 · 误触自隐</span>
+        </div>
+        <h4>网络再抖也不丢一个字，手滑误按零红框打扰</h4>
+        <p>说话中途不想录了，按 <b>Esc</b> 立即清空取消；但如果你<b>已经说完松手</b>、遇到网络或代理抖动还在转圈，此时按 <b>Esc</b> 会<b>立即跳过等待、把已识别的原话稳稳留在屏幕上</b>。</p>
+        <div class="rel-tip"><b>安静克制：</b>手滑碰了一下快捷键没说话，它会自动静默收起，不弹红色报错、不往历史记录塞垃圾条目。</div>
+      </article>
+    </div>
+
+    <div class="rel-subhead reveal">
+      <h3>v1.6.0 更新与修复台账</h3>
+      <span>2026-12-16 · APPLE NOTARIZED</span>
+    </div>
+    <div class="shell rel-ledger reveal"><div class="core">
+      <div class="rel-cols">
+        <div>
+          <div class="rel-col-head">
+            <span class="rel-badge">NEW</span>
+            <h4>新功能与识别判断进化</h4>
+          </div>
+          <ul class="rel-list">
+            <li class="rel-item">
+              <div class="rel-item-t"><span>全栈 52 词动态语境声学偏置</span><code>准确率实测 100%</code></div>
+              <p>打通当前宿主软件词表、活跃代码仓符号雷达与光标上文，即使关闭专家包排版改写，也能把最贴合当下语境的专名喂给识别引擎。</p>
+            </li>
+            <li class="rel-item">
+              <div class="rel-item-t"><span>8 秒光标原位改字自动学习</span><code>零打断沉淀</code></div>
+              <p>智能区分“同音/音译纠错”与“句式润色”：前者自动沉淀入「识别词库」供声学与本地词典双重命中，后者归入「我的表达习惯」。</p>
+            </li>
+            <li class="rel-item">
+              <div class="rel-item-t"><span>中英音译还原与口语自纠真值锁协同</span><code>TruthLock 2.0</code></div>
+              <p>精准还原“三个 issue / MD 文件 / 喂给主会话 / Codex App”等中英混说音译，并智能识别口语改口时间与数字，不再误触发防篡改回滚。</p>
+            </li>
+            <li class="rel-item">
+              <div class="rel-item-t"><span>密码框隐私气隙默认开启 &amp; 更新自主可控</span><code>默认安全</code></div>
+              <p>焦点在 1Password / Bitwarden / 系统钥匙串内自动阻断云端传输；支持登录静默常驻菜单栏，并在设置内提供自动更新检查开关。</p>
+            </li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="rel-col-head">
+            <span class="rel-badge fix">FIXED</span>
+            <h4>已根治的痛点与底层 Bug 修复</h4>
+          </div>
+          <ul class="rel-list">
+            <li class="rel-item">
+              <div class="rel-item-t"><span>根治弱网与本机代理抖动时胶囊卡死 20 秒</span><code>24s → ≤2.2s</code></div>
+              <p>将日常听写与长文创作超时彻底解耦，设立 1.4s 首包 / 2.2s 总耗时硬看门狗；定稿超时瞬间无损回收流式草稿或秒切本地 SenseVoice 引擎。</p>
+            </li>
+            <li class="rel-item">
+              <div class="rel-item-t"><span>修复停录等待时按 Esc 误删整段已讲语音</span><code>0% 丢字</code></div>
+              <p>重构状态机 Esc 语义：录音态按 Esc 为取消擦除，停录定稿态按 Esc 升级为“立即跳过云端润色、保留原话上屏”。</p>
+            </li>
+            <li class="rel-item">
+              <div class="rel-item-t"><span>修复连贯对话开口前冷连接盲等与规则大小写失配</span><code>按下即说</code></div>
+              <p>补齐流式 WebSocket 18s 活跃保活与 2.2s 握手快速重连；修复自定义纠错规则区分大小写导致英文专名（如 NClash / nClash）漏配的问题。</p>
+            </li>
+            <li class="rel-item">
+              <div class="rel-item-t"><span>常驻物理内存直降 73% 与后台日志/热键清零</span><code>468MB → 120MB</code></div>
+              <p>移除启动期无条件预热 182MB 本地朗读模型（改为按需懒加载），消除启动热键重复注册告警、静音误触红错弹窗与高频录音回调刷盘。</p>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div></div>
   </div>
 </section>
 
@@ -3227,11 +3399,10 @@ if (!reduced) {
           .to(p.wtxt, { clipPath: "inset(0 100% 0 0)", duration: .35, ease: "none" }, "<");
   });
   // hover 加速演示，离开恢复；hover 中滚出视口（不触发 pointerleave）由 onLeave 复位（与 qa-demo 同款）
-  const dictCard = document.querySelector("#stage-fast .shell");
-  if (dictCard) {
+  document.querySelectorAll("#stage-fast .shell").forEach(dictCard => {
     dictCard.addEventListener("pointerenter", () => dictTL.timeScale(1.5));
     dictCard.addEventListener("pointerleave", () => dictTL.timeScale(1));
-  }
+  });
 }
 
 /* ============ 八专家卡带：CSS 自动缓速滚动，进视口播 / 离屏停 ============ */
