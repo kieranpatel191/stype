@@ -5487,6 +5487,7 @@ dependencies = [
  "regex",
  "serde",
  "stype-domain",
+ "stype-lexicon",
 ]
 
 [[package]]

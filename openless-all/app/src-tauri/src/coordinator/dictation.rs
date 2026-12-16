@@ -806,7 +806,7 @@ fn should_use_fast_light_rectifier(
         return false;
     }
     let chars = text.trim().chars().count();
-    (1..=110).contains(&chars)
+    (1..=180).contains(&chars)
 }
 
 fn capture_preceding_field_tail_for_rectify() -> Option<String> {

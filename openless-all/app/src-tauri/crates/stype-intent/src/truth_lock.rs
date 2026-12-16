@@ -63,7 +63,10 @@ pub fn audit_truth_lock_and_diff(
             raw_token: raw_tok.clone(),
             normalized_value: norm_val.clone(),
         });
-        if !final_norm_numbers.contains(&norm_val) && !final_output.contains(&raw_tok) {
+        if !final_norm_numbers.contains(&norm_val)
+            && !final_output.contains(&raw_tok)
+            && !is_token_replaced_by_phonetic_translit(&raw_tok, &diff_segments)
+        {
             missing_numbers.push(raw_tok);
         }
     }
@@ -107,6 +110,7 @@ pub fn audit_truth_lock_and_diff(
             && !ANY_NEGATION_MARKERS
                 .iter()
                 .any(|marker| final_lower.contains(marker))
+            && !has_phonetic_negation_replacement(&diff_segments)
         {
             negation_dropped = true;
         }
@@ -127,6 +131,47 @@ pub fn audit_truth_lock_and_diff(
         negation_dropped,
         diff_segments,
     }
+}
+
+fn is_token_replaced_by_phonetic_translit(raw_tok: &str, diff_segments: &[DiffSegment]) -> bool {
+    // Pure Arabic digits (e.g. "15%", "310", "5") are concrete data anchors and never exempt.
+    if raw_tok.chars().any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    for pair in diff_segments.windows(2) {
+        if let [DiffSegment {
+            op: DiffOp::Delete,
+            text: del,
+        }, DiffSegment {
+            op: DiffOp::Insert,
+            text: ins,
+        }] = pair
+        {
+            if del.contains(raw_tok) && stype_lexicon::are_phonetically_or_translit_akin(del, ins) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_phonetic_negation_replacement(diff_segments: &[DiffSegment]) -> bool {
+    for pair in diff_segments.windows(2) {
+        if let [DiffSegment {
+            op: DiffOp::Delete,
+            text: del,
+        }, DiffSegment {
+            op: DiffOp::Insert,
+            text: ins,
+        }] = pair
+        {
+            let del_has_neg = ANY_NEGATION_MARKERS.iter().any(|m| del.contains(m));
+            if del_has_neg && stype_lexicon::are_phonetically_or_translit_akin(del, ins) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn extract_raw_and_normalized_numbers(text: &str) -> Vec<(String, String)> {
@@ -393,5 +438,24 @@ mod tests {
         assert!(bad_res.missing_numbers.contains(&"310".to_string()));
         assert!(bad_res.missing_locked_terms.contains(&"Claude".to_string()));
         assert!(bad_res.negation_dropped);
+    }
+
+    #[test]
+    fn truth_lock_exempts_phonetic_transliteration_while_guarding_real_numbers() {
+        // "十一数" -> "issue" and "未给予主会话" -> "喂给主会话" are phonetic/transliteration fixes,
+        // NOT hallucinated number or negation drops!
+        let raw = "同时也看一下 GitHub 上面的十一数，写成 ND 文件，我未给予主会话";
+        let rectified = "同时也看一下 GitHub 上面的 issue，写成 MD 文件，我喂给主会话。";
+        let res = audit_truth_lock_and_diff(raw, rectified, &[], false);
+        assert_eq!(res.status, TruthLockSummaryStatus::Verified);
+        assert!(res.missing_numbers.is_empty());
+        assert!(!res.negation_dropped);
+
+        // Real dropped Arabic/business numbers MUST still trigger Warning!
+        let raw_num = "千万不要删那5个表，保留前3天的备份";
+        let dropped_num = "千万不要删那几个表，保留前几天的备份";
+        let warn_res = audit_truth_lock_and_diff(raw_num, dropped_num, &[], false);
+        assert_eq!(warn_res.status, TruthLockSummaryStatus::Warning);
+        assert!(warn_res.missing_numbers.contains(&"5".to_string()));
     }
 }
