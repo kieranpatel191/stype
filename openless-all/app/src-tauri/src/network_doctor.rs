@@ -32,13 +32,7 @@ DOMAIN-SUFFIX,siliconflow.cn,DIRECT";
 
 /// 判断解析出的 IP 是否落入 Clash / Surge / Mihomo / Stash 常用的 Fake-IP 网段（RFC 2544 `198.18.0.0/15`）。
 pub fn is_fake_ip_addr(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
-        }
-        IpAddr::V6(_) => false,
-    }
+    crate::types::is_fake_ip_addr(ip)
 }
 
 /// 解析 macOS `scutil --proxy` 输出，返回 `(http_enabled, socks_enabled, proxy_url)`。
@@ -384,10 +378,7 @@ async fn probe_endpoint_race(
         if is_loopback_host(&phys_host) {
             return None;
         }
-        tokio::task::spawn_blocking(move || probe_physical_nic_tcp_rtt(&phys_origin, &phys_host))
-            .await
-            .ok()
-            .flatten()
+        probe_physical_nic_http_rtt(&phys_origin, &phys_host).await
     };
 
     let (direct_res, proxy_res, physical_nic_ms) = tokio::join!(direct_fut, proxy_fut, phys_fut);
@@ -422,159 +413,27 @@ async fn probe_endpoint_race(
 }
 
 #[cfg(target_os = "macos")]
-fn probe_physical_nic_tcp_rtt(origin: &str, host: &str) -> Option<u64> {
-    use std::ffi::CString;
-    use std::net::ToSocketAddrs;
-
-    const IP_BOUND_IF: libc::c_int = 25;
-
-    let port = reqwest::Url::parse(origin)
-        .ok()
-        .and_then(|u| u.port_or_known_default())
-        .unwrap_or(443);
-    let if_name = detect_macos_active_physical_interface()?;
-    let c_if = CString::new(if_name).ok()?;
-    let if_index = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
-    if if_index == 0 {
+async fn probe_physical_nic_http_rtt(origin: &str, host: &str) -> Option<u64> {
+    let if_name = crate::types::detect_macos_active_physical_interface()?;
+    // 若当前域名被解析为 Fake-IP (198.18.0.0/15)，物理网卡直发会被路由器丢弃；
+    // 此时由 `fake_ip_hijacked` 通道精准报告，不在物理网卡直连槽做无效超时探测。
+    let resolved = resolve_host_ips(host).await;
+    if resolved.is_empty() || !resolved.iter().any(|ip| ip.is_ipv4() && !is_fake_ip_addr(*ip)) {
         return None;
     }
-
-    let addr = (host, port)
-        .to_socket_addrs()
-        .ok()?
-        .find(|sa| sa.is_ipv4() && !is_fake_ip_addr(sa.ip()))?;
-    let std::net::SocketAddr::V4(v4) = addr else {
-        return None;
-    };
-
-    unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-        if fd < 0 {
-            return None;
-        }
-        struct FdGuard(libc::c_int);
-        impl Drop for FdGuard {
-            fn drop(&mut self) {
-                unsafe {
-                    libc::close(self.0);
-                }
-            }
-        }
-        let _guard = FdGuard(fd);
-
-        let idx_val = if_index as libc::c_int;
-        if libc::setsockopt(
-            fd,
-            libc::IPPROTO_IP,
-            IP_BOUND_IF,
-            &idx_val as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        ) != 0
-        {
-            return None;
-        }
-
-        let flags = libc::fcntl(fd, libc::F_GETFL, 0);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) != 0 {
-            return None;
-        }
-
-        let sin = libc::sockaddr_in {
-            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: v4.port().to_be(),
-            sin_addr: libc::in_addr {
-                s_addr: u32::from_ne_bytes(v4.ip().octets()),
-            },
-            sin_zero: [0; 8],
-        };
-
-        let started = Instant::now();
-        let rc = libc::connect(
-            fd,
-            &sin as *const _ as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-        );
-        if rc == 0 {
-            return Some(started.elapsed().as_millis().max(1) as u64);
-        }
-        let errno = *libc::__error();
-        if errno != libc::EINPROGRESS {
-            return None;
-        }
-
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        let poll_rc = libc::poll(&mut pfd, 1, 1_200);
-        if poll_rc <= 0 || (pfd.revents & libc::POLLOUT) == 0 {
-            return None;
-        }
-
-        let mut so_error: libc::c_int = 0;
-        let mut opt_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        if libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_ERROR,
-            &mut so_error as *const _ as *mut libc::c_void,
-            &mut opt_len,
-        ) != 0
-            || so_error != 0
-        {
-            return None;
-        }
-
-        Some(started.elapsed().as_millis().max(1) as u64)
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn detect_macos_active_physical_interface() -> Option<String> {
-    let out = std::process::Command::new("ifconfig").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut current: Option<String> = None;
-    let mut has_ipv4 = false;
-    let mut active = false;
-
-    let is_candidate_phys = |name: &str| {
-        name.starts_with("en")
-            && !name.starts_with("utun")
-            && !name.starts_with("awdl")
-            && !name.starts_with("llw")
-    };
-
-    for line in text.lines() {
-        if !line.starts_with('\t') && !line.starts_with(' ') {
-            if let Some(prev) = current.take() {
-                if is_candidate_phys(&prev) && has_ipv4 && active {
-                    return Some(prev);
-                }
-            }
-            current = line.split(':').next().map(|s| s.trim().to_string());
-            has_ipv4 = false;
-            active = false;
-        } else {
-            let trimmed = line.trim();
-            if trimmed.starts_with("inet ") && !trimmed.starts_with("inet 127.") {
-                has_ipv4 = true;
-            } else if trimmed == "status: active" {
-                active = true;
-            }
-        }
-    }
-    if let Some(prev) = current {
-        if is_candidate_phys(&prev) && has_ipv4 && active {
-            return Some(prev);
-        }
-    }
-    None
+    let phys_client = reqwest::Client::builder()
+        .no_proxy()
+        .interface(&if_name)
+        .tcp_nodelay(true)
+        .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
+        .connect_timeout(Duration::from_millis(1_800))
+        .build()
+        .ok()?;
+    measure_http_rtt(&phys_client, origin).await.ok()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn probe_physical_nic_tcp_rtt(_origin: &str, _host: &str) -> Option<u64> {
+async fn probe_physical_nic_http_rtt(_origin: &str, _host: &str) -> Option<u64> {
     None
 }
 

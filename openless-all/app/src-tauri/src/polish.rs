@@ -397,11 +397,18 @@ impl ActiveLLMProvider {
             }
         }
     }
+
+    pub async fn prewarm_connection(&self) {
+        if let Self::OpenAI(provider) = self {
+            provider.prewarm_connection().await;
+        }
+    }
 }
 
 pub struct OpenAICompatibleLLMProvider {
     config: OpenAICompatibleConfig,
     client: reqwest::Client,
+    bound_interface: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,8 +424,58 @@ pub(crate) struct PolishSystemPromptAssembly {
 
 impl OpenAICompatibleLLMProvider {
     pub fn new(config: OpenAICompatibleConfig) -> Self {
-        let client = shared_http_client(&config.base_url, config.request_timeout_secs);
-        Self { config, client }
+        let (client, bound_interface) =
+            shared_http_client_with_meta(&config.base_url, config.request_timeout_secs);
+        Self {
+            config,
+            client,
+            bound_interface,
+        }
+    }
+
+    /// 说话录音期间异步零 Token 预热 HTTP/2 + TLS 1.3 连接池：
+    /// 用户松手时已完成 DNS + TCP + TLS 握手，直接以 ~80ms 纯 RTT 发送流式纠偏请求。
+    pub async fn prewarm_connection(&self) {
+        static LAST_PREWARM: std::sync::OnceLock<
+            parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+        > = std::sync::OnceLock::new();
+        let url = chat_completions_url(&self.config.base_url);
+        let map = LAST_PREWARM.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+        {
+            let mut guard = map.lock();
+            if let Some(prev) = guard.get(&url) {
+                if prev.elapsed() < Duration::from_secs(22) {
+                    return;
+                }
+            }
+            guard.insert(url.clone(), std::time::Instant::now());
+        }
+        let started = std::time::Instant::now();
+        match self
+            .client
+            .head(&url)
+            .timeout(Duration::from_millis(1_800))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                drop(resp);
+                log::info!(
+                    "[llm-warm] pre-warmed HTTP/2 TLS pool ({}) in {}ms (status={code}, nic={:?})",
+                    self.config.provider_id,
+                    started.elapsed().as_millis(),
+                    self.bound_interface
+                );
+            }
+            Err(err) => {
+                if self.bound_interface.is_some() {
+                    crate::types::note_macos_physical_direct_failure();
+                }
+                map.lock().remove(&url);
+                log::debug!("[llm-warm] pre-warm skipped/failed: {err}");
+            }
+        }
     }
 
     pub async fn polish(
@@ -715,21 +772,28 @@ impl OpenAICompatibleLLMProvider {
         url: &str,
         body: &serde_json::Value,
     ) -> Result<String, LLMError> {
-        let first = self.send_chat_request_once(url, body).await;
+        let first = self.send_chat_request_with_client(&self.client, url, body).await;
         if first.as_ref().is_err_and(should_retry_chat_request_error) {
+            if self.bound_interface.is_some() {
+                crate::types::note_macos_physical_direct_failure();
+                let fallback =
+                    shared_http_client_unbound(&self.config.base_url, self.config.request_timeout_secs);
+                log::warn!("[llm] physical NIC request failed; falling back to unbound route");
+                return self.send_chat_request_with_client(&fallback, url, body).await;
+            }
             log::warn!("[llm] transient network error; retrying chat request once");
-            return self.send_chat_request_once(url, body).await;
+            return self.send_chat_request_with_client(&self.client, url, body).await;
         }
         first
     }
 
-    async fn send_chat_request_once(
+    async fn send_chat_request_with_client(
         &self,
+        client: &reqwest::Client,
         url: &str,
         body: &serde_json::Value,
     ) -> Result<String, LLMError> {
-        let mut request = self
-            .client
+        let mut request = client
             .post(url)
             .header("Content-Type", "application/json");
         if !self.config.api_key.trim().is_empty() {
@@ -805,26 +869,44 @@ impl OpenAICompatibleLLMProvider {
             history.len()
         );
 
-        let mut request = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream");
-        if !self.config.api_key.trim().is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.config.api_key));
-        }
-        for (k, v) in &self.config.extra_headers {
-            request = request.header(k.as_str(), v.as_str());
-        }
-        let request = request.json(&body);
+        let send_on = |client: &reqwest::Client| {
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream");
+            if !self.config.api_key.trim().is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", self.config.api_key));
+            }
+            for (k, v) in &self.config.extra_headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            req.json(&body).send()
+        };
 
-        let response = match request.send().await {
+        let response = match send_on(&self.client).await {
             Ok(r) => r,
-            Err(e) => {
-                if e.is_timeout() {
-                    return Err(LLMError::Timeout);
+            Err(e) if e.is_timeout() => return Err(LLMError::Timeout),
+            Err(first_err) => {
+                let retry_client = if self.bound_interface.is_some() {
+                    crate::types::note_macos_physical_direct_failure();
+                    log::warn!(
+                        "[llm] streaming physical NIC send failed ({first_err}); retrying unbound route"
+                    );
+                    shared_http_client_unbound(
+                        &self.config.base_url,
+                        self.config.request_timeout_secs,
+                    )
+                } else {
+                    log::warn!(
+                        "[llm] transient streaming connect error ({first_err}); retrying once"
+                    );
+                    self.client.clone()
+                };
+                match send_on(&retry_client).await {
+                    Ok(r) => r,
+                    Err(e) if e.is_timeout() => return Err(LLMError::Timeout),
+                    Err(e) => return Err(LLMError::Network(e.to_string())),
                 }
-                return Err(LLMError::Network(e.to_string()));
             }
         };
 
@@ -934,26 +1016,44 @@ impl OpenAICompatibleLLMProvider {
         let url = chat_completions_url(&self.config.base_url);
         let body = self.chat_body(true, messages);
 
-        let mut request = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream");
-        if !self.config.api_key.trim().is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.config.api_key));
-        }
-        for (k, v) in &self.config.extra_headers {
-            request = request.header(k.as_str(), v.as_str());
-        }
-        let request = request.json(&body);
+        let send_on = |client: &reqwest::Client| {
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream");
+            if !self.config.api_key.trim().is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", self.config.api_key));
+            }
+            for (k, v) in &self.config.extra_headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            req.json(&body).send()
+        };
 
-        let response = match request.send().await {
+        let response = match send_on(&self.client).await {
             Ok(r) => r,
-            Err(e) => {
-                if e.is_timeout() {
-                    return Err(LLMError::Timeout);
+            Err(e) if e.is_timeout() => return Err(LLMError::Timeout),
+            Err(first_err) => {
+                let retry_client = if self.bound_interface.is_some() {
+                    crate::types::note_macos_physical_direct_failure();
+                    log::warn!(
+                        "[llm] streaming physical NIC send failed ({first_err}); retrying unbound route"
+                    );
+                    shared_http_client_unbound(
+                        &self.config.base_url,
+                        self.config.request_timeout_secs,
+                    )
+                } else {
+                    log::warn!(
+                        "[llm] transient streaming connect error ({first_err}); retrying once"
+                    );
+                    self.client.clone()
+                };
+                match send_on(&retry_client).await {
+                    Ok(r) => r,
+                    Err(e) if e.is_timeout() => return Err(LLMError::Timeout),
+                    Err(e) => return Err(LLMError::Network(e.to_string())),
                 }
-                return Err(LLMError::Network(e.to_string()));
             }
         };
 
@@ -1588,7 +1688,7 @@ fn chat_completions_url(base_url: &str) -> String {
 
 const MAX_CACHED_HTTP_CLIENTS: usize = 16;
 
-type HttpPoolKey = (bool, u64);
+type HttpPoolKey = (bool, Option<String>, u64);
 
 fn http_client_pool() -> &'static parking_lot::Mutex<Vec<(HttpPoolKey, reqwest::Client)>> {
     static POOL: std::sync::OnceLock<parking_lot::Mutex<Vec<(HttpPoolKey, reqwest::Client)>>> =
@@ -1596,29 +1696,46 @@ fn http_client_pool() -> &'static parking_lot::Mutex<Vec<(HttpPoolKey, reqwest::
     POOL.get_or_init(|| parking_lot::Mutex::new(Vec::new()))
 }
 
-fn build_http_client(bypass_proxy: bool, timeout_secs: u64) -> reqwest::Client {
+fn build_http_client(
+    bypass_proxy: bool,
+    bind_interface: Option<&str>,
+    timeout_secs: u64,
+) -> reqwest::Client {
     let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .pool_idle_timeout(Duration::from_secs(90))
-        .tcp_keepalive(Duration::from_secs(30));
+        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_nodelay(true);
     let builder = if bypass_proxy {
         builder.no_proxy()
     } else {
         builder
     };
+    #[cfg(target_os = "macos")]
+    let builder = if let Some(iface) = bind_interface {
+        builder.interface(iface)
+    } else {
+        builder
+    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = bind_interface;
     builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Process-wide reusable HTTP client keyed by `(bypass_proxy, timeout_secs)`.
-pub(crate) fn shared_http_client(base_url: &str, timeout_secs: u64) -> reqwest::Client {
-    let key = (should_bypass_proxy_for_base_url(base_url), timeout_secs);
+fn detect_physical_interface_for_base_url(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url.trim()).ok()?;
+    let host = url.host_str()?;
+    crate::types::detect_macos_physical_direct_interface_for_host(host)
+}
+
+fn shared_http_client_for_key(key: HttpPoolKey) -> reqwest::Client {
     {
         let pool = http_client_pool().lock();
         if let Some((_, client)) = pool.iter().find(|(k, _)| *k == key) {
             return client.clone();
         }
     }
-    let built = build_http_client(key.0, key.1);
+    let built = build_http_client(key.0, key.1.as_deref(), key.2);
     let mut pool = http_client_pool().lock();
     if let Some((_, existing)) = pool.iter().find(|(k, _)| *k == key) {
         return existing.clone();
@@ -1630,12 +1747,36 @@ pub(crate) fn shared_http_client(base_url: &str, timeout_secs: u64) -> reqwest::
     built
 }
 
+fn shared_http_client_with_meta(
+    base_url: &str,
+    timeout_secs: u64,
+) -> (reqwest::Client, Option<String>) {
+    let bypass = should_bypass_proxy_for_base_url(base_url);
+    let bind_iface = if bypass {
+        detect_physical_interface_for_base_url(base_url)
+    } else {
+        None
+    };
+    let client = shared_http_client_for_key((bypass, bind_iface.clone(), timeout_secs));
+    (client, bind_iface)
+}
+
+fn shared_http_client_unbound(base_url: &str, timeout_secs: u64) -> reqwest::Client {
+    let bypass = should_bypass_proxy_for_base_url(base_url);
+    shared_http_client_for_key((bypass, None, timeout_secs))
+}
+
+/// Process-wide reusable HTTP client keyed by `(bypass_proxy, bind_interface, timeout_secs)`.
+pub(crate) fn shared_http_client(base_url: &str, timeout_secs: u64) -> reqwest::Client {
+    shared_http_client_with_meta(base_url, timeout_secs).0
+}
+
 #[cfg(test)]
 fn shared_http_pool_count_for_timeout_for_tests(timeout_secs: u64) -> usize {
     http_client_pool()
         .lock()
         .iter()
-        .filter(|((_, t), _)| *t == timeout_secs)
+        .filter(|((_, _, t), _)| *t == timeout_secs)
         .count()
 }
 

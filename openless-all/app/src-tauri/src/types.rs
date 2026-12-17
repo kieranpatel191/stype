@@ -4075,6 +4075,154 @@ pub fn is_loopback_host(host: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// 判断解析出的 IP 是否落入 Clash / Surge / Mihomo / Stash 常用的 Fake-IP 网段（RFC 2544 `198.18.0.0/15`）。
+pub fn is_fake_ip_addr(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+        }
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+static MACOS_PHYS_DIRECT_COOLDOWN_UNTIL: std::sync::OnceLock<
+    parking_lot::Mutex<Option<std::time::Instant>>,
+> = std::sync::OnceLock::new();
+
+/// 当绑定物理网卡 (`en0`) 连接失败（如处于仅允许 VPN 隧道出网的企业内网）时，自动进入 120s 冷却回退至系统默认路由。
+pub fn note_macos_physical_direct_failure() {
+    #[cfg(target_os = "macos")]
+    {
+        let lock = MACOS_PHYS_DIRECT_COOLDOWN_UNTIL.get_or_init(|| parking_lot::Mutex::new(None));
+        *lock.lock() = Some(std::time::Instant::now() + std::time::Duration::from_secs(120));
+    }
+}
+
+/// 零子进程开销（`getifaddrs` 内核态读取 + 15s 缓存）检测 macOS 当前活跃的物理网卡（如 `en0` Wi-Fi / 以太网），
+/// 排除 `utun*` / `awdl*` / `llw*` 虚拟接口与 `169.254.*` 链路本地地址。
+pub fn detect_macos_active_physical_interface() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        static CACHE: std::sync::OnceLock<
+            parking_lot::Mutex<Option<(std::time::Instant, Option<String>)>>,
+        > = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(|| parking_lot::Mutex::new(None));
+        {
+            let guard = cache.lock();
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < std::time::Duration::from_secs(15) {
+                    return cached.clone();
+                }
+            }
+        }
+        let detected = unsafe {
+            let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+            if libc::getifaddrs(&mut ifap) != 0 || ifap.is_null() {
+                None
+            } else {
+                struct IfAddrsGuard(*mut libc::ifaddrs);
+                impl Drop for IfAddrsGuard {
+                    fn drop(&mut self) {
+                        unsafe {
+                            libc::freeifaddrs(self.0);
+                        }
+                    }
+                }
+                let _guard = IfAddrsGuard(ifap);
+                let mut found: Option<String> = None;
+                let mut cur = ifap;
+                while !cur.is_null() {
+                    let ifa = &*cur;
+                    if !ifa.ifa_name.is_null() && !ifa.ifa_addr.is_null() {
+                        let flags = ifa.ifa_flags as i32;
+                        let up_running = (flags & libc::IFF_UP) != 0
+                            && (flags & libc::IFF_RUNNING) != 0
+                            && (flags & libc::IFF_LOOPBACK) == 0;
+                        if up_running && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET {
+                            let name = std::ffi::CStr::from_ptr(ifa.ifa_name)
+                                .to_string_lossy()
+                                .into_owned();
+                            if name.starts_with("en")
+                                && !name.starts_with("utun")
+                                && !name.starts_with("awdl")
+                                && !name.starts_with("llw")
+                            {
+                                let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                                let octets = sin.sin_addr.s_addr.to_ne_bytes();
+                                if octets[0] != 127 && !(octets[0] == 169 && octets[1] == 254) {
+                                    found = Some(name);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    cur = ifa.ifa_next;
+                }
+                found
+            }
+        };
+        *cache.lock() = Some((std::time::Instant::now(), detected.clone()));
+        detected
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 若目标为国内直连白名单域名且未处于 Fake-IP 虚拟地址劫持态，返回可直绑的物理网卡名（如 `"en0"`），
+/// 从 XNU 内核路由层直接绕过 `utun*` 用户态代理隧道，消除代理并发拥塞与冷握手损耗。
+pub fn detect_macos_physical_direct_interface_for_host(host: &str) -> Option<String> {
+    #[cfg(any(not(target_os = "macos"), test))]
+    {
+        let _ = host;
+        None
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        use std::net::ToSocketAddrs;
+
+        let clean = host.trim().to_ascii_lowercase();
+        if clean.is_empty() || is_loopback_host(&clean) || !is_domestic_direct_host(&clean) {
+            return None;
+        }
+        if let Some(lock) = MACOS_PHYS_DIRECT_COOLDOWN_UNTIL.get() {
+            if let Some(until) = *lock.lock() {
+                if std::time::Instant::now() < until {
+                    return None;
+                }
+            }
+        }
+        let if_name = detect_macos_active_physical_interface()?;
+
+        static HOST_REAL_IP_CACHE: std::sync::OnceLock<
+            parking_lot::Mutex<std::collections::HashMap<String, (std::time::Instant, bool)>>,
+        > = std::sync::OnceLock::new();
+        let host_cache =
+            HOST_REAL_IP_CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+        {
+            let guard = host_cache.lock();
+            if let Some((ts, ok)) = guard.get(&clean) {
+                if ts.elapsed() < std::time::Duration::from_secs(60) {
+                    return ok.then_some(if_name);
+                }
+            }
+        }
+        let has_real_v4 = (clean.as_str(), 443u16)
+            .to_socket_addrs()
+            .ok()
+            .is_some_and(|mut iter| {
+                iter.any(|sa| sa.is_ipv4() && !is_fake_ip_addr(sa.ip()))
+            });
+        host_cache
+            .lock()
+            .insert(clean, (std::time::Instant::now(), has_real_v4));
+        has_real_v4.then_some(if_name)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SpeedHealthGrade {

@@ -1915,6 +1915,17 @@ pub(super) async fn begin_session(inner: &Arc<Inner>) -> Result<(), String> {
         });
     }
 
+    // 说话期间零 Token 异步预热 LLM HTTP/2 + TLS 连接池：松手停录瞬间直接跳过 ~350-550ms 冷握手
+    if !start_air_gap.enforced {
+        let prefs_for_warm = inner.prefs.get();
+        if prefs_for_warm.default_mode != PolishMode::Raw {
+            let thinking_for_warm = prefs_for_warm.llm_thinking_enabled;
+            tauri::async_runtime::spawn(async move {
+                super::providers::prewarm_active_llm_if_needed(thinking_for_warm).await;
+            });
+        }
+    }
+
     // 不在这里 emit Recording capsule —— 让 start_recorder_for_starting 在
     // Recorder::start 成功后再发，确保「用户看到录音条」时 mic 已经在 capture。
     // 之前在这一行就 emit 会让用户看到录音条后立刻开口，但 mic 还在 cpal init

@@ -21,7 +21,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::{HeaderMap, HeaderValue};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    client_async_tls_with_config, connect_async_with_config, MaybeTlsStream, WebSocketStream,
+};
 use uuid::Uuid;
 
 use super::frame::{self, Flags, MessageType, Serialization};
@@ -128,6 +130,57 @@ static WARM_VOLC_WS_SLOT: Lazy<ParkingMutex<Option<WarmVolcWsEntry>>> =
     Lazy::new(|| ParkingMutex::new(None));
 static WARM_VOLC_CONNECTING: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "macos")]
+async fn connect_macos_physical_tcp_stream(
+    host: &str,
+    port: u16,
+    if_name: &str,
+) -> Option<TcpStream> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+
+    const IP_BOUND_IF: libc::c_int = 25;
+
+    let addrs = tokio::time::timeout(
+        Duration::from_millis(800),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let target_v4 = addrs
+        .into_iter()
+        .find(|sa| sa.is_ipv4() && !crate::types::is_fake_ip_addr(sa.ip()))?;
+
+    let c_if = CString::new(if_name).ok()?;
+    let if_index = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+    if if_index == 0 {
+        return None;
+    }
+
+    let socket = tokio::net::TcpSocket::new_v4().ok()?;
+    let idx_val = if_index as libc::c_int;
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            IP_BOUND_IF,
+            &idx_val as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+
+    let stream = tokio::time::timeout(Duration::from_millis(1_300), socket.connect(target_v4))
+        .await
+        .ok()?
+        .ok()?;
+    let _ = stream.set_nodelay(true);
+    Some(stream)
+}
+
 async fn connect_volcengine_ws_once(
     credentials: &VolcengineCredentials,
 ) -> Result<(String, WsStream), VolcengineASRError> {
@@ -137,6 +190,52 @@ async fn connect_volcengine_ws_once(
         .into_client_request()
         .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
     credentials.insert_auth_headers(request.headers_mut(), &connect_id)?;
+
+    #[cfg(target_os = "macos")]
+    if let Some(host) = request.uri().host() {
+        let host_owned = host.to_string();
+        let port = request.uri().port_u16().unwrap_or(443);
+        if let Some(if_name) =
+            crate::types::detect_macos_physical_direct_interface_for_host(&host_owned)
+        {
+            if let Some(tcp_stream) =
+                connect_macos_physical_tcp_stream(&host_owned, port, &if_name).await
+            {
+                match client_async_tls_with_config(request, tcp_stream, None, None).await {
+                    Ok((ws, _resp)) => return Ok((connect_id, ws)),
+                    Err(ws_err) => {
+                        let mapped = map_ws_connect_error(ws_err);
+                        if matches!(
+                            mapped,
+                            VolcengineASRError::AuthenticationFailed
+                                | VolcengineASRError::CredentialsMissing
+                        ) {
+                            return Err(mapped);
+                        }
+                        crate::types::note_macos_physical_direct_failure();
+                        log::warn!(
+                            "[asr] physical NIC ({if_name}) WS TLS failed ({mapped}); falling back to default route"
+                        );
+                    }
+                }
+            } else {
+                crate::types::note_macos_physical_direct_failure();
+                log::warn!(
+                    "[asr] physical NIC ({if_name}) TCP connect failed; falling back to default route"
+                );
+            }
+            let mut fallback_req = credentials
+                .endpoint()
+                .into_client_request()
+                .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
+            credentials.insert_auth_headers(fallback_req.headers_mut(), &connect_id)?;
+            let (ws, _resp) = connect_async_with_config(fallback_req, None, true)
+                .await
+                .map_err(map_ws_connect_error)?;
+            return Ok((connect_id, ws));
+        }
+    }
+
     let (ws, _resp) = connect_async_with_config(request, None, true)
         .await
         .map_err(map_ws_connect_error)?;

@@ -772,10 +772,25 @@ function buildHumanVerdict(
   t: ReturnType<typeof useTranslation>['t'],
 ): string {
   switch (report.primaryBottleneck) {
-    case 'tunFakeIpHijack':
-      return t('speedDoctor.verdictTunFakeIp', {
-        ip: report.proxyEnv.resolvedIps[0] || '198.18.0.x',
+    case 'tunFakeIpHijack': {
+      const fakeIp = report.proxyEnv.resolvedIps.find(ip => /^198\.1[89]\./.test(ip));
+      if (report.proxyEnv.fakeIpHijacked || fakeIp) {
+        return t('speedDoctor.verdictTunFakeIp', {
+          ip: fakeIp || '198.18.0.x',
+        });
+      }
+      const llmDetour = (report.llmRace.directMs ?? 0) - (report.llmRace.physicalNicMs ?? 0);
+      const asrDetour = (report.asrRace.directMs ?? 0) - (report.asrRace.physicalNicMs ?? 0);
+      const detourRace = llmDetour >= asrDetour ? report.llmRace : report.asrRace;
+      const dMs = detourRace.directMs ?? 0;
+      const pMs = Math.max(1, detourRace.physicalNicMs ?? 1);
+      const ratio = Math.max(1.5, Math.round((dMs / pMs) * 10) / 10);
+      return t('speedDoctor.verdictProxyDetour', {
+        proxyMs: dMs,
+        directMs: pMs,
+        ratio,
       });
+    }
     case 'proxyDetourDomestic': {
       const target =
         report.llmRace.detourSlowdownRatio != null ? report.llmRace : report.asrRace;

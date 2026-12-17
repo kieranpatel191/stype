@@ -1152,6 +1152,16 @@ pub(super) fn read_gemini_credentials() -> anyhow::Result<(String, String, Strin
     Ok((api_key, model, base_url))
 }
 
+pub(super) async fn prewarm_active_llm_if_needed(llm_thinking_enabled: bool) {
+    let active = CredentialsVault::get_active_llm();
+    if active == "gemini" || active == CODEX_OAUTH_PROVIDER_ID {
+        return;
+    }
+    if let Ok(provider) = build_active_llm_provider(llm_thinking_enabled) {
+        provider.prewarm_connection().await;
+    }
+}
+
 pub(super) fn build_active_llm_provider(llm_thinking_enabled: bool) -> anyhow::Result<ActiveLLMProvider> {
     let active = CredentialsVault::get_active_llm();
     let model =
